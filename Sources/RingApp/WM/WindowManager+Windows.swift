@@ -149,7 +149,7 @@ extension WindowManager {
             guard let description else {
                 // The app did not answer or does not know the window yet. An app that is starting up answers
                 // a little later; one that never answers keeps its window out of the tree.
-                record.describeAttempts += 1
+                record.describeAttempts = self.bringOnScreenIfStranded(record) ? 0 : record.describeAttempts + 1
                 if record.describeAttempts == 6 {
                     Log.warn("\(record.appName) does not describe its window \(id) yet; asking again from time to time")
                 }
@@ -167,6 +167,15 @@ extension WindowManager {
             record.description = description
             self.admit(record)
         }
+    }
+
+    private func bringOnScreenIfStranded(_ record: WindowRecord) -> Bool {
+        let space = record.facts.spaceID
+        guard usesSpaces, stages.owns(space), !agentPIDs.contains(record.pid), let key = stages.display[space],
+              let shown = displaySpaces.first(where: { $0.display == key })?.shown, shown != space,
+              server.move([record.id], toSpace: shown) else { return false }
+        Log.info("\(record.appName) opened window \(record.id) on Space \(space), which ring keeps out of sight; moved it to Space \(shown)")
+        return true
     }
 
     /// Asks the app about a window that is in the tree already, in a tree that was restored. The tree has it

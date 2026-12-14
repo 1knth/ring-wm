@@ -1536,3 +1536,22 @@ private let bordered = "default_border pixel 2\n"
     #expect(next.con(a).window?.title == "again")
     next.expectSound()
 }
+
+@Test func aWindowAnAppReopensOnTheBackstageIsBroughtOnScreenAndManaged() {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Rex")
+    h.desktop.open(app, "a")
+    h.desktop.open(app, "b")
+    h.start()
+    h.run("layout tabbed")
+    h.wait(0.5)
+    let hidden = h.backstage()!
+    let reopened = h.desktop.open(app, "c") { window in
+        window.space = hidden
+        window.askedAboutByAccessibility = false
+    }
+    h.wait(2)
+    #expect(h.tree.con(window: reopened) != nil)
+    #expect(h.desktop.onScreen().contains(reopened))
+    h.expectSound()
+}
