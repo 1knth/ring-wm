@@ -1,0 +1,529 @@
+import CoreGraphics
+import RingLang
+import RingModel
+import RingPolicy
+import RingTree
+import Foundation
+
+// Windows coming and going. `sync` looks at every window WindowServer has and moves each one through the stages
+// of `WindowRecord.Stage`. It is level-triggered: it compares what is there with what ring knew, so a missed,
+// doubled or late event changes nothing.
+
+extension WindowManager {
+    func sync() {
+        syncScheduled = false
+        guard isRunning else { return }
+        // No answer is not every window closing: nothing is touched.
+        let decorations = usesStages ? overlays.windows.map(\.id) : []
+        guard let seen = server.windows(known: Set(records.keys).union(decorations)) else {
+            return read(.windows, answered: false)
+        }
+        read(.windows, answered: true)
+        checkHold()
+        noteOverlaySpaces(decorations, in: seen)
+        leavingHints = [:]
+        for record in records.values where record.stage == .managed {
+            let stays = seen[record.id].map { WindowClassifier.presence($0, ownPID: ownPID) == .present } ?? false
+            if !stays, let con = tree.con(window: record.id) { leavingHints[record.id] = treeHint(for: con) }
+        }
+        for record in records.values where seen[record.id] == nil { vanished(record) }
+        // In window number order, which is the order they were created in.
+        for id in seen.keys.sorted() {
+            if let facts = seen[id] { update(id, facts) }
+        }
+        dropStrays()
+        server.watch(Set(records.keys))
+        scheduleTabDeadline()
+        finishStartupIfReady()
+        scheduleCommit()
+    }
+
+    /// Every window in the tree has a record that says it is managed. A tree restored from a file can hold
+    /// windows that were closed, minimized or hidden while ring was not running; they leave it here, the
+    /// closed ones for good.
+    private func dropStrays() {
+        let kept = Set(vacated.values)
+        for con in tree.allCons where !kept.contains(con.id) {
+            guard let window = con.window, records[window.id]?.stage != .managed else { continue }
+            if let record = records[window.id],
+               case .suspended(let reason) = WindowClassifier.presence(record.facts, ownPID: ownPID) {
+                record.stage = .suspended(reason)
+                park(con, window: window.id)
+            } else {
+                treeUnmanage(con)
+            }
+        }
+        // And a container that was kept for a window that is gone has nothing to wait for.
+        for id in parked.keys where records[id] == nil { parked[id] = nil }
+    }
+
+    // MARK: One window
+
+    private func update(_ id: UInt32, _ facts: ServerFacts) {
+        let presence = WindowClassifier.presence(facts, ownPID: ownPID)
+        guard let record = records[id] else {
+            guard presence != .absent else { return }
+            let identity = appIdentity(facts.pid)
+            if let onlyApps, !onlyApps.contains(identity.name), !onlyApps.contains(identity.bundleID) { return }
+            let record = WindowRecord(id: id, facts: facts, appName: identity.name, bundleID: identity.bundleID)
+            records[id] = record
+            apps.track(pid: facts.pid)
+            if let con = tree.con(window: id), presence == .present {
+                // In a restored tree: it is where it was, at the frame it has. Only a frame the layout wants
+                // differently is written.
+                record.stage = .managed
+                record.floats = con.isInsideFloating
+                ledger.adopt(id, facts.frame)
+                reacquaint(record)
+            } else if presence == .present {
+                describe(record)
+            }
+            return
+        }
+        let previous = record.facts
+        record.facts = facts
+        switch (record.stage, presence) {
+        case (.dormant, .present):
+            describe(record)
+        case (.dormant, .absent), (.describing, .absent), (.ignored, .absent):
+            // No longer a window to manage (ordered out for good, or made a child of another window).
+            record.stage = .dormant
+        case (.describing, .suspended), (.describing, .offSpace):
+            record.stage = .dormant
+        case (.held, .absent), (.held, .suspended), (.held, .offSpace):
+            tabs.forget(id)
+            record.stage = .dormant
+        case (.managed, .suspended(let reason)):
+            suspend(record, reason)
+        case (.managed, .absent):
+            depart(record, from: previous.frame, mayBeTab: false)
+        case (.managed, .offSpace):
+            depart(record, from: previous.frame, mayBeTab: true)
+        case (.suspended, .present):
+            resume(record)
+        case (.suspended, .suspended(let reason)):
+            record.stage = .suspended(reason)
+        case (.suspended, .absent), (.suspended, .offSpace):
+            parked[id] = nil
+            suspendHints[id] = nil
+            record.stage = .dormant
+        default:
+            break
+        }
+    }
+
+    /// WindowServer no longer has the window.
+    private func vanished(_ record: WindowRecord) {
+        switch record.stage {
+        case .managed: depart(record, from: record.facts.frame, mayBeTab: false)
+        case .suspended, .held, .dormant, .describing, .ignored: break
+        }
+        parked[record.id] = nil
+        suspendHints[record.id] = nil
+        tabs.forget(record.id)
+        ledger.forget(record.id)
+        dragged.remove(record.id)
+        apps.forget(record.id, pid: record.pid)
+        records[record.id] = nil
+        if !records.values.contains(where: { $0.pid == record.pid }), !isAlive(record.pid) {
+            apps.untrack(pid: record.pid)
+            agentPIDs.remove(record.pid)
+            agentHomes[record.pid] = nil
+        }
+    }
+
+    private func isAlive(_ pid: Int32) -> Bool {
+        kill(pid, 0) == 0 || errno == EPERM
+    }
+
+    // MARK: Asking the app
+
+    private func describe(_ record: WindowRecord) {
+        record.stage = .describing
+        record.generation += 1
+        let generation = record.generation
+        let id = record.id
+        apps.describe(id, pid: record.pid) { [weak self] description in
+            guard let self, self.isRunning, let record = self.records[id], record.stage == .describing,
+                  record.generation == generation else { return }
+            guard let description else {
+                // The app did not answer or does not know the window yet. An app that is starting up answers
+                // a little later; one that never answers keeps its window out of the tree.
+                record.describeAttempts += 1
+                if record.describeAttempts == 6 {
+                    Log.warn("\(record.appName) does not describe its window \(id) yet; asking again from time to time")
+                }
+                // Sooner at first, then every half minute for as long as the window is there: an app can be
+                // busy starting up for a long while, and the screen can be locked.
+                let delay = min(0.1 * Double(1 << min(record.describeAttempts, 10)), 30)
+                self.scheduler.after(delay) { [weak self] in
+                    guard let self, let record = self.records[id], record.stage == .describing,
+                          record.generation == generation else { return }
+                    self.describe(record)
+                }
+                return
+            }
+            record.describeAttempts = 0
+            record.description = description
+            self.admit(record)
+        }
+    }
+
+    /// Asks the app about a window that is in the tree already, in a tree that was restored. The tree has it
+    /// as it was when the tree was saved, and its title may have changed since; and it is being asked that
+    /// makes the app's word of a later change arrive.
+    private func reacquaint(_ record: WindowRecord, attempt: Int = 0) {
+        let id = record.id
+        apps.describe(id, pid: record.pid) { [weak self] description in
+            guard let self, self.isRunning, let record = self.records[id], record.stage == .managed else { return }
+            guard let description else {
+                guard attempt < 8 else { return }
+                self.scheduler.after(min(0.5 * Double(1 << attempt), 30)) { [weak self] in
+                    guard let self, let record = self.records[id], record.stage == .managed else { return }
+                    self.reacquaint(record, attempt: attempt + 1)
+                }
+                return
+            }
+            record.description = description
+            let info = record.info
+            guard let con = self.tree.con(window: id), con.window != info else { return }
+            let retitled = con.window?.title != info.title
+            con.window = info
+            con.name = info.title
+            if retitled { self.tree.events.append(.window(.title, container: con)) }
+            self.scheduleCommit()
+        }
+    }
+
+    private func admit(_ record: WindowRecord) {
+        guard let description = record.description else { return }
+        switch WindowClassifier.disposition(server: record.facts, ax: description.facts, bundleID: record.bundleID) {
+        case .ignore:
+            record.stage = .ignored
+            // Some apps give a window its role a moment after showing it: ask once more.
+            if record.generation < 2 {
+                let id = record.id
+                scheduler.after(0.5) { [weak self] in
+                    guard let self, let record = self.records[id], record.stage == .ignored,
+                          WindowClassifier.presence(record.facts, ownPID: self.ownPID) == .present else { return }
+                    self.describe(record)
+                }
+            }
+            finishStartupIfReady()
+            return
+        case .float:
+            record.floats = true
+        case .tile:
+            record.floats = false
+        }
+        if parked[record.id] != nil || suspendHints[record.id] != nil {
+            // It was minimized or hidden when ring last stopped and has come back.
+            comeBack(record)
+            finishStartupIfReady()
+            scheduleCommit()
+        } else if isStartingUp {
+            record.stage = .held
+            startupArrivals.append(record.id)
+            finishStartupIfReady()
+        } else {
+            arrive(record)
+            scheduleCommit()
+        }
+    }
+
+    // MARK: Into the tree
+
+    /// The windows in the tree with the frames they have on screen, for telling a tab from a new window.
+    private var tiles: [TabTracker.Tile] {
+        records.values.filter { $0.stage == .managed }
+            .map { TabTracker.Tile(id: $0.id, pid: $0.pid, frame: $0.facts.frame) }
+            .sorted { $0.id < $1.id }
+    }
+
+    private func arrive(_ record: WindowRecord) {
+        let id = record.id
+        switch tabs.arrived(id, pid: record.pid, frame: record.facts.frame, tiles: tiles, now: scheduler.now) {
+        case .manage:
+            manage(record, hint: nil)
+        case .replace(let departed):
+            if let kept = vacated.removeValue(forKey: departed), let con = tree.con(id: kept) {
+                // The tab that replaces one that was just unselected: same container, another window.
+                occupy(con, with: record)
+            } else {
+                manage(record, hint: departedHints.removeValue(forKey: departed), returning: true)
+            }
+        case .hold:
+            record.stage = .held
+            scheduleTabDeadline()
+            // Only a window with a tab bar can be a tab. Most windows that open at another's frame have none
+            // and need not wait.
+            apps.isTabbed(id, pid: record.pid) { [weak self] tabbed in
+                guard let self, self.isRunning, !tabbed, let record = self.records[id], record.stage == .held,
+                      self.tabs.release(id) else { return }
+                self.manage(record, hint: nil)
+                self.scheduleCommit()
+            }
+        }
+    }
+
+    /// A held window takes over a container.
+    private func occupy(_ con: Con, with record: WindowRecord) {
+        con.window = record.info
+        con.name = record.info.title
+        record.stage = .managed
+        ledger.invalidate(record.id)
+        tree.events.append(.window(.title, container: con))
+    }
+
+    /// Puts a window into the tree. `returning` is for a window that was in it before and goes back to its
+    /// place: the config's rules for new windows do not run again.
+    private func manage(_ record: WindowRecord, hint: PlacementHint?, returning: Bool = false) {
+        let info = record.info
+        let focused = Candidates.focused(tree)
+        let candidate = MatchCandidate(conID: 0, window: info, floating: record.floats ? .autoOn : .autoOff)
+        var workspace: String?
+        var output: String?
+        let isAgents = agentPIDs.contains(record.pid)
+        if hint == nil, isAgents {
+            workspace = Self.agentWorkspace
+        } else if hint == nil {
+            switch config.assignment(for: candidate, focused: focused) {
+            case .workspace(let name), .workspaceNumber(let name):
+                workspace = name
+            case .output(let name):
+                output = name
+            case nil where isStartingUp:
+                // An import: the window goes to its Space's workspace, on the display the Space belongs to.
+                workspace = importWorkspaces[record.facts.spaceID]
+                output = outputName(forSpace: record.facts.spaceID)
+            case nil:
+                break
+            }
+        }
+        // A new window takes focus when macOS gave its app the keyboard, as it does for an app the user just
+        // opened or is working in. A window an app opens in the background does not pull focus to itself.
+        // `no_focus` keeps a window from taking focus as it opens, except the first one on a workspace, as in i3.
+        // An agent's window never takes it.
+        let denied = isAgents || !returning && config.deniesFocus(to: candidate, focused: focused)
+            && tree.focusedWorkspace.map { !$0.nodes.isEmpty || !$0.floatingNodes.isEmpty } == true
+        let takesFocus = !isStartingUp && hint?.hadFocus != false && server.frontPID() == record.pid && !denied
+        guard let con = treeManage(info, geometry: record.facts.frame, floating: record.floats, workspace: workspace,
+                                   output: output, hint: hint, atEnd: isStartingUp, focus: takesFocus) else {
+            Log.warn("window \(record.id) of \(record.appName) could not be placed in the tree")
+            record.stage = .ignored
+            return
+        }
+        record.stage = .managed
+        record.deniedFocusAt = denied ? scheduler.now : nil
+        ledger.invalidate(record.id)
+        if !returning {
+            let matched = Candidates.candidate(con)
+            for commands in config.forWindowCommands(for: matched, focused: focused) { run?(commands, con) }
+        }
+    }
+
+    // MARK: Agents' menus and popups
+
+    // A menu, a popup or a tooltip is a window of its own that never enters the tree. AppKit attaches its
+    // menus to the window they belong to, and they are on its Space. A window that is not attached, as every
+    // popup of a Java app, comes up on the Space the display shows: in front of the user, while the window it
+    // belongs to is on a workspace that is not shown (measured on macOS 15.7.7). So an
+    // agent's app is told to open its windows on the Space of its window, and one that comes up somewhere
+    // else all the same is moved there.
+
+    /// The Space the windows of an agent's app belong on: the one its window in the tree is wanted on, the
+    /// first one's when it has several. Nil for every other app, and until a window of it is in the tree.
+    func agentHome(_ pid: Int32) -> UInt64? {
+        guard agentPIDs.contains(pid) else { return nil }
+        let windows = records.values.filter { $0.pid == pid && $0.stage == .managed }.map(\.id).sorted()
+        return windows.lazy.compactMap { self.wantedSpaces[$0] }.first
+    }
+
+    /// Has each agent's app open its windows where its window is. With every commit: the Space changes when
+    /// the user goes to the workspace, or moves the window to another.
+    func directAgents() {
+        for pid in agentPIDs {
+            guard let home = agentHome(pid), agentHomes[pid] != home else { continue }
+            agentHomes[pid] = home
+            server.assign(pid, toSpace: home)
+        }
+    }
+
+    /// A window that came up: one of an agent's app that is neither in the tree nor attached to a window goes
+    /// to its app's Space. It is not taken into the tree and not focused.
+    func bringHome(_ window: UInt32, pid: Int32) {
+        guard isRunning, let home = agentHome(pid), records[window]?.stage != .managed,
+              let facts = server.facts(window), facts.parentID == 0, facts.isVisible, facts.spaceID != home,
+              server.move([window], toSpace: home) else { return }
+        Log.debug("Space \(home) gets window \(window), which \(pid) opened on Space \(facts.spaceID)")
+    }
+
+    // MARK: Out of the tree
+
+    /// A window in the tree is no longer there to manage: closed, ordered out, or now an unselected tab. If a
+    /// window is waiting to take its place as the next tab, it does. Otherwise a closed window leaves the tree
+    /// at once and its place is remembered briefly for a successor; an unselected tab's container is kept for
+    /// that long, because the tab that replaced it is almost certainly on its way.
+    private func depart(_ record: WindowRecord, from frame: CGRect, mayBeTab: Bool) {
+        let id = record.id
+        record.stage = .dormant
+        record.isDragged = false
+        dragged.remove(id)
+        ledger.forget(id)
+        guard let con = tree.con(window: id) else { return }
+        if keyWhenHidden == id { keyWhenHidden = nil }
+        let tile = TabTracker.Tile(id: id, pid: record.pid, frame: frame)
+        if let successor = tabs.departed(tile, now: scheduler.now), let newcomer = records[successor], newcomer.stage == .held {
+            occupy(con, with: newcomer)
+            return
+        }
+        if mayBeTab {
+            vacated[id] = con.id
+        } else {
+            departedHints[id] = leavingHints[id] ?? treeHint(for: con)
+            leaveTree(con, window: id)
+        }
+        scheduleTabDeadline()
+    }
+
+    /// A window in the tree was minimized or its app hidden. It will be back, so its container is not
+    /// closed but kept as it is until then.
+    private func suspend(_ record: WindowRecord, _ reason: SuspendReason) {
+        record.stage = .suspended(reason)
+        record.isDragged = false
+        dragged.remove(record.id)
+        guard let con = tree.con(window: record.id) else { return }
+        park(con, window: record.id)
+    }
+
+    private func resume(_ record: WindowRecord) {
+        comeBack(record)
+    }
+
+    /// Takes a window's container out of the tree and keeps it for the window's return.
+    private func park(_ con: Con, window: UInt32) {
+        noteLeaving(con, window: window)
+        if let kept = treePark(con, place: leavingHints[window]) {
+            parked[window] = kept
+        } else {
+            treeUnmanage(con)
+        }
+    }
+
+    /// A window that was out of the tree for a while goes back in: in its own container, which was kept,
+    /// else in a new one at the place it had.
+    private func comeBack(_ record: WindowRecord) {
+        let place = suspendHints.removeValue(forKey: record.id)
+        guard let kept = parked.removeValue(forKey: record.id) else {
+            manage(record, hint: place, returning: true)
+            return
+        }
+        let takesFocus = !isStartingUp && kept.place.hadFocus && server.frontPID() == record.pid
+        guard treeUnpark(kept, record.info, geometry: record.facts.frame, focus: takesFocus) != nil else {
+            manage(record, hint: kept.place, returning: true)
+            return
+        }
+        record.stage = .managed
+        record.deniedFocusAt = nil
+        ledger.invalidate(record.id)
+    }
+
+    private func noteLeaving(_ con: Con, window: UInt32) {
+        if lastRender?.focusedWindow == window || tree.focused === con {
+            focusedWindowWentAway = true
+            focusedWindowWentAwayAt = scheduler.now
+        }
+        if keyWhenHidden == window { keyWhenHidden = nil }
+    }
+
+    private func leaveTree(_ con: Con, window: UInt32) {
+        noteLeaving(con, window: window)
+        treeUnmanage(con)
+    }
+
+    // MARK: Tabs
+
+    func scheduleTabDeadline() {
+        tabDeadline?.cancel()
+        tabDeadline = nil
+        guard let deadline = tabs.nextDeadline else { return }
+        tabDeadline = scheduler.after(max(deadline - scheduler.now, 0) + 0.001) { [weak self] in self?.settleTabs() }
+    }
+
+    private func settleTabs() {
+        guard isRunning else { return }
+        let now = scheduler.now
+        for id in tabs.settle(now: now) {
+            guard let record = records[id], record.stage == .held else { continue }
+            manage(record, hint: nil)
+        }
+        for id in tabs.expiredDepartures(now: now) {
+            departedHints[id] = nil
+            // No tab took the container that was kept for one: its window was simply taken off screen.
+            if let kept = vacated.removeValue(forKey: id), let con = tree.con(id: kept) {
+                leaveTree(con, window: id)
+            }
+        }
+        scheduleTabDeadline()
+        scheduleCommit()
+    }
+
+    // MARK: Startup
+
+    /// At startup the windows enter the tree together, once every app has said what its windows are.
+    func finishStartupIfReady() {
+        guard isStartingUp, !records.values.contains(where: { $0.stage == .describing }) else { return }
+        finishStartup()
+    }
+
+    func finishStartup() {
+        guard isStartingUp else { return }
+        startupDeadline?.cancel()
+        startupDeadline = nil
+        // In the order they are on screen: Space by Space, left to right, top to bottom.
+        let arrivals = startupArrivals.compactMap { records[$0] }.filter { $0.stage == .held }
+        startupArrivals = []
+        refreshSpaces()
+        let spaces = displaySpaces.flatMap(\.spaces)
+        let order = Dictionary(spaces.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for record in arrivals.sorted(by: { a, b in
+            let x = (order[a.facts.spaceID] ?? Int.max, a.facts.frame.minX, a.facts.frame.minY, a.id)
+            let y = (order[b.facts.spaceID] ?? Int.max, b.facts.frame.minX, b.facts.frame.minY, b.id)
+            return x < y
+        }) {
+            manage(record, hint: nil)
+        }
+        showImportedWorkspaces()
+        isStartingUp = false
+        importWorkspaces = [:]
+        // Focus is on a window, not on the workspace around it; which window is macOS's to say, in a moment.
+        if let workspace = tree.focusedWorkspace, tree.focused === workspace, !workspace.focusOrder.isEmpty {
+            treeActivate(workspace.descendFocused())
+        }
+        adoptsNextFocus = true
+        scheduleFocusCheck()
+        scheduleCommit()
+    }
+
+    /// The output whose display has a Space.
+    private func outputName(forSpace space: UInt64) -> String? {
+        guard let key = displaySpaces.first(where: { $0.spaces.contains { $0.id == space } })?.display else { return nil }
+        return tree.outputs.first { $0.output.map { spaceKeys[$0.uuid] == key } ?? false }?.name
+    }
+
+    /// After an import, each display shows the workspace made from the Space it shows, so that ring starting
+    /// changes nothing about what is on screen. The display with the front app's windows comes last and keeps
+    /// focus.
+    private func showImportedWorkspaces() {
+        guard !importWorkspaces.isEmpty else { return }
+        let front = server.frontPID()
+        let frontSpaces = Set(records.values.filter { $0.pid == front && $0.stage == .managed }.map(\.facts.spaceID))
+        let all = displaySpaces
+        let shown = all.filter { !frontSpaces.contains($0.shown) } + all.filter { frontSpaces.contains($0.shown) }
+        for display in shown {
+            guard let name = importWorkspaces[display.shown],
+                  let output = tree.outputs.first(where: { $0.output.map { spaceKeys[$0.uuid] == display.display } ?? false }) else { continue }
+            treeShowWorkspace(name, on: output)
+        }
+    }
+}

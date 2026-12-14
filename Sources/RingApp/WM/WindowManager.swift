@@ -1,0 +1,529 @@
+import CoreGraphics
+import RingLang
+import RingModel
+import RingPolicy
+import RingRender
+import RingTree
+import Foundation
+
+// The window manager: keeps the tree and the screen the same.
+//
+// Everything macOS reports is a hint. A hint schedules one of three things, each of which reads the present
+// state for itself: a sync (which windows are there), a focus check (who has the keyboard), a commit (make the
+// screen match the tree). Several hints in one turn of the run loop cost one of each.
+//
+// Main thread only. The files beside this one hold the parts: windows coming and going, the commit, focus, and
+// the calls into the tree.
+
+/// A desktop as a ring before this one left it: the tree, the Spaces its workspaces were on, and the windows
+/// that were out of the tree for the while.
+struct RestoredDesktop {
+    var tree: Tree
+    var stages: Stages
+    var parked: [UInt32: Parked] = [:]
+    var hints: [UInt32: PlacementHint] = [:]
+}
+
+/// What the window manager asks WindowServer for.
+enum ServerRead: String {
+    case spaces = "the displays' Spaces"
+    case windows = "the windows"
+}
+
+final class WindowManager {
+    // MARK: The outside world
+
+    let server: WindowServer
+    let apps: Accessibility
+    let overlays: Overlays
+    let input: Input
+    let scheduler: Scheduler
+    /// The connected displays.
+    var displays: () -> [OutputInfo]
+    /// An app's name and bundle identifier.
+    var appIdentity: (Int32) -> (name: String, bundleID: String)
+    /// For developing on a desktop that is in use: when set, only windows of apps with one of these names or
+    /// bundle identifiers are looked at; every other window is left alone as if ring were not running.
+    /// Set from `RING_ONLY` (comma separated).
+    var onlyApps: Set<String>?
+    let ownPID: Int32
+
+    // MARK: State
+
+    var tree: Tree
+    var loaded: LoadedConfig
+    var config: Config { loaded.config }
+    var theme: Theme
+    /// What could not be bound when the config's keys were resolved.
+    var bindingProblems: [String] = []
+
+    var records: [UInt32: WindowRecord] = [:]
+    /// The apps `agent launch` started. Their windows open on the workspace `agent`, never take focus as they
+    /// open, and are the only ones `agent click`, `type`, `key` and `scroll` reach.
+    var agentPIDs: Set<Int32> = []
+    /// The Space each of them was last told to open its windows on. See `agentHome`.
+    var agentHomes: [Int32: UInt64] = [:]
+    static let agentWorkspace = "agent"
+    /// Which Space every workspace lives on. See WindowManager+Stages.swift.
+    var stages = Stages()
+    /// Each display's Spaces as of the last look.
+    var displaySpaces: [DisplaySpaces] = []
+    /// What each stage was last told to be: true for slid away. A stage that is not here has not been told.
+    var stageAway: [UInt64: Bool] = [:]
+    /// The stages that have been asked to be drawn.
+    var shownStages: Set<UInt64> = []
+    /// The Space last asked to be drawn on each display, which windows on every Space are drawn with.
+    var drawnLast: [String: UInt64] = [:]
+    /// The current Space each display should have, as of the last commit.
+    var wantedCurrent: [String: UInt64] = [:]
+    /// The current Space last asked for on each display, and when.
+    var claimed: [String: (space: UInt64, at: TimeInterval)] = [:]
+    /// The current Space each display had at the last look, to tell a change from a request still on its way.
+    var lastShown: [String: UInt64] = [:]
+    /// When making a Space last failed, by what it was for.
+    var refusedAt: [String: TimeInterval] = [:]
+    var stageCheck: ScheduledWork?
+    var tidying: ScheduledWork?
+    /// Displays the Dock itself took to a workspace's Space, until ring next tells them their current Space.
+    var dockStages: Set<String> = []
+    /// The window kept on the Dock's Space rather than on its workspace's: the focused one, once it has had
+    /// focus for a moment. See `settleFocusedWindow`.
+    var homed: UInt32?
+    /// The focused window that is waiting to be moved there, and since when it has had focus.
+    var settling: (window: UInt32, since: TimeInterval)?
+    var settleTimer: ScheduledWork?
+    /// The Space every managed window belongs on, as of the last commit.
+    var wantedSpaces: [UInt32: UInt64] = [:]
+    /// Where each of ring's own border and title bar windows is. See `placeOverlays`.
+    var overlayPlaces: [UInt32: OverlayPlace] = [:]
+    /// The look that follows a border being put up or moved, and how many of them came one after the other
+    /// without every border being found in place.
+    var overlayCheck: ScheduledWork?
+    var overlayChecks = 0
+    /// The stacking order each workspace's borders and title bars were last put in, by workspace.
+    var drawnStacking: [ConID: [UInt32]] = [:]
+    var ledger = FrameLedger()
+    var tabs = TabTracker()
+    /// The containers of suspended windows (minimized, or their app hidden), kept whole outside the tree
+    /// until the window is back. By window.
+    var parked: [UInt32: Parked] = [:]
+    /// The places of suspended windows whose container was not kept: read from the state file of a ring
+    /// that wrote places only. Used up as the windows come back.
+    var suspendHints: [UInt32: PlacementHint] = [:]
+    /// Where windows that just left were, for a successor that arrives a moment later. By the window that left.
+    var departedHints: [UInt32: PlacementHint] = [:]
+    /// Containers kept for a moment after their window became an unselected tab, for the tab that replaces it.
+    /// By the window that left.
+    var vacated: [UInt32: ConID] = [:]
+    /// Places noted at the start of a sync for the windows that leave the tree in it. Several windows of one
+    /// app leave together when the app is hidden, and each one's place is its place among all of them.
+    var leavingHints: [UInt32: PlacementHint] = [:]
+    /// The key of each output's Space roles, by output UUID.
+    var spaceKeys: [String: String] = [:]
+    /// The result of the last commit's layout pass.
+    var lastRender: RenderResult?
+    /// The container whose window had focus at the last commit, to announce a change of focused window.
+    var announcedFocus: ConID?
+
+    var isRunning = false
+    /// Until the windows that were open when ring started are in the tree.
+    var isStartingUp = false
+    /// Windows found at startup, waiting to enter the tree together.
+    var startupArrivals: [UInt32] = []
+    var startupDeadline: ScheduledWork?
+    /// The workspace each native Space's windows are imported into at a first start, by Space.
+    var importWorkspaces: [UInt64: String] = [:]
+    /// Whether Mission Control is up, as last read; see `checkMissionControl`.
+    var isMissionControlActive = false
+    var missionControlCheck: ScheduledWork?
+
+    var syncScheduled = false
+    /// What WindowServer did not answer when it was last asked. See `read(_:answered:)`.
+    var unread: Set<ServerRead> = []
+    var retries = 0
+    var retry: ScheduledWork?
+    /// The desktop is being put back on the way out. See `release`.
+    var releasing: Release?
+    var commitScheduled = false
+    var focusCheckScheduled = false
+    var tabDeadline: ScheduledWork?
+    var verification: ScheduledWork?
+    var heartbeat: ScheduledWork?
+
+    // Focus. See WindowManager+Focus.swift.
+    /// The window ring last asked macOS to focus, nil for the desktop, and when.
+    var pendingFocus: (window: UInt32?, at: TimeInterval)?
+    /// What macOS was last seen to have focused.
+    var observedFocus = ObservedFocus.unmanaged
+    /// The tree's focused window was unmanaged or suspended and macOS has not been brought in line since.
+    var focusedWindowWentAway = false
+    /// A window that was key when its workspace was hidden. macOS keeps it key until something else is
+    /// focused; seeing it key is not an app asking for attention.
+    var keyWhenHidden: UInt32?
+    /// When that happened, on the scheduler's clock.
+    var focusedWindowWentAwayAt: TimeInterval = 0
+    /// Focus has to be applied by the next commit whatever was applied before.
+    var mustApplyFocus = false
+    /// The next thing macOS is seen to have focused becomes the tree's focus: after startup, the window the
+    /// user was working in.
+    var adoptsNextFocus = false
+    /// The focus the last commit dealt with, so that a commit for some other reason does not take the keyboard
+    /// from a panel or a menu that has it for the moment.
+    var handledFocus: UInt32??
+    /// How often focus was put back in a row without macOS agreeing.
+    var reassertions = 0
+    var focusGeneration = 0
+    var focusRecheck: ScheduledWork?
+    /// The focused output as of the last commit, to move the pointer along when a command changes it.
+    var lastFocusedOutput: ConID?
+    /// The next change of output came from the pointer or from macOS, so the pointer stays where it is.
+    var keepsPointer = false
+
+    // Windows the user is moving with the mouse. See WindowManager+Commit.swift.
+    /// While the left button is down: the windows the pointer was on as it went down, the only ones the
+    /// user can be dragging or resizing. Nil while the button is up. See `checkHold`.
+    var held: Set<UInt32>?
+    /// The held windows whose frame has changed since.
+    var dragged: Set<UInt32> = []
+    var modifierDrag: ModifierDrag?
+
+    // MARK: Hooks for the rest of the app
+
+    /// Runs a parsed command list as if typed, on a container when one is given. Set by the command runner.
+    var run: ((CommandList, Con?) -> Void)?
+    /// The tree's events since the last commit, in order.
+    var onTreeEvents: (([TreeEvent]) -> Void)?
+    /// Called after every commit: the menu bar item and the saved state follow from here.
+    var onCommit: (() -> Void)?
+    /// A binding fired.
+    var onBinding: ((Binding) -> Void)?
+
+    init(server: WindowServer, apps: Accessibility, overlays: Overlays, input: Input, scheduler: Scheduler,
+         config: LoadedConfig, displays: @escaping () -> [OutputInfo],
+         appIdentity: @escaping (Int32) -> (name: String, bundleID: String),
+         ownPID: Int32 = ProcessInfo.processInfo.processIdentifier) {
+        self.server = server
+        self.apps = apps
+        self.overlays = overlays
+        self.input = input
+        self.scheduler = scheduler
+        self.loaded = config
+        self.theme = config.theme
+        self.displays = displays
+        self.appIdentity = appIdentity
+        self.ownPID = ownPID
+        self.tree = Tree(settings: ConfigLoader.treeSettings(config.config, outputs: displays()))
+    }
+
+    // MARK: Starting and stopping
+
+    /// Takes over the desktop. `restored` is what was saved earlier in this login session; without it, the
+    /// windows that are open are imported.
+    func start(restored: RestoredDesktop? = nil) {
+        precondition(!isRunning)
+        isRunning = true
+        if let restored {
+            tree = restored.tree
+            tree.settings = ConfigLoader.treeSettings(config, outputs: displays())
+            stages = restored.stages
+            parked = restored.parked
+            suspendHints = restored.hints
+        }
+        server.onEvent = { [weak self] event in self?.handle(event) }
+        apps.onEvent = { [weak self] event in self?.handle(event) }
+        input.onAction = { [weak self] action in self?.handle(action) }
+        input.areaAt = { [weak self] point in self?.area(at: point) }
+        input.claimsDrag = { [weak self] kind, point in self?.claimsDrag(kind, at: point) ?? false }
+        overlays.onTitleBar = { [weak self] event in self?.handle(event) }
+        bindingProblems = input.load(config)
+        input.reportsPointerMoves = config.focusFollowsMouse
+        isMissionControlActive = server.isMissionControlShowing
+
+        syncOutputs()
+        refreshSpaces()
+        if restored == nil { planImport() }
+        scheduleHeartbeat()
+        isStartingUp = true
+        // Give the apps a moment to say what their windows are, then go on with those that answered.
+        startupDeadline = scheduler.after(3) { [weak self] in self?.startupTimedOut() }
+        sync()
+    }
+
+    /// Apps that have not said what their windows are by now are not waited for. WindowServer is: until it
+    /// has listed the windows there is nothing to start with, and what starts later is not an import.
+    private func startupTimedOut() {
+        guard isRunning, isStartingUp else { return }
+        if unread.contains(.windows) {
+            startupDeadline = scheduler.after(1) { [weak self] in self?.startupTimedOut() }
+            return
+        }
+        finishStartup()
+    }
+
+    /// Lets go of the desktop and leaves everything where it is, for the ring that comes next: a restart, or
+    /// another ring taking over.
+    func stop() {
+        guard isRunning else { return }
+        isRunning = false
+        startupDeadline?.cancel()
+        tabDeadline?.cancel()
+        verification?.cancel()
+        overlayCheck?.cancel()
+        heartbeat?.cancel()
+        stageCheck?.cancel()
+        tidying?.cancel()
+        settleTimer?.cancel()
+        retry?.cancel()
+        missionControlCheck?.cancel()
+        // The ring that comes next does not know which apps are agents'.
+        for pid in agentHomes.keys { server.assign(pid, toSpace: 0) }
+        agentHomes = [:]
+        overlays.show(borders: [], titleBars: [], font: theme.font, fontSize: theme.fontSize, restack: false)
+        server.onEvent = nil
+        apps.onEvent = nil
+        input.onAction = nil
+        overlays.onTitleBar = nil
+    }
+
+    // MARK: Scheduling
+
+    /// How often the windows are looked at when nothing said they changed. Every change is announced by
+    /// WindowServer or by the app, usually by both; this is for the announcement that never came.
+    static let heartbeatInterval: TimeInterval = 5
+
+    private func scheduleHeartbeat() {
+        heartbeat?.cancel()
+        heartbeat = scheduler.after(Self.heartbeatInterval) { [weak self] in
+            guard let self, self.isRunning else { return }
+            // Where each stage is, is asked for again with the next commit: a request costs next to nothing,
+            // and a stage that something else put back in place would show a hidden workspace's windows.
+            self.stageAway.removeAll()
+            self.look()
+            self.scheduleHeartbeat()
+        }
+    }
+
+    /// Looks at everything WindowServer knows and brings the screen in line: the displays' Spaces now, the
+    /// windows and the commit on the next turn.
+    func look() {
+        refreshSpaces()
+        if missionControlCheck == nil { checkMissionControl() }
+        scheduleSync()
+        scheduleCommit()
+    }
+
+    /// How often Mission Control is looked for after a hint. Its window appears about 150 ms after the Space
+    /// whose arrival is the hint.
+    static let missionControlLooks = 4
+
+    /// Reads whether Mission Control is up. Nothing is arranged while it is, so this is read like the rest of
+    /// the desktop, after a hint and with the heartbeat, and never taken from an event: a closing nobody
+    /// announced would leave ring doing nothing for good. One reading can be wrong while Mission Control
+    /// opens or closes, so a change counts when two readings a moment apart agree.
+    func checkMissionControl(looks: Int = 0, confirming: Bool = false) {
+        missionControlCheck?.cancel()
+        missionControlCheck = nil
+        guard isRunning else { return }
+        let showing = server.isMissionControlShowing
+        guard showing != isMissionControlActive else {
+            // No change yet. After a hint there may be one on its way.
+            if looks > 0 {
+                missionControlCheck = scheduler.after(0.1) { [weak self] in self?.checkMissionControl(looks: looks - 1) }
+            }
+            return
+        }
+        guard confirming else {
+            missionControlCheck = scheduler.after(0.08) { [weak self] in
+                self?.checkMissionControl(looks: looks, confirming: true)
+            }
+            return
+        }
+        isMissionControlActive = showing
+        overlays.setHidden(showing)
+        if !showing {
+            // What comes back on screen comes back on the current Space.
+            forgetStageState()
+            scheduleSync()
+            scheduleCommit()
+            scheduleFocusCheck()
+        }
+    }
+
+    /// Notes whether WindowServer answered a question. No answer says nothing about what was asked: whoever
+    /// asked leaves everything as it was, and everything is looked at again, a few times soon and after that
+    /// with the heartbeat, until there is an answer.
+    func read(_ what: ServerRead, answered: Bool) {
+        if answered {
+            guard unread.remove(what) != nil else { return }
+            Log.info("WindowServer answers again: \(what.rawValue)")
+            if unread.isEmpty { retries = 0 }
+            return
+        }
+        if unread.insert(what).inserted {
+            Log.warn("WindowServer did not answer: \(what.rawValue). Keeping what was known and asking again")
+        }
+        guard retry == nil, retries < 4 else { return }
+        retries += 1
+        retry = scheduler.after(0.1 * Double(1 << retries)) { [weak self] in
+            guard let self else { return }
+            self.retry = nil
+            if self.isRunning, !self.unread.isEmpty { self.look() }
+        }
+    }
+
+    func scheduleSync() {
+        guard isRunning, !syncScheduled else { return }
+        syncScheduled = true
+        scheduler.soon { [weak self] in self?.sync() }
+    }
+
+    func scheduleCommit() {
+        guard isRunning, !commitScheduled else { return }
+        commitScheduled = true
+        scheduler.soon { [weak self] in self?.commit() }
+    }
+
+    func scheduleFocusCheck() {
+        guard isRunning, !focusCheckScheduled else { return }
+        focusCheckScheduled = true
+        scheduler.soon { [weak self] in self?.checkFocus() }
+    }
+
+    // MARK: Hints from macOS
+
+    private func handle(_ event: ServerEvent) {
+        switch event {
+        case .windowsChanged:
+            scheduleSync()
+        case .windowAppeared(let window, let pid):
+            bringHome(window, pid: pid)
+            scheduleSync()
+        case .frameChanged(let window):
+            frameChanged(window)
+        case .spacesChanged:
+            refreshSpaces()
+            scheduleSync()
+            scheduleCommit()
+        case .frontAppChanged:
+            scheduleFocusCheck()
+        case .missionControlChanged:
+            checkMissionControl(looks: Self.missionControlLooks)
+        }
+    }
+
+    private func handle(_ event: AppEvent) {
+        switch event {
+        case .focusChanged:
+            scheduleFocusCheck()
+        case .windowsChanged:
+            scheduleSync()
+        case .frameChanged(let window):
+            frameChanged(window)
+        case .titleChanged(let window, let title):
+            guard let con = tree.con(window: window), con.window?.title != title else { return }
+            con.window?.title = title
+            tree.events.append(.window(.title, container: con))
+            scheduleCommit()
+        }
+    }
+
+    private func handle(_ action: InputAction) {
+        switch action {
+        case .binding(let binding):
+            onBinding?(binding)
+        case .leftMouseDown(let point):
+            checkHold(pressedAt: point)
+        case .leftMouseUp(let point):
+            checkHold(releasedAt: point)
+        case .dragBegan(let kind, let point):
+            modifierDragBegan(kind, at: point)
+        case .dragMoved(_, let point):
+            modifierDragMoved(to: point)
+        case .dragEnded(_, let point):
+            modifierDragEnded(at: point)
+        case .pointerMoved(let point):
+            pointerMoved(to: point)
+        }
+    }
+
+    // MARK: Config
+
+    /// Applies a config that was just read: settings, colours, bindings, and a new layout pass.
+    func apply(_ config: LoadedConfig) {
+        loaded = config
+        theme = config.theme
+        tree.settings = ConfigLoader.treeSettings(config.config, outputs: displays())
+        bindingProblems = input.load(config.config)
+        input.reportsPointerMoves = config.config.focusFollowsMouse
+        refreshSpaces()
+        tree.events.append(.workspace(.reload, current: nil, old: nil))
+        scheduleCommit()
+    }
+
+    // MARK: Displays and Spaces
+
+    /// Brings the tree's outputs in line with the displays that are connected.
+    func syncOutputs() {
+        let connected = displays()
+        tree.settings.reserved = ConfigLoader.reserved(config.reserved, outputs: connected)
+        // New displays first: an output that is gone hands its workspaces to one that is there, so the last
+        // old one must still be in the tree when its successor arrives. With no display at all (the moment
+        // between unplugging one and waking another) the tree is left as it is.
+        guard !connected.isEmpty else { return }
+        for info in connected {
+            if let con = tree.outputs.first(where: { $0.output?.uuid == info.uuid }) {
+                if con.output != info { treeUpdateOutput(con, info) }
+            } else {
+                treeAddOutput(info)
+            }
+        }
+        for con in tree.outputs where !connected.contains(where: { $0.uuid == con.output?.uuid }) {
+            treeRemoveOutput(con)
+        }
+        keyOutputs()
+    }
+
+    /// Works out which set of Spaces each output has, from the displays as they were last read. An output
+    /// whose display is missing there for the moment keeps the set it had: its Spaces are still its own.
+    func keyOutputs() {
+        var keys: [String: String] = [:]
+        for uuid in tree.outputs.compactMap({ $0.output?.uuid }) {
+            keys[uuid] = displaySpaces.spaceKey(forOutput: uuid) ?? spaceKeys[uuid]
+        }
+        spaceKeys = keys
+    }
+
+    /// The displays changed: outputs, Space roles, and everything that follows from them.
+    func displaysChanged() {
+        guard isRunning else { return }
+        // A display that came, went or woke may have lost what its Spaces were told.
+        forgetStageState()
+        syncOutputs()
+        refreshSpaces()
+        scheduleSync()
+        scheduleCommit()
+    }
+
+    /// At a first start the windows on each native Space become one workspace, numbered by the Space's place
+    /// among its display's Spaces, so that a desktop arranged by hand keeps its grouping. Spaces ring made
+    /// itself (left over from an earlier run whose tree is gone) come after the others.
+    private func planImport() {
+        importWorkspaces = [:]
+        var number = 0
+        var leftovers: [UInt64] = []
+        for display in displaySpaces {
+            for space in display.spaces where space.kind == .user {
+                if stages.created.contains(space.id) {
+                    leftovers.append(space.id)
+                } else {
+                    number += 1
+                    importWorkspaces[space.id] = String(number)
+                }
+            }
+        }
+        for space in leftovers {
+            number += 1
+            importWorkspaces[space] = String(number)
+        }
+    }
+}

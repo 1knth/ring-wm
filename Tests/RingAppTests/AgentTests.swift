@@ -1,0 +1,316 @@
+import CoreGraphics
+import RingModel
+import Foundation
+import Testing
+@testable import RingApp
+
+private let plain = "default_border none\ndefault_floating_border none\n"
+
+/// A desktop with a terminal window t that has focus, and an app an agent started.
+private func agentDesktop() -> (Harness, t: UInt32, pid: Int32) {
+    let h = Harness(config: plain)
+    let terminal = h.desktop.launch("Ghostty")
+    let t = h.desktop.open(terminal, "t")
+    h.start()
+    let reply = h.reply(to: "agent launch Calculator")
+    #expect(reply.count == 1 && reply[0]["success"] as? Bool == true)
+    return (h, t, Int32(reply[0]["pid"] as? Int ?? 0))
+}
+
+/// The user is where they were: same workspace, same window, same keyboard.
+private func expectUndisturbed(_ h: Harness, _ t: UInt32, sourceLocation: SourceLocation = #_sourceLocation) {
+    #expect(h.tree.focusedWorkspace?.name == "1", sourceLocation: sourceLocation)
+    #expect(h.tree.focused === h.con(t), sourceLocation: sourceLocation)
+    #expect(h.desktop.keyWindow == t, sourceLocation: sourceLocation)
+    #expect(h.desktop.onScreen() == [t], sourceLocation: sourceLocation)
+}
+
+@Test func anAgentsWindowsOpenOnTheAgentWorkspaceAndTakeNoFocus() {
+    let (h, t, pid) = agentDesktop()
+    #expect(h.wm.agentPIDs == [pid])
+    let w = h.desktop.open(pid, "calc", inBackground: true)
+    h.wait(0.5)
+    #expect(h.con(w).workspace?.name == "agent")
+    #expect(h.desktop.space(of: w) == h.stage("agent"))
+    expectUndisturbed(h, t)
+
+    // The app brings itself to the front while the user is typing elsewhere: that is not the user going there.
+    h.input.userActedRecently = true
+    h.desktop.activatesItself(pid, window: w)
+    h.wait(0.5)
+    expectUndisturbed(h, t)
+    #expect(!h.con(w).urgent)
+
+    // So does a window it opens the way a new app opens its first, in front.
+    let second = h.desktop.open(pid, "second")
+    h.wait(1)
+    #expect(h.con(second).workspace?.name == "agent")
+    expectUndisturbed(h, t)
+    h.input.userActedRecently = false
+
+    // `agent` is a workspace like any other: the user can go and watch, and take a window out of it.
+    #expect(h.run("workspace agent"))
+    #expect(h.desktop.onScreen().sorted() == [w, second])
+    #expect(h.run("[id=\(w)] move container to workspace 1"))
+    #expect(h.con(w).workspace?.name == "1")
+
+    h.desktop.quit(pid)
+    h.wait(0.5)
+    #expect(h.wm.agentPIDs.isEmpty)
+    h.expectSound()
+}
+
+@Test func anAgentsWindowOpeningOnAWorkspaceThatIsShownLeavesTheKeyboardAlone() {
+    let displays = [
+        FakeDesktop.Display(key: "L", frame: CGRect(x: 0, y: 0, width: 1000, height: 800), spaces: [.init(id: 1)], shown: 1),
+        FakeDesktop.Display(key: "R", frame: CGRect(x: 1000, y: 0, width: 1200, height: 800), spaces: [.init(id: 2)], shown: 2),
+    ]
+    let h = Harness(config: plain, displays: displays)
+    let t = h.desktop.open(h.desktop.launch("Ghostty"), "t", display: 0)
+    h.start()
+    // The user has the agent workspace on the other display, to watch, and works on this one.
+    #expect(h.run("focus output R; workspace agent; focus output L"))
+    h.wait(0.5)
+    #expect(h.desktop.keyWindow == t)
+    let pid = Int32(h.reply(to: "agent launch Calculator")[0]["pid"] as? Int ?? 0)
+    // The app comes up in front, as a new app does, and macOS hands its window the keyboard.
+    let w = h.desktop.open(pid, "calc", display: 1)
+    h.wait(1)
+    #expect(h.con(w).workspace?.name == "agent")
+    #expect(h.desktop.onScreen(1) == [w])
+    #expect(h.tree.focused === h.con(t))
+    #expect(h.desktop.keyWindow == t)
+    // Later, a click on it is the user's own choice.
+    h.wait(2)
+    h.desktop.click(w)
+    h.wait(0.5)
+    #expect(h.tree.focused === h.con(w))
+    h.expectSound()
+}
+
+@Test func aWindowThatOpenedBeforeItsAppWasKnownIsAnAgentsIsMovedThere() {
+    let h = Harness(config: plain)
+    let t = h.desktop.open(h.desktop.launch("Ghostty"), "t")
+    h.start()
+    var reply: [[String: Any]]?
+    h.engine.run("agent launch Calculator") { reply = $0 }
+    let pid = h.desktop.apps.keys.max()!
+    let w = h.desktop.open(pid, "calc", inBackground: true)
+    h.settle()
+    #expect(reply == nil)
+    #expect(h.con(w).workspace?.name == "1")
+    h.wait(0.5)
+    #expect(reply?.first?["pid"] as? Int == Int(pid))
+    #expect(h.con(w).workspace?.name == "agent")
+    expectUndisturbed(h, t)
+    h.expectSound()
+}
+
+@Test func agentInputGoesToAgentWindowsAndToNoOther() {
+    let (h, t, pid) = agentDesktop()
+    let w = h.desktop.open(pid, "calc", inBackground: true)
+    h.wait(0.5)
+    func sent(_ command: String) -> AgentInput? {
+        let before = h.desktop.posted.count
+        guard h.run("[id=\(w)] agent " + command), h.desktop.posted.count == before + 1,
+              h.desktop.posted.last?.window == w else { return nil }
+        return h.desktop.posted.last?.input
+    }
+    #expect(sent("click 90 102") == .click(CGPoint(x: 90, y: 102), right: false, count: 1))
+    #expect(sent("click 5 6 right double") == .click(CGPoint(x: 5, y: 6), right: true, count: 2))
+    #expect(sent("move 40 50") == .move(CGPoint(x: 40, y: 50)))
+    #expect(sent("drag 40 50 240 60") == .drag(CGPoint(x: 40, y: 50), to: CGPoint(x: 240, y: 60)))
+    #expect(sent("type \"hello, world\"") == .text("hello, world"))
+    #expect(sent("key Return") == .key(36, []))
+    #expect(sent("key cmd+a") == .key(0, .maskCommand))
+    #expect(sent("key ctrl+shift+Tab") == .key(48, [.maskControl, .maskShift]))
+    #expect(sent("scroll 10 20 down 3") == .scroll(CGPoint(x: 10, y: 20), lines: -3))
+    #expect(sent("scroll 10 20 up 1") == .scroll(CGPoint(x: 10, y: 20), lines: 1))
+    #expect(sent("key hyper+a") == nil)
+    #expect(sent("key cmd+nosuchkey") == nil)
+
+    // Not into the user's own windows: named, or focused and so what a command without criteria acts on.
+    let before = h.desktop.posted.count
+    for command in ["[id=\(t)] agent type oops", "agent click 1 2", "agent key Return", "[id=\(t)] agent scroll 1 2 up 3",
+                    "[id=\(t)] agent move 1 2", "agent move 1 2", "[id=\(t)] agent drag 1 2 3 4"] {
+        let reply = h.reply(to: command)
+        #expect(reply[0]["success"] as? Bool == false, "\(command)")
+        #expect((reply[0]["error"] as? String)?.contains("agent launch did not start") == true, "\(command)")
+    }
+    // And one window at a time.
+    let other = h.desktop.open(pid, "other", inBackground: true)
+    h.wait(0.5)
+    #expect(!h.run("[pid=\(pid)] agent click 1 2"))
+    #expect(h.desktop.posted.count == before)
+    expectUndisturbed(h, t)
+
+    // Each app that was worked is told it is no longer the active one.
+    #expect(h.run("agent release"))
+    #expect(h.desktop.posted.dropFirst(before).map(\.window).sorted() == [w, other])
+    #expect(h.desktop.posted.dropFirst(before).allSatisfy { $0.input == .active(false) })
+    h.expectSound()
+}
+
+@Test func agentShotWritesAPictureAndRepliesWhenItIsThere() {
+    let (h, t, pid) = agentDesktop()
+    let w = h.desktop.open(pid, "calc", inBackground: true)
+    h.wait(0.5)
+    var reply: [[String: Any]]?
+    h.engine.run("nop; [id=\(w)] agent shot /tmp/calc.png; mode nowhere") { reply = $0 }
+    h.settle()
+    // The picture is not there yet, so neither is the reply.
+    #expect(reply == nil)
+    h.wait(0.2)
+    #expect(reply?.map { $0["success"] as? Bool } == [true, true, false])
+    #expect(h.desktop.captured.map(\.window) == [w])
+    #expect(h.desktop.captured.map(\.path) == ["/tmp/calc.png"])
+    // One pixel per point unless the display's own pixels are asked for.
+    #expect(h.run("[id=\(w)] agent shot native /tmp/calc@2x.png"))
+    #expect(h.desktop.captured.map(\.native) == [false, true])
+    #expect(h.desktop.captured.last?.path == "/tmp/calc@2x.png")
+
+    // Looking is allowed at any window; only input is kept to the agent's own.
+    #expect(h.run("[id=\(t)] agent shot /tmp/t.png"))
+    #expect(!h.run("[id=\(w)] agent shot calc.png"))
+    #expect(!h.run("[id=424242] agent shot /tmp/none.png"))
+    h.desktop.mayCapture = false
+    let refused = h.reply(to: "[id=\(w)] agent shot /tmp/calc.png")
+    #expect(refused[0]["success"] as? Bool == false)
+    #expect((refused[0]["error"] as? String)?.contains("record the screen") == true)
+    #expect(h.desktop.captured.count == 3)
+    expectUndisturbed(h, t)
+    h.expectSound()
+}
+
+@Test func agentRecordStartsOneRecordingAWindowAndStopRepliesWhenTheFileIsClosed() {
+    let (h, t, pid) = agentDesktop()
+    let w = h.desktop.open(pid, "calc", inBackground: true)
+    h.wait(0.5)
+    func error(_ command: String) -> String? { h.reply(to: command)[0]["error"] as? String }
+
+    #expect(error("[id=\(w)] agent record stop") == "window \(w) is not being recorded")
+    #expect(error("[id=\(w)] agent record calc.mov") == "agent record calc.mov needs a full path")
+    #expect(h.run("[id=\(w)] agent record /tmp/calc.mov"))
+    #expect(h.desktop.recording == [w: "/tmp/calc.mov"])
+    #expect(error("[id=\(w)] agent record /tmp/again.mov") == "window \(w) is already being recorded")
+    #expect(h.desktop.recording == [w: "/tmp/calc.mov"])
+    // Any window may be looked at, as for `shot`, and each has a recording of its own.
+    #expect(h.run("[id=\(t)] agent record ~/t.mov"))
+    #expect(h.desktop.recording[t] == NSHomeDirectory() + "/t.mov")
+
+    var reply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent record stop; nop") { reply = $0 }
+    h.settle()
+    // The file is not closed yet, so there is no reply yet.
+    #expect(reply == nil)
+    h.wait(0.2)
+    #expect(reply?.map { $0["success"] as? Bool } == [true, true])
+    #expect(h.desktop.recording.keys.sorted() == [t])
+    #expect(error("[id=\(w)] agent record stop") == "window \(w) is not being recorded")
+    #expect(h.run("[id=\(w)] agent record /tmp/calc.mov"))
+
+    #expect(!h.run("[id=424242] agent record /tmp/none.mov"))
+    h.desktop.mayCapture = false
+    #expect(error("[id=\(t)] agent record /tmp/t.mov")?.contains("record the screen") == true)
+    expectUndisturbed(h, t)
+    h.expectSound()
+}
+
+/// A menu or a popup as a Java app opens it: a window of its own far above the others, attached to none.
+private func popup(_ h: Harness, _ pid: Int32, attachedTo parent: UInt32 = 0) -> UInt32 {
+    h.desktop.open(pid, frame: CGRect(x: 300, y: 200, width: 134, height: 98), inBackground: true) {
+        $0.level = 101
+        $0.isDocument = false
+        $0.parentID = parent
+    }
+}
+
+@Test func anAgentsPopupIsOnTheSpaceOfItsWindowAndNeverInTheTree() {
+    let (h, t, pid) = agentDesktop()
+    let w = h.desktop.open(pid, "calc", inBackground: true)
+    h.wait(0.5)
+    #expect(h.desktop.assigned == [pid: h.stage("agent")!])
+    h.desktop.clearLog()
+
+    // The app was told where its windows open, so its popup is at no time on the Space the user sees.
+    let p = popup(h, pid)
+    #expect(h.desktop.space(of: p) == h.desktop.space(of: w))
+    h.wait(0.5)
+    #expect(h.desktop.space(of: p) == h.stage("agent"))
+    #expect(h.tree.con(window: p) == nil)
+    expectUndisturbed(h, t)
+
+    // Where macOS cannot be told, the popup comes up in front of the user and is moved as soon as it is seen.
+    h.desktop.ignoresAssignments = true
+    let q = popup(h, pid)
+    #expect(h.desktop.onScreen() == [q, t])
+    h.settle()
+    #expect(h.desktop.space(of: q) == h.stage("agent"))
+    #expect(h.tree.con(window: q) == nil)
+    expectUndisturbed(h, t)
+    // One that is attached to a window is where that window is, and is left to it.
+    let attached = popup(h, pid, attachedTo: w)
+    h.wait(0.5)
+    #expect(h.desktop.onScreen() == [attached, t])
+    #expect(h.desktop.log.filter { $0.hasPrefix("move") } == ["move \(q) > \(h.stage("agent")!)"])
+    #expect(!h.desktop.log.contains { $0.hasPrefix("focus") })
+
+    // A popup of the user's own app is none of ring's business.
+    let own = popup(h, h.desktop.windows[t]!.pid)
+    let opened = h.desktop.space(of: own)
+    h.wait(0.5)
+    #expect(h.desktop.space(of: own) == opened)
+    #expect(h.desktop.onScreen().contains(own))
+    #expect(h.tree.focused === h.con(t))
+    h.expectSound()
+
+    // The ring that comes next does not know the app is an agent's, so the app is let go.
+    h.wm.stop()
+    #expect(h.desktop.assigned.isEmpty)
+}
+
+@Test func agentWindowsListsPopupsAndTheirNumbersNameThem() {
+    let (h, t, pid) = agentDesktop()
+    let w = h.desktop.open(pid, "calc", inBackground: true)
+    h.wait(0.5)
+    let p = popup(h, pid)
+    let own = popup(h, h.desktop.windows[t]!.pid)
+    h.wait(0.5)
+
+    let listed = h.reply(to: "agent windows")[0]["windows"] as? [[String: Any]] ?? []
+    #expect(listed.map { $0["id"] as? Int } == [Int(w), Int(p)])
+    #expect(listed.map { $0["pid"] as? Int } == [Int(pid), Int(pid)])
+    #expect(listed.map { $0["level"] as? Int } == [0, 101])
+    #expect(listed.map { $0["title"] as? String } == ["calc", ""])
+    #expect(listed.last?["rect"] as? [String: Int] == ["x": 300, "y": 200, "width": 134, "height": 98])
+
+    // The popup is not in the tree, and is worked and looked at by its number all the same.
+    #expect(h.run("[id=\(p)] agent click 60 30"))
+    #expect(h.desktop.posted.last?.window == p)
+    #expect(h.desktop.posted.last?.input == .click(CGPoint(x: 60, y: 30), right: false, count: 1))
+    #expect(h.run("[id=\(p)] agent scroll 60 30 down 2"))
+    #expect(h.desktop.posted.last?.input == .scroll(CGPoint(x: 60, y: 30), lines: -2))
+    #expect(h.run("[id=\(p)] agent shot /tmp/popup.png"))
+    #expect(h.desktop.captured.map(\.window) == [p])
+    #expect(h.run("[id=\(p)] agent record /tmp/popup.mov"))
+    #expect(h.desktop.recording == [p: "/tmp/popup.mov"])
+
+    // A window that is not in the tree and not an agent's is not named by anything.
+    let before = h.desktop.posted.count
+    for command in ["agent click 1 2", "agent shot /tmp/own.png"] {
+        #expect(h.reply(to: "[id=\(own)] " + command)[0]["error"] as? String == command + " needs one window, and 0 were named")
+    }
+    #expect(h.desktop.posted.count == before)
+    #expect(h.desktop.captured.count == 1)
+    #expect(h.tree.focused === h.con(t))
+    h.expectSound()
+}
+
+@Test func agentLaunchSaysWhenThereIsNoSuchApp() {
+    let h = Harness(config: plain)
+    h.start()
+    let reply = h.reply(to: "agent launch Nowhere")
+    #expect(reply[0]["success"] as? Bool == false)
+    #expect(reply[0]["error"] as? String == "No app named \"Nowhere\"")
+    #expect(h.wm.agentPIDs.isEmpty)
+}

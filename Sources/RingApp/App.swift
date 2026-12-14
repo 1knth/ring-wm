@@ -1,0 +1,640 @@
+import AppKit
+import RingIPC
+import RingLang
+import RingModel
+import RingPolicy
+import RingRender
+import RingTrace
+import RingTree
+
+// ring as a running app: the pieces put together. The window manager, the command runner, the socket, the
+// menu bar item, the saved state, and what happens on reload, restart and exit.
+
+/// The container of a window that is out of the tree for a while, as it is written to disk.
+struct SavedParked: Codable {
+    var place: PlacementHint
+    /// The window's container, inside its floating container when it floated.
+    var container: TreeSnapshot.Node
+
+    init(_ kept: Parked) {
+        place = kept.place
+        container = RingRender.snapshot(of: kept.top)
+    }
+
+    /// The container rebuilt, and the highest container id in it.
+    func restored() throws -> (kept: Parked, highestID: ConID) {
+        let rebuilt = try RingRender.restoreWindowContainer(container)
+        // `Parked` takes hold of the floating container while `rebuilt` still has it.
+        return withExtendedLifetime(rebuilt.top) { (Parked(con: rebuilt.con, place: place), rebuilt.highestID) }
+    }
+}
+
+/// What is written to disk so that a restart, or a crash, loses nothing.
+struct SavedState: Codable {
+    /// The WindowServer session the window numbers and Space ids belong to.
+    var session: String
+    var tree: TreeSnapshot
+    var stages: Stages
+    /// The containers of the windows that are minimized or whose app is hidden, by window.
+    var parked: [UInt32: SavedParked]
+    /// Where such windows were, from a ring that kept places and not containers.
+    var hints: [UInt32: PlacementHint]
+    var mode: String
+
+    init(session: String, tree: TreeSnapshot, stages: Stages, parked: [UInt32: SavedParked], hints: [UInt32: PlacementHint],
+         mode: String) {
+        self.session = session
+        self.tree = tree
+        self.stages = stages
+        self.parked = parked
+        self.hints = hints
+        self.mode = mode
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case session, tree, stages, roles, parked, hints, mode
+    }
+
+    /// The saved desktop for a window manager to start from. A kept container that cannot go back into the
+    /// tree (it does not hold a window, or one of its ids is in use) leaves its place.
+    func desktop(settings: TreeSettings) throws -> RestoredDesktop {
+        var desktop = RestoredDesktop(tree: try restore(tree, settings: settings), stages: stages, hints: hints)
+        for (window, saved) in parked {
+            guard let rebuilt = try? saved.restored(),
+                  [rebuilt.kept.con, rebuilt.kept.top].allSatisfy({ desktop.tree.con(id: $0.id) == nil }),
+                  desktop.tree.con(window: window) == nil else {
+                desktop.hints[window] = saved.place
+                continue
+            }
+            desktop.tree.reserveIDs(through: rebuilt.highestID)
+            desktop.parked[window] = rebuilt.kept
+        }
+        return desktop
+    }
+
+    /// What a ring from before stages wrote in place of `stages`: one home and one hidden Space per display.
+    private struct Roles: Decodable {
+        var home: [String: UInt64]
+        var stash: [String: UInt64]
+        var created: Set<UInt64>
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        session = try container.decode(String.self, forKey: .session)
+        tree = try container.decode(TreeSnapshot.self, forKey: .tree)
+        parked = try container.decodeIfPresent([UInt32: SavedParked].self, forKey: .parked) ?? [:]
+        hints = try container.decodeIfPresent([UInt32: PlacementHint].self, forKey: .hints) ?? [:]
+        mode = try container.decode(String.self, forKey: .mode)
+        if let stages = try container.decodeIfPresent(Stages.self, forKey: .stages) {
+            self.stages = stages
+        } else {
+            // The tree is as good as ever. Its windows are on the two Spaces of old and move to their
+            // workspaces' own on the first commit.
+            let roles = try container.decode(Roles.self, forKey: .roles)
+            stages = Stages(home: roles.home, backstage: roles.stash, created: roles.created)
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(session, forKey: .session)
+        try container.encode(tree, forKey: .tree)
+        try container.encode(stages, forKey: .stages)
+        try container.encode(parked, forKey: .parked)
+        try container.encode(hints, forKey: .hints)
+        try container.encode(mode, forKey: .mode)
+    }
+}
+
+final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
+    static var version: String {
+        let bundled = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        return bundled.flatMap { $0 == "VERSION" ? nil : $0 } ?? "dev"
+    }
+
+    /// Set in the environment of a ring that was started by `restart`.
+    static let restartMarker = "RING_RESTARTED"
+
+    private let configPath: String?
+    /// Started with `--replace`: a ring that is already running is asked to step aside.
+    private let replace: Bool
+    /// This ring took over from another one, which left its tree and the windows as they were.
+    private var tookOver = false
+    private var loaded: LoadedConfig
+    private let scheduler = MainScheduler()
+    private let onboarding = Onboarding()
+    private let stateFile = StateFile<SavedState>(name: "state.json")
+
+    private var server: SkyLightServer!
+    private var accessibility: AXBridge!
+    private var overlays: OverlayBridge!
+    private var input: InputBridge!
+    private var wm: WindowManager!
+    private var engine: Engine!
+    private var ipc: IPCService!
+    private var relay: EventRelay!
+    private var statusItem: StatusItem!
+    private var displayMonitor: DisplayMonitor?
+    private var observers: [NSObjectProtocol] = []
+    private var signals: [DispatchSourceSignal] = []
+    private var pendingSave: ScheduledWork?
+    private var tapRetry: ScheduledWork?
+    /// The event tap is off for want of Accessibility, and the log has said so.
+    private var tapWaits = false
+    private var isShuttingDown = false
+    /// What waits for the windows to be put back on the way out. See `leave`.
+    private var leaving: [() -> Void] = []
+    private var hasLeft = false
+
+    init(configPath: String?, replace: Bool = false) {
+        self.configPath = configPath
+        self.replace = replace
+        loaded = ConfigLoader.load(path: configPath)
+    }
+
+    /// Runs ring as an app. Does not return.
+    static func launch(configPath: String?, replace: Bool = false) -> Never {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        let ring = Ring(configPath: configPath, replace: replace)
+        app.delegate = ring
+        withExtendedLifetime(ring) { app.run() }
+        exit(0)
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        Log.redirectToFileIfDetached()
+        Log.info("ring \(Self.version) starting, config \(loaded.path.isEmpty ? "(built in)" : loaded.path)")
+        for problem in loaded.problems { Log.error("config: \(problem)") }
+        onboarding.run { [weak self] in self?.start() }
+    }
+
+    // MARK: Start
+
+    private func start() {
+        guard wm == nil else { return }
+        server = SkyLightServer(scheduler: scheduler)
+        accessibility = AXBridge(scheduler: scheduler)
+        overlays = OverlayBridge()
+        input = InputBridge()
+
+        // Before the socket: a ring that can be found there can be asked to go.
+        watchSignals()
+        ipc = IPCService(path: loaded.config.ipcSocket.map { ConfigLoader.absolute($0) } ?? IPCSocketPath.defaultPath())
+        do {
+            try openSocket()
+        } catch IPCServerError.addressInUse {
+            Log.error("another ring is running on \(ipc.path)" + (replace ? " and did not step aside" : "; ring --replace takes over from it"))
+            exit(1)
+        } catch {
+            Log.error("cannot open the socket \(ipc.path): \(error)")
+            exit(1)
+        }
+        Exec.socketPath = ipc.path
+
+        wm = WindowManager(server: server, apps: accessibility, overlays: overlays, input: input, scheduler: scheduler,
+                           config: loaded, displays: { Displays.current() },
+                           appIdentity: { pid in
+                               let app = NSRunningApplication(processIdentifier: pid)
+                               return (app?.localizedName ?? "", app?.bundleIdentifier ?? "")
+                           })
+        if let only = ProcessInfo.processInfo.environment["RING_ONLY"] {
+            wm.onlyApps = Set(only.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) })
+            Log.warn("RING_ONLY is set: managing only windows of \(only.isEmpty ? "no app" : only)")
+        }
+        engine = Engine(wm: wm)
+        relay = EventRelay(ipc: ipc, scheduler: scheduler, tree: { [unowned self] in self.wm.tree })
+        relay.hooks = loaded.config.eventHooks
+        wire()
+
+        statusItem = StatusItem(snapshot: { [unowned self] in self.snapshot() }, run: { [unowned self] in self.engine.run($0) { _ in } })
+        if !server.start() { Log.warn("WindowServer notifications are not available; windows are found by looking only") }
+        wm.start(restored: restoredState())
+        keepTap()
+        watchTheSystem()
+        applyStartAtLogin(loaded.config.startAtLogin)
+
+        // Taking over is a restart to everything outside: what `exec` started is already running.
+        let restarted = ProcessInfo.processInfo.environment[Self.restartMarker] != nil || tookOver
+        unsetenv(Self.restartMarker)
+        for entry in loaded.config.exec where entry.always || !restarted { Exec.spawn(entry.command) }
+        Log.info("ready: socket \(ipc.path)")
+    }
+
+    /// `agent launch`: a new instance of an app, started without becoming the front app.
+    private static func launchInBackground(_ app: String, _ done: @escaping (Int32?, String?) -> Void) {
+        let name = app.hasSuffix(".app") ? app : app + ".app"
+        let folders = ["/Applications", "/System/Applications", "/System/Applications/Utilities",
+                       NSHomeDirectory() + "/Applications"]
+        let found = app.contains("/")
+            ? URL(fileURLWithPath: NSString(string: app).expandingTildeInPath)
+            : NSWorkspace.shared.urlForApplication(withBundleIdentifier: app)
+                ?? folders.map { URL(fileURLWithPath: $0).appendingPathComponent(name) }
+                    .first { FileManager.default.fileExists(atPath: $0.path) }
+        guard let found else { return done(nil, "No app named \"\(app)\"") }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = false
+        configuration.createsNewApplicationInstance = true
+        configuration.addsToRecentItems = false
+        NSWorkspace.shared.openApplication(at: found, configuration: configuration) { running, error in
+            DispatchQueue.main.async { done(running?.processIdentifier, error?.localizedDescription) }
+        }
+    }
+
+    /// Opens the IPC socket. With `--replace`, a ring that holds it is asked to step aside first.
+    private func openSocket() throws {
+        do {
+            try ipc.start(responder: self)
+        } catch IPCServerError.addressInUse where replace {
+            guard Handover.ask(path: ipc.path) else { throw IPCServerError.addressInUse(path: ipc.path) }
+            Log.info("asked the running ring to step aside")
+            tookOver = true
+            try Handover.retry { try ipc.start(responder: self) }
+        }
+    }
+
+    private func wire() {
+        wm.run = { [unowned self] commands, con in _ = self.engine.run(commands, on: con) }
+        wm.onBinding = { [unowned self] binding in
+            Trace.mark("binding")
+            self.relay.bindingRan(binding)
+            _ = self.engine.run(binding.commands)
+            Trace.mark("command")
+        }
+        wm.onTreeEvents = { [unowned self] events in self.relay.relay(events) }
+        wm.onCommit = { [unowned self] in
+            self.statusItem?.refresh()
+            self.scheduleSave()
+            Trace.mark("menu")
+        }
+        input.onRebind = { [unowned self] problems in
+            self.wm.bindingProblems = problems
+            self.statusItem?.refresh()
+        }
+        engine.reload = { [unowned self] in self.reload() }
+        engine.restart = { [unowned self] in self.scheduler.soon { self.restart() } }
+        engine.exit = { [unowned self] in self.scheduler.soon { self.quit() } }
+        engine.setMode = { [unowned self] name in
+            guard self.input.setMode(name) else { return false }
+            let markup = self.loaded.config.modes.first { $0.name == name }?.pangoMarkup ?? false
+            self.relay.modeChanged(to: name, pangoMarkup: markup)
+            self.statusItem?.refresh()
+            self.scheduleSave()
+            return true
+        }
+        engine.terminate = { pid in NSRunningApplication(processIdentifier: pid)?.terminate() }
+        engine.changeBar = { [unowned self] command in self.changeBar(command) }
+        engine.launch = { app, done in Self.launchInBackground(app, done) }
+        engine.keyCode = { [unowned self] name in self.input.keyCode(named: name) }
+    }
+
+    /// Keeps the event tap in step with the Accessibility grant, which is read and never assumed: it may come
+    /// a moment after the first window asked, and it may be taken away while ring runs. A tap that is still
+    /// switched on after the grant went holds every key and click and passes none on, for every app, until
+    /// the Mac is restarted. So the tap is removed within a second of the grant going, and made again when
+    /// it is back.
+    private func keepTap() {
+        tapRetry?.cancel()
+        let trusted = accessibility.isTrusted
+        if input.isRunning, !trusted {
+            input.stop()
+            Log.warn("Accessibility was taken away: key bindings are off until it is granted again")
+            tapWaits = true
+            statusItem?.refresh()
+        } else if !input.isRunning, trusted || !tapWaits {
+            // Without the grant the first try fails, and says so once.
+            if input.start() {
+                if tapWaits { Log.info("key bindings are on") }
+                tapWaits = false
+                checkedWarnings = nil
+                statusItem?.refresh()
+            } else if !tapWaits {
+                Log.warn("key bindings are off until Accessibility is granted")
+                tapWaits = true
+            }
+        }
+        tapRetry = scheduler.after(1) { [weak self] in self?.keepTap() }
+    }
+
+    private func watchTheSystem() {
+        displayMonitor = DisplayMonitor { [unowned self] in self.wm.displaysChanged() }
+        let center = NSWorkspace.shared.notificationCenter
+        func watch(_ name: Notification.Name, _ body: @escaping (Notification) -> Void) {
+            observers.append(center.addObserver(forName: name, object: nil, queue: .main, using: body))
+        }
+        // Belt and braces beside WindowServer's own events: each of these only asks for another look.
+        watch(NSWorkspace.didLaunchApplicationNotification) { [unowned self] note in
+            if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
+                self.accessibility.track(pid: app.processIdentifier)
+            }
+            self.wm.scheduleSync()
+        }
+        watch(NSWorkspace.didTerminateApplicationNotification) { [unowned self] _ in self.wm.scheduleSync() }
+        watch(NSWorkspace.didActivateApplicationNotification) { [unowned self] _ in self.wm.scheduleFocusCheck() }
+        watch(NSWorkspace.didHideApplicationNotification) { [unowned self] _ in self.wm.scheduleSync() }
+        watch(NSWorkspace.didUnhideApplicationNotification) { [unowned self] _ in self.wm.scheduleSync() }
+        watch(NSWorkspace.activeSpaceDidChangeNotification) { [unowned self] _ in
+            self.wm.refreshSpaces()
+            self.wm.scheduleSync()
+            self.wm.scheduleCommit()
+        }
+        watch(NSWorkspace.didWakeNotification) { [unowned self] _ in self.wm.displaysChanged() }
+    }
+
+    /// The handlers run on the main queue, so none of them can come in the middle of starting.
+    private func watchSignals() {
+        func on(_ number: Int32, _ body: @escaping () -> Void) {
+            signal(number, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
+            source.setEventHandler(handler: body)
+            source.resume()
+            signals.append(source)
+        }
+        // Asked to go, ring puts the windows back first.
+        for number in [SIGTERM, SIGINT, SIGHUP] { on(number) { [unowned self] in self.quit() } }
+        // Asked by a ring that takes over, it leaves them where they are.
+        on(Handover.signal) { [unowned self] in self.stepAside() }
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard wm != nil, !hasLeft else { return .terminateNow }
+        // The desktop is put back first, which WindowServer and the apps take a moment over.
+        var answersLater = false
+        leave { if answersLater { sender.reply(toApplicationShouldTerminate: true) } }
+        if hasLeft { return .terminateNow }
+        answersLater = true
+        return .terminateLater
+    }
+
+    // MARK: State on disk
+
+    private func restoredState() -> RestoredDesktop? {
+        guard let saved = stateFile.load() else { return nil }
+        guard let session = Session.identity(), saved.session == session else {
+            Log.info("saved state is from another login session; starting fresh")
+            stateFile.remove()
+            return nil
+        }
+        do {
+            let desktop = try saved.desktop(settings: ConfigLoader.treeSettings(loaded.config, outputs: Displays.current()))
+            if saved.mode != BindingMode.defaultName { pendingMode = saved.mode }
+            Log.info("restored the tree saved earlier in this session")
+            return desktop
+        } catch {
+            Log.warn("saved state could not be used: \(error)")
+            return nil
+        }
+    }
+
+    /// A binding mode to go back to once the bindings are loaded, after a restart.
+    private var pendingMode: String? {
+        didSet {
+            guard let mode = pendingMode else { return }
+            scheduler.soon { [weak self] in
+                guard let self, self.pendingMode == mode else { return }
+                self.pendingMode = nil
+                _ = self.engine?.setMode(mode)
+            }
+        }
+    }
+
+    private func scheduleSave() {
+        guard pendingSave == nil, !isShuttingDown else { return }
+        pendingSave = scheduler.after(1) { [weak self] in
+            self?.pendingSave = nil
+            self?.save()
+        }
+    }
+
+    private func save() {
+        guard let session = Session.identity(), wm != nil else { return }
+        stateFile.save(SavedState(session: session, tree: RingRender.snapshot(of: wm.tree), stages: wm.stages,
+                                  parked: wm.parked.mapValues(SavedParked.init), hints: wm.suspendHints, mode: input.mode))
+    }
+
+    // MARK: Reload, restart, exit
+
+    private func reload() -> String? {
+        let new = ConfigLoader.load(path: configPath)
+        loaded = new
+        for problem in new.problems { Log.error("config: \(problem)") }
+        relay.cancelWaiting()
+        relay.hooks = new.config.eventHooks
+        wm.apply(new)
+        applyStartAtLogin(new.config.startAtLogin)
+        statusItem.refresh()
+        Log.info("config reloaded: \(new.errors.count) errors, \(new.warnings.count) warnings")
+        // As in i3, a config with errors still loads what it could; the errors are shown, not returned.
+        return nil
+    }
+
+    /// Ends everything that reacts to the outside. False when that was done before.
+    private func beginShutDown(_ change: String) -> Bool {
+        guard !isShuttingDown, wm != nil else { return false }
+        isShuttingDown = true
+        pendingSave?.cancel()
+        tapRetry?.cancel()
+        relay.shuttingDown(change)
+        return true
+    }
+
+    /// Lets go of the desktop and leaves everything on it as it is, for the ring that comes next: a restart
+    /// or a takeover. The tree goes to disk first.
+    private func handOver(change: String) {
+        guard beginShutDown(change) else { return }
+        save()
+        wm.stop()
+        input.stop()
+        overlays.removeAll()
+        accessibility.stop()
+        server.stop()
+        ipc.stop()
+    }
+
+    /// Lets go of the desktop for good, puts it back the way macOS keeps it, and calls `done` when
+    /// WindowServer shows that it is: see `WindowManager.release`. Accessibility keeps running until then,
+    /// because the frame writes that put windows back go through it. Asked again while that is under way,
+    /// `done` is called along with the first one.
+    private func leave(_ done: @escaping () -> Void) {
+        if hasLeft { return done() }
+        leaving.append(done)
+        guard leaving.count == 1 else { return }
+        guard beginShutDown("exit") else {
+            hasLeft = true
+            leaving = []
+            return done()
+        }
+        stateFile.remove()
+        wm.release { [unowned self] in
+            self.accessibility.stop()
+            self.hasLeft = true
+            let waiting = self.leaving
+            self.leaving = []
+            for done in waiting { done() }
+        }
+        input.stop()
+        overlays.removeAll()
+        server.stop()
+        ipc.stop()
+    }
+
+    private func quit() {
+        Log.info("exiting")
+        leave { exit(0) }
+    }
+
+    /// Another ring is taking over (`ring --replace`). The tree goes to disk and the windows stay where they
+    /// are, as for a restart; the socket is free for the other one once this is done.
+    private func stepAside() {
+        guard wm != nil else { exit(0) }
+        Log.info("stepping aside for another ring")
+        handOver(change: "restart")
+        exit(0)
+    }
+
+    /// Starts this same binary again in place. The tree is on disk and the windows stay where they are, so
+    /// nothing on screen moves.
+    private func restart() {
+        Log.info("restarting")
+        handOver(change: "restart")
+        setenv(Self.restartMarker, "1", 1)
+        let path = Bundle.main.executablePath ?? CommandLine.arguments[0]
+        var arguments = CommandLine.arguments.map { strdup($0) }
+        arguments.append(nil)
+        execv(path, arguments)
+        Log.error("restart failed: \(String(cString: strerror(errno)))")
+        exit(1)
+    }
+
+    // MARK: The menu bar item
+
+    private func snapshot() -> StatusSnapshot {
+        var snapshot = StatusSnapshot()
+        guard let wm else { return snapshot }
+        let tree = wm.tree
+        let focused = tree.focusedWorkspace
+        for output in tree.outputs {
+            for workspace in output.nodes {
+                snapshot.workspaces.append(.init(name: workspace.name, output: output.name,
+                                                 isVisible: tree.isVisible(workspace: workspace),
+                                                 isFocused: workspace === focused, isUrgent: workspace.urgent))
+            }
+        }
+        snapshot.focusedOutput = tree.focusedOutput?.name ?? ""
+        snapshot.mode = input.mode
+        snapshot.configPath = loaded.path
+        snapshot.configErrors = loaded.problems + wm.bindingProblems
+        snapshot.version = Self.version
+        snapshot.warnings = warnings()
+        return snapshot
+    }
+
+    private var checkedWarnings: (at: TimeInterval, warnings: [String])?
+
+    /// What the menu warns about. Finding out asks the system about every process, and the answer rarely
+    /// changes, so it is looked up again only after a while: the menu bar item is redrawn after every commit.
+    private func warnings() -> [String] {
+        if let checked = checkedWarnings, scheduler.now - checked.at < 10 { return checked.warnings }
+        var warnings: [String] = []
+        if !accessibility.isTrusted { warnings.append("Accessibility is not granted: ring cannot move windows") }
+        if !input.isRunning { warnings.append("Key bindings are off until Accessibility is granted") }
+        if input.isSecureInput { warnings.append("A password field has the keyboard: key bindings are off for now") }
+        if let tilers = OtherTilers.warning() { warnings.append(tilers) }
+        checkedWarnings = (scheduler.now, warnings)
+        return warnings
+    }
+
+    // MARK: IPC
+
+    func runCommand(_ text: String, reply: @escaping ([[String: Any]]) -> Void) { engine.run(text, reply: reply) }
+
+    var tree: Tree { wm.tree }
+
+    var barIDs: [String] { loaded.config.bars.map(\.id) }
+
+    var version: [String: Any] {
+        // i3 clients look at these numbers to decide what the window manager can do.
+        ["major": 4, "minor": 23, "patch": 0, "human_readable": "ring \(Self.version) (speaks i3 4.23)",
+         "loaded_config_file_name": loaded.path]
+    }
+
+    var bindingModes: [String] { loaded.config.modes.map(\.name) }
+
+    var bindingMode: String { input?.mode ?? BindingMode.defaultName }
+
+    var configReply: [String: Any] {
+        ["config": loaded.text,
+         "included_configs": [["path": loaded.path, "raw_contents": loaded.text, "variable_replaced_contents": loaded.text]]]
+    }
+
+    func flush() {
+        wm.commit()
+    }
+
+    func barConfig(id: String) -> [String: Any]? {
+        guard let bar = loaded.config.bars.first(where: { $0.id == id }) else { return nil }
+        func color(_ color: Color?) -> Any { color.map { $0.description as Any } ?? NSNull() }
+        var colors: [String: Any] = [
+            "background": bar.colors.background.description, "statusline": bar.colors.statusline.description,
+            "separator": bar.colors.separator.description,
+        ]
+        if let value = bar.colors.focusedBackground { colors["focused_background"] = value.description }
+        if let value = bar.colors.focusedStatusline { colors["focused_statusline"] = value.description }
+        if let value = bar.colors.focusedSeparator { colors["focused_separator"] = value.description }
+        for (name, set) in [("focused_workspace", bar.colors.focusedWorkspace), ("active_workspace", bar.colors.activeWorkspace),
+                            ("inactive_workspace", bar.colors.inactiveWorkspace), ("urgent_workspace", bar.colors.urgentWorkspace),
+                            ("binding_mode", bar.colors.bindingMode)] {
+            colors["\(name)_border"] = set.border.description
+            colors["\(name)_bg"] = set.background.description
+            colors["\(name)_text"] = set.text.description
+        }
+        return [
+            "id": bar.id, "mode": bar.mode.rawValue, "hidden_state": bar.hiddenState.rawValue,
+            "position": bar.position.rawValue, "status_command": bar.statusCommand ?? NSNull(),
+            "font": bar.font ?? loaded.config.font ?? "", "workspace_buttons": bar.workspaceButtons,
+            "workspace_min_width": bar.workspaceMinWidth, "strip_workspace_numbers": bar.stripWorkspaceNumbers,
+            "strip_workspace_name": bar.stripWorkspaceName, "binding_mode_indicator": bar.bindingModeIndicator,
+            "verbose": bar.verbose, "outputs": bar.outputs, "tray_outputs": bar.trayOutputs,
+            "tray_padding": bar.trayPadding, "separator_symbol": bar.separatorSymbol ?? NSNull(),
+            "bar_height": bar.height ?? 0, "modifier": bar.modifier.names.first ?? "none",
+            "bindings": bar.bindings.map { ["input_code": $0.button, "command": $0.command, "release": $0.release] as [String: Any] },
+            "colors": colors,
+        ]
+    }
+
+    /// `bar mode` and `bar hidden_state`. ring draws no bar; the setting is kept for clients that draw one and
+    /// they are told about the change.
+    private func changeBar(_ command: Command) -> Bool {
+        var changed = false
+        func each(_ id: String?, _ body: (inout BarConfig) -> Void) {
+            for index in loaded.config.bars.indices where id == nil || loaded.config.bars[index].id == id {
+                body(&loaded.config.bars[index])
+                changed = true
+                if let payload = barConfig(id: loaded.config.bars[index].id) { ipc.send(.barconfigUpdate, payload) }
+            }
+        }
+        switch command {
+        case .barMode(let mode, let id):
+            each(id) { bar in
+                switch mode {
+                case .dock: bar.mode = .dock
+                case .hide: bar.mode = .hide
+                case .invisible: bar.mode = .invisible
+                case .toggle: bar.mode = bar.mode == .dock ? .hide : .dock
+                }
+            }
+        case .barHiddenState(let state, let id):
+            each(id) { bar in
+                switch state {
+                case .hide: bar.hiddenState = .hide
+                case .show: bar.hiddenState = .show
+                case .toggle: bar.hiddenState = bar.hiddenState == .hide ? .show : .hide
+                }
+            }
+        default:
+            break
+        }
+        return changed
+    }
+}

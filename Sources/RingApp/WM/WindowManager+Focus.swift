@@ -1,0 +1,259 @@
+import CoreGraphics
+import RingLang
+import RingModel
+import RingPolicy
+import RingRender
+import RingTree
+import Foundation
+
+// Focus. The tree says which window has it; macOS has its own idea. A commit asks macOS to focus the tree's
+// window when the tree's choice changed. A focus check reads what macOS has focused and puts the difference to
+// `FocusPolicy`, which says whether the tree follows macOS or macOS is put back.
+
+extension WindowManager {
+    // MARK: From the tree to macOS
+
+    func applyFocus(_ result: RenderResult) {
+        let wanted = result.focusedWindow
+        defer {
+            mustApplyFocus = false
+            movePointerAlong(result)
+        }
+        // While the open windows are still being taken in, and right after, the window the user is in is not
+        // known yet. Until macOS has said, nothing is focused on the tree's say-so: an empty tree at startup
+        // must not send the keyboard to the desktop.
+        if isStartingUp || adoptsNextFocus { return }
+        // A display that shows a full-screen app has none of its workspace on screen. The keyboard is that
+        // app's until the display comes back.
+        let focusedKey = tree.focusedOutput?.output.flatMap { spaceKeys[$0.uuid] }
+        if let focusedKey, displaySpaces.first(where: { $0.display == focusedKey })?.showsFullscreen == true { return }
+        if !mustApplyFocus {
+            // Only when the tree's choice is new. A commit for a title or a layout change must not take the
+            // keyboard back from a menu, Spotlight or a panel that has it for the moment.
+            if case .some(let handled) = handledFocus, handled == wanted { return }
+            handledFocus = .some(wanted)
+            reassertions = 0
+            // macOS is there already: the tree followed it.
+            if let wanted, observedFocus == .visible(wanted) { return }
+            if wanted == nil, observedFocus == .desktop { return }
+        }
+        handledFocus = .some(wanted)
+        pendingFocus = (wanted, scheduler.now)
+        Log.debug("focus \(wanted.map(String.init) ?? "the desktop")")
+        guard let wanted else {
+            // An empty workspace: the keyboard goes to the desktop, so that nothing typed reaches a window that
+            // is not on screen.
+            let focused = tree.focusedOutput?.id
+            let output = result.outputs.first { $0.con == focused } ?? result.outputs.first
+            server.focusDesktop(ofScreen: output?.frame ?? .zero)
+            if let stage = output?.workspace.flatMap({ stages.stage[$0] }) { noteFront(server.desktopPID(), on: stage) }
+            return
+        }
+        guard let record = records[wanted], let placement = result.placement(of: wanted) else { return }
+        if let stage = placement.workspace.flatMap({ stages.stage[$0] }) { noteFront(record.pid, on: stage) }
+        // Tiled windows do not overlap, so focusing one need not raise it, and not raising it keeps floating
+        // windows above the tiled ones as in i3. Floating and fullscreen windows come to the front.
+        let raise = placement.isFloating || placement.isFullscreen
+        // Within one app the window that is key now is told it lost the keyboard, hidden or not.
+        var previous: UInt32?
+        switch observedFocus {
+        case .visible(let key), .hidden(let key): previous = records[key]?.pid == record.pid && key != wanted ? key : nil
+        case .unmanaged, .desktop: break
+        }
+        server.focus(wanted, pid: record.pid, raise: raise, previous: previous)
+        // Where a window cannot be made key by itself, raising it within its app is what makes it the key one.
+        if raise || !server.capabilities.focus {
+            apps.raise(wanted, pid: record.pid)
+            overlays.restack(wanted)
+        }
+    }
+
+    /// WindowServer keeps a front app for every Space and brings it forward when the Space becomes current.
+    /// It notes the app that comes to the front against whichever Space is current at that moment, which
+    /// during a switch is still the Space being left. So every time focus is asked for, the Space of the
+    /// focused window is told as well; without that the switch that follows hands the keyboard to another
+    /// app with a window there (measured on macOS 15.7.7).
+    private func noteFront(_ pid: Int32, on stage: UInt64) {
+        guard usesStages, pid > 0 else { return }
+        server.setFrontApp(pid, ofSpace: stage)
+    }
+
+    /// The window macOS has key went off screen with its workspace. macOS keeps it key until something else is
+    /// focused; that is remembered so it is not taken for an app asking for attention.
+    func noteKeyWindowHidden(_ result: RenderResult) {
+        guard case .visible(let window) = observedFocus, result.placement(of: window)?.isVisible != true else { return }
+        if records[window]?.stage == .managed {
+            keyWhenHidden = window
+            observedFocus = .hidden(window)
+        } else {
+            observedFocus = .unmanaged
+        }
+    }
+
+    /// `mouse_warping output`: when a command moves focus to another display, the pointer goes along.
+    private func movePointerAlong(_ result: RenderResult) {
+        let output = tree.focusedOutput?.id
+        defer {
+            lastFocusedOutput = output
+            keepsPointer = false
+        }
+        guard config.mouseWarping == .output, !keepsPointer, let output, let last = lastFocusedOutput, output != last,
+              let layout = result.output(output), !layout.frame.contains(server.cursor) else { return }
+        let target = result.focusedWindow.flatMap { result.placement(of: $0)?.frame } ?? layout.workspaceRect
+        server.warpCursor(to: CGPoint(x: target.midX, y: target.midY))
+    }
+
+    // MARK: From macOS to the tree
+
+    func checkFocus() {
+        focusCheckScheduled = false
+        guard isRunning, !isStartingUp, !isMissionControlActive else { return }
+        focusRecheck?.cancel()
+        focusRecheck = nil
+        let front = server.frontPID()
+        focusGeneration += 1
+        let generation = focusGeneration
+        guard front != 0, front != ownPID else {
+            observed(.unmanaged)
+            return
+        }
+        // The key window is the app's to tell. The answer comes later; if the front app changed meanwhile, the
+        // check that change scheduled is the one that counts.
+        apps.focusedWindow(pid: front) { [weak self] window in
+            guard let self, self.isRunning, generation == self.focusGeneration, self.server.frontPID() == front else { return }
+            self.observed(self.classify(front: front, window: window))
+        }
+    }
+
+    private func classify(front: Int32, window: UInt32?) -> ObservedFocus {
+        guard let window, window != 0 else { return front == server.desktopPID() ? .desktop : .unmanaged }
+        guard let record = records[window], record.stage == .managed else { return .unmanaged }
+        return lastRender?.placement(of: window)?.isVisible == true ? .visible(window) : .hidden(window)
+    }
+
+    private var activationPolicy: ActivationPolicy {
+        switch config.focusOnWindowActivation {
+        case .smart: return .smart
+        case .urgent: return .urgent
+        case .focus: return .focus
+        case .none: return .none
+        }
+    }
+
+    private func observed(_ focus: ObservedFocus) {
+        if focus != observedFocus { Log.debug("macOS has focus on \(focus)") }
+        observedFocus = focus
+        if adoptsNextFocus {
+            // The first look after startup: the tree takes over where the user is.
+            adoptsNextFocus = false
+            switch focus {
+            case .visible(let window), .hidden(let window):
+                guard let con = tree.con(window: window) else { break }
+                focusSettled()
+                keepsPointer = true
+                treeActivate(con)
+                scheduleCommit()
+                return
+            case .unmanaged, .desktop:
+                // Something ring does not manage has the keyboard. It keeps it until a command says otherwise.
+                handledFocus = .some(lastRender?.focusedWindow)
+            }
+        }
+        let wanted = lastRender?.focusedWindow
+        let pendingAge = pendingFocus.map { scheduler.now - $0.at } ?? 0
+        let requestInFlight = pendingFocus != nil && pendingAge < FocusPolicy.grace
+
+        if case .hidden(let window) = focus, window == keyWhenHidden {
+            // Still the window ring hid, not an activation. The request made for its successor gets its time,
+            // then focus is put where the tree wants it.
+            if requestInFlight {
+                recheckFocus(after: FocusPolicy.grace - pendingAge)
+            } else {
+                reassert()
+            }
+            return
+        }
+        if case .hidden = focus {} else { keyWhenHidden = nil }
+
+        // An agent's app made itself the front app while its window is out of sight. Nobody at the keyboard
+        // asked for that, whatever they were pressing at the time: no workspace switch and no urgency mark,
+        // the keyboard goes back where the tree has it.
+        if case .hidden(let window) = focus, let record = records[window], agentPIDs.contains(record.pid) {
+            if requestInFlight {
+                recheckFocus(after: FocusPolicy.grace - pendingAge)
+            } else {
+                reassert()
+            }
+            return
+        }
+
+        // A window that a `no_focus` rule kept from taking focus was given the keyboard by macOS all the same,
+        // as every newly opened window is. Shortly after it opened, and unless the user clicked, that is undone.
+        if case .visible(let window) = focus, window != wanted, let record = records[window], let denied = record.deniedFocusAt {
+            if scheduler.now - denied < 2, !input.mousePressed(since: denied) {
+                if requestInFlight {
+                    recheckFocus(after: FocusPolicy.grace - pendingAge)
+                } else {
+                    reassert()
+                }
+                return
+            }
+            record.deniedFocusAt = nil
+        }
+
+        // A click after the focused window went away is the user choosing, not macOS picking a successor.
+        let wentAway = focusedWindowWentAway && !input.mousePressed(since: focusedWindowWentAwayAt)
+        let situation = FocusSituation(observed: focus, wanted: wanted,
+                                       // The desktop is asked for as "no window"; 0 is no window's number.
+                                       pending: pendingFocus.map { $0.window ?? 0 }, pendingAge: pendingAge,
+                                       previousFocusGone: wentAway, userActed: input.userActedRecently,
+                                       policy: activationPolicy)
+        switch FocusPolicy.decide(situation) {
+        case .nothing:
+            let agrees: Bool
+            switch focus {
+            case .visible(let window): agrees = window == wanted
+            case .desktop: agrees = wanted == nil
+            case .hidden, .unmanaged: agrees = false
+            }
+            if agrees { focusSettled() }
+        case .wait:
+            recheckFocus(after: FocusPolicy.grace - pendingAge)
+        case .adopt(let window), .follow(let window):
+            guard let con = tree.con(window: window) else { return }
+            focusSettled()
+            keepsPointer = true
+            treeActivate(con)
+            scheduleCommit()
+        case .reassert:
+            reassert()
+        case .markUrgent(let window, _):
+            if let con = tree.con(window: window) { treeSetUrgent(con, true) }
+            reassert()
+        }
+    }
+
+    private func focusSettled() {
+        pendingFocus = nil
+        focusedWindowWentAway = false
+        reassertions = 0
+    }
+
+    /// Puts focus back where the tree wants it. If macOS does not come round after a few tries (an app that
+    /// does not answer, a system dialog holding the keyboard), it is left as it is until the tree's focus changes.
+    private func reassert() {
+        guard reassertions < 3 else {
+            pendingFocus = nil
+            focusedWindowWentAway = false
+            return
+        }
+        reassertions += 1
+        mustApplyFocus = true
+        scheduleCommit()
+    }
+
+    private func recheckFocus(after delay: TimeInterval) {
+        focusRecheck?.cancel()
+        focusRecheck = scheduler.after(max(delay, 0) + 0.01) { [weak self] in self?.scheduleFocusCheck() }
+    }
+}

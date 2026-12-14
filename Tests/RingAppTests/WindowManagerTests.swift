@@ -1,0 +1,1538 @@
+import CoreGraphics
+import RingModel
+import RingPolicy
+import RingRender
+import RingTree
+import Foundation
+import Testing
+@testable import RingApp
+
+private func rect(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> CGRect { CGRect(x: x, y: y, width: w, height: h) }
+
+private let plain = "default_border none\ndefault_floating_border none\n"
+
+@Test func startupImportsEachSpaceAsAWorkspace() {
+    let h = Harness(config: plain)
+    let second = h.desktop.addSpace()
+    let terminal = h.desktop.launch("Ghostty")
+    let browser = h.desktop.launch("Safari")
+    let t1 = h.desktop.open(terminal, "t1", frame: rect(700, 50, 600, 400))
+    let b1 = h.desktop.open(browser, "b1", frame: rect(20, 50, 600, 400))
+    h.desktop.show(space: second)
+    let t2 = h.desktop.open(terminal, "t2")
+    h.desktop.show(space: 1)
+    h.desktop.click(b1)
+    h.start()
+
+    // Space 1's windows are workspace 1, left to right as they were; Space 2's are workspace 2.
+    #expect(h.dump == "A{>1:H[b1* t1] 2:H[t2]}")
+    // What was on screen still is, tiled. Each workspace is on a Space of its own that ring made, and only
+    // the first one's is in place.
+    #expect(h.desktop.onScreen().sorted() == [t1, b1].sorted())
+    #expect(h.desktop.frame(of: b1) == rect(0, 0, 720, 900))
+    #expect(h.desktop.frame(of: t1) == rect(720, 0, 720, 900))
+    let hidden = h.stage("2")
+    #expect(hidden != nil && hidden != 1 && hidden != second && hidden != h.stage("1"))
+    #expect(h.desktop.space(of: t2) == hidden)
+    #expect(h.desktop.space(of: t1) == h.stage("1") && h.desktop.space(of: b1) == h.stage("1"))
+    // Laid out although hidden.
+    #expect(h.desktop.frame(of: t2) == rect(0, 0, 1440, 900))
+    #expect(h.desktop.keyWindow == b1)
+    h.expectSound()
+}
+
+@Test func aNewWindowIsTiledAndFocused() {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    h.start()
+    #expect(h.dump == "A{>1:H[a*]}")
+    let b = h.desktop.open(app, "b", frame: rect(300, 300, 500, 300))
+    h.settle()
+    #expect(h.dump == "A{>1:H[a b*]}")
+    #expect(h.desktop.frame(of: a) == rect(0, 0, 720, 900))
+    #expect(h.desktop.frame(of: b) == rect(720, 0, 720, 900))
+    #expect(h.desktop.keyWindow == b)
+    h.expectSound()
+}
+
+@Test func aBackgroundAppsWindowDoesNotTakeFocus() {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Ghostty")
+    let other = h.desktop.launch("Mail")
+    let a = h.desktop.open(app, "a")
+    h.start()
+    h.desktop.open(other, "m", inBackground: true)
+    h.settle()
+    #expect(h.dump == "A{>1:H[a* m]}")
+    #expect(h.desktop.keyWindow == a)
+    h.expectSound()
+}
+
+@Test func closingTheFocusedWindowFocusesTheTreesSuccessor() {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Ghostty")
+    let other = h.desktop.launch("Safari")
+    let a = h.desktop.open(other, "a")
+    let b = h.desktop.open(app, "b")
+    let c = h.desktop.open(app, "c")
+    h.start()
+    h.desktop.click(a)
+    h.settle()
+    h.desktop.click(c)
+    h.settle()
+    #expect(h.dump == "A{>1:H[a b c*]}")
+    // The app would make its other window, b, key. The tree's focus order says a.
+    h.desktop.close(c)
+    h.wait(0.5)
+    #expect(h.dump == "A{>1:H[a* b]}")
+    #expect(h.desktop.keyWindow == a)
+    _ = b
+    h.expectSound()
+}
+
+@Test func switchingWorkspacesSlidesTwoSpacesAndMovesNoWindow() {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    h.start()
+    let home = h.home()!, first = h.stage("1")!
+    #expect(h.desktop.space(of: a) == first)
+    // The workspace's Space is the display's current one. The Dock's Space is still there, with nothing on it.
+    #expect(h.desktop.displays[0].shown == first && first != home)
+    h.desktop.clearLog()
+    h.show("2")
+    // An empty workspace: the window is off screen and the keyboard is the desktop's.
+    #expect(h.dump == "A{1:H[a] >2:H[]*}")
+    #expect(h.desktop.space(of: a) == first)
+    #expect(h.desktop.onScreen().isEmpty)
+    #expect(h.desktop.frontPID == FakeDesktop.finderPID)
+    let second = h.stage("2")!
+    #expect(h.desktop.displays[0].shown == second)
+    let b = h.desktop.open(app, "b")
+    h.settle()
+    #expect(h.dump == "A{1:H[a] >2:H[b*]}")
+    // A new window opens on the current Space, which is its workspace's: it is not moved either.
+    #expect(h.desktop.space(of: b) == second)
+    h.show("1")
+    #expect(h.desktop.onScreen() == [a])
+    // Not one window changed Space for any of it.
+    #expect(!h.desktop.log.contains { $0.hasPrefix("move") })
+    h.wait(0.5)
+    #expect(h.desktop.keyWindow == a)
+    #expect(h.desktop.displays[0].shown == first)
+    // Once it has had focus for a moment, the focused window is on the Dock's Space, from where macOS takes a
+    // window into full screen. It is on screen there just the same.
+    #expect(h.desktop.space(of: a) == home)
+    #expect(h.desktop.onScreen() == [a])
+    h.expectSound()
+}
+
+@Test func theFocusedWindowCanGoIntoMacOSFullScreen() {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Safari")
+    let a = h.desktop.open(app, "a")
+    let b = h.desktop.open(app, "b")
+    h.start()
+    h.wait(0.5)
+    // macOS takes a window into full screen from the Dock's Space only. The focused window is there.
+    #expect(h.desktop.space(of: b) == h.home() && h.desktop.space(of: a) == h.stage("1"))
+    #expect(h.desktop.enterNativeFullscreen(a) == false)
+    #expect(h.desktop.enterNativeFullscreen(b))
+    h.wait(0.5)
+    #expect(h.dump == "A{>1:H[a*]}")
+    h.desktop.exitNativeFullscreen(b, restoredFrame: rect(100, 100, 600, 400))
+    h.wait(1)
+    #expect(h.dump == "A{>1:H[a b*]}")
+    #expect(h.desktop.onScreen().sorted() == [a, b].sorted())
+    // Focus moves on: the window that had it goes back to its workspace's Space, the new one follows.
+    h.run("focus left")
+    #expect(h.desktop.space(of: b) == h.stage("1"))
+    h.wait(0.5)
+    #expect(h.desktop.space(of: a) == h.home())
+    // Leaving the workspace takes the focused window off the Dock's Space before the next one slides in.
+    h.desktop.clearLog()
+    h.run("workspace 2")
+    #expect(h.desktop.log.filter { $0.hasPrefix("move") || $0.hasPrefix("stage") }
+        == ["move \(a) > \(h.stage("1")!)", "stage \(h.stage("2")!) on", "stage \(h.stage("1")!) away"])
+    #expect(h.desktop.onScreen().isEmpty)
+    h.expectSound()
+}
+
+@Test func aSwitchIsTwoSlidesWhateverIsOnTheWorkspaces() {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Ghostty")
+    for index in 0..<6 { h.desktop.open(app, "a\(index)") }
+    h.start()
+    h.run("workspace 2")
+    for index in 0..<6 { h.desktop.open(app, "b\(index)") }
+    h.wait(2)
+    let last = h.tree.focused.window!.id
+    let first = h.stage("1")!, second = h.stage("2")!
+    h.desktop.clearLog()
+    h.run("workspace 1")
+    // The focused window comes off the Dock's Space; then the one coming on first, so that there is never a
+    // moment with neither on screen.
+    #expect(h.desktop.log.filter { $0.hasPrefix("stage") || $0.hasPrefix("move") || $0.hasPrefix("frame") || $0.hasPrefix("show") }
+        == ["move \(last) > \(second)", "stage \(first) on", "stage \(second) away"])
+    // Straight back, before anything has settled: two slides and nothing else.
+    h.desktop.clearLog()
+    h.run("workspace 2")
+    #expect(h.desktop.log.filter { $0.hasPrefix("stage") || $0.hasPrefix("move") || $0.hasPrefix("frame") || $0.hasPrefix("show") }
+        == ["stage \(second) on", "stage \(first) away"])
+    h.run("workspace 1")
+    // The current Space follows, after focus has been asked for.
+    let focus = h.desktop.log.firstIndex { $0.hasPrefix("focus") }
+    let current = h.desktop.log.firstIndex { $0 == "current \(first)" }
+    #expect(focus != nil && current != nil && focus! < current!)
+    #expect(h.desktop.onScreen().count == 6)
+    h.expectSound()
+}
+
+@Test func aSwitchGivesTheKeyboardToTheWindowThatHadItThere() {
+    let h = Harness(config: plain)
+    let apps = ["A", "B", "C", "D"].map { h.desktop.launch($0) }
+    let a = h.desktop.open(apps[0], "a"), b = h.desktop.open(apps[1], "b")
+    h.start()
+    h.run("workspace 2")
+    let c = h.desktop.open(apps[2], "c")
+    h.wait(0.5)
+    let d = h.desktop.open(apps[3], "d")
+    h.wait(0.5)
+    // On workspace 2 the keyboard is c's although d is the window in front; on workspace 1 it is a's.
+    h.run("[title=\"^c$\"] focus")
+    h.wait(0.5)
+    #expect(h.desktop.keyWindow == c)
+    h.run("workspace 1")
+    h.run("[title=\"^a$\"] focus")
+    h.wait(0.5)
+    #expect(h.desktop.keyWindow == a)
+    // WindowServer brings an app of its own choosing forward when a Space becomes current: it has to be
+    // told which one.
+    h.run("workspace 2")
+    h.wait(0.5)
+    #expect(h.desktop.keyWindow == c)
+    #expect(h.dump == "A{1:H[a b] >2:H[c* d]}")
+    h.run("workspace 1")
+    h.wait(0.5)
+    #expect(h.desktop.keyWindow == a)
+    _ = (b, d)
+    h.expectSound()
+}
+
+@Test func aWorkspaceThatIsLeftEmptyHandsItsSpaceToTheNextOne() {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Ghostty")
+    h.desktop.open(app, "a")
+    h.start()
+    h.wait(2)
+    let spaces = h.desktop.displays[0].spaces.count
+    for name in ["2", "3", "4", "5", "1", "6", "2", "1"] { h.run("workspace \(name)") }
+    h.wait(3)
+    // Workspace 1, the backstage, and one stage kept ready: flipping through empty workspaces made nothing.
+    #expect(h.desktop.displays[0].spaces.count == spaces)
+    h.expectSound()
+}
+
+@Test func windowsOnEverySpaceStayOnScreenWhileStagesComeAndGo() {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Ghostty")
+    h.desktop.open(app, "a")
+    h.start()
+    h.wait(2)
+    // A launcher's panel or the desktop's icons are drawn with the Space drawn last, which must not be one
+    // that is slid away: not the stage kept ready, nor a workspace's.
+    #expect(h.desktop.allSpacesWindowsShown())
+    h.run("workspace 2")
+    h.desktop.open(app, "b")
+    h.wait(2)
+    #expect(h.desktop.allSpacesWindowsShown())
+    h.run("workspace 3")
+    h.desktop.open(app, "c")
+    h.wait(2)
+    h.run("workspace 1")
+    h.wait(2)
+    #expect(h.desktop.allSpacesWindowsShown())
+    // After something that may have undone what WindowServer was told, as much as before.
+    h.wm.forgetStageState()
+    h.run("workspace 2")
+    h.wait(2)
+    #expect(h.desktop.allSpacesWindowsShown())
+    // A switch between workspaces that have their Spaces is still two slides and nothing more.
+    h.desktop.clearLog()
+    h.run("workspace 1")
+    #expect(h.desktop.log.filter { $0.hasPrefix("stage") || $0.hasPrefix("show") || $0.hasPrefix("hide") }
+        == ["stage \(h.stage("1")!) on", "stage \(h.stage("2")!) away"])
+    h.expectSound()
+}
+
+@Test func hiddenTabsAreKeptBackstageSoThatASwitchStaysTwoSlides() {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    let b = h.desktop.open(app, "b")
+    h.start()
+    h.run("layout tabbed")
+    h.wait(0.5)
+    // One tab shows; the other is in the workspace but not to be seen in it.
+    #expect(h.desktop.onScreen() == [b])
+    #expect(h.desktop.space(of: b) == h.home())
+    #expect(h.desktop.space(of: a) == h.backstage())
+    h.run("workspace 2")
+    h.wait(0.5)
+    h.desktop.clearLog()
+    h.run("workspace 1")
+    #expect(h.desktop.onScreen() == [b])
+    #expect(!h.desktop.log.contains { $0.hasPrefix("move") })
+    h.run("focus left")
+    h.wait(0.5)
+    #expect(h.desktop.onScreen() == [a])
+    #expect(h.desktop.space(of: b) == h.backstage())
+    h.expectSound()
+}
+
+@Test func whenNoMoreSpacesCanBeMadeWorkspacesShareTheHiddenOne() {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    h.start()
+    h.wait(2)
+    // macOS has a limit on Spaces. From here on none can be made.
+    h.desktop.spaceLimit = h.desktop.displays[0].spaces.count
+    h.run("workspace 2")
+    let b = h.desktop.open(app, "b")
+    h.wait(0.5)
+    h.run("workspace 3")
+    let c = h.desktop.open(app, "c")
+    h.wait(0.5)
+    // Workspace 2 took the Space that was ready. Workspace 3 has none: while it is on screen its window is on
+    // the Dock's Space, as before stages.
+    #expect(h.stage("2") != nil && h.stage("3") == nil)
+    #expect(h.desktop.onScreen() == [c])
+    #expect(h.desktop.space(of: c) == h.home())
+    h.run("workspace 1")
+    h.wait(0.5)
+    #expect(h.desktop.onScreen() == [a])
+    #expect(h.desktop.space(of: c) == h.backstage())
+    h.run("workspace 3")
+    h.wait(0.5)
+    #expect(h.desktop.onScreen() == [c])
+    h.run("workspace 2")
+    h.wait(0.5)
+    #expect(h.desktop.onScreen() == [b])
+    h.expectSound()
+}
+
+@Test func withoutStagesSwitchingMovesWindowsBetweenTwoSpaces() {
+    let h = Harness(config: plain + "hide_method space\n")
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    h.start()
+    let home = h.home()!, hidden = h.backstage()!
+    #expect(h.desktop.space(of: a) == home)
+    h.show("2")
+    #expect(h.dump == "A{1:H[a] >2:H[]*}")
+    #expect(h.desktop.space(of: a) == hidden)
+    #expect(h.desktop.onScreen().isEmpty)
+    #expect(h.desktop.frontPID == FakeDesktop.finderPID)
+    let b = h.desktop.open(app, "b")
+    h.settle()
+    #expect(h.dump == "A{1:H[a] >2:H[b*]}")
+    h.show("1")
+    #expect(h.desktop.space(of: a) == home)
+    #expect(h.desktop.space(of: b) == hidden)
+    #expect(h.desktop.onScreen() == [a])
+    h.wait(0.5)
+    #expect(h.desktop.keyWindow == a)
+    // The display never changed Space, and nothing was slid.
+    #expect(h.desktop.displays[0].shown == home)
+    #expect(!h.desktop.log.contains { $0.hasPrefix("stage") || $0.hasPrefix("current") || $0.hasPrefix("show") })
+    h.expectSound()
+}
+
+@Test func theSameWithAMacThatCannotSlideSpaces() {
+    let h = Harness(config: plain)
+    h.desktop.capabilities.stages = false
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    h.start()
+    h.show("2")
+    #expect(h.desktop.space(of: a) == h.backstage())
+    #expect(h.desktop.onScreen().isEmpty)
+    h.show("1")
+    #expect(h.desktop.space(of: a) == h.home())
+    #expect(h.desktop.onScreen() == [a])
+    h.expectSound()
+}
+
+@Test func aMinimizedWindowLeavesTheLayoutAndComesBackToItsPlace() {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    let b = h.desktop.open(app, "b")
+    let c = h.desktop.open(app, "c")
+    h.start()
+    #expect(h.dump == "A{>1:H[a b c*]}")
+    h.desktop.minimize(b)
+    h.settle()
+    #expect(h.dump == "A{>1:H[a c*]}")
+    #expect(h.desktop.frame(of: a).width == 720)
+    h.desktop.minimize(b, false)
+    h.wait(0.5)
+    #expect(h.tree.focusedWorkspace?.nodes.compactMap { $0.window?.title } == ["a", "b", "c"])
+    #expect(h.desktop.frame(of: b) == rect(480, 0, 480, 900))
+    _ = (a, c)
+    h.expectSound()
+}
+
+@Test func hidingAnAppSuspendsItsWindows() {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Ghostty")
+    let other = h.desktop.launch("Safari")
+    h.desktop.open(other, "s")
+    h.desktop.open(app, "a")
+    h.desktop.open(app, "b")
+    h.start()
+    h.desktop.hide(app)
+    h.wait(0.5)
+    #expect(h.dump == "A{>1:H[s*]}")
+    h.desktop.unhide(app)
+    h.wait(0.5)
+    #expect(h.tree.focusedWorkspace?.nodes.compactMap { $0.window?.title } == ["s", "a", "b"])
+    h.expectSound()
+}
+
+@Test func aNativeTabSwitchKeepsTheContainer() {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Ghostty")
+    let other = h.desktop.launch("Safari")
+    let s = h.desktop.open(other, "s")
+    let a = h.desktop.open(app, "a")
+    h.start()
+    #expect(h.dump == "A{>1:H[s a*]}")
+    let container = h.con(a).id
+    let frame = h.desktop.frame(of: a)
+    let tab = h.desktop.newTab(in: a, "tab")
+    h.wait(0.5)
+    // One container, now holding the new tab; nothing moved.
+    #expect(h.dump == "A{>1:H[s tab*]}")
+    #expect(h.con(tab).id == container)
+    #expect(h.desktop.frame(of: tab) == frame)
+    #expect(h.desktop.frame(of: s) == rect(0, 0, 720, 900))
+    h.desktop.selectTab(a)
+    h.wait(0.5)
+    #expect(h.dump == "A{>1:H[s a*]}")
+    #expect(h.con(a).id == container)
+    h.expectSound()
+}
+
+@Test func aNewWindowAtAnothersFrameIsNotHeldWhenItHasNoTabBar() {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    h.start()
+    // The app opens its next window exactly where the first one is, as some terminals do.
+    let b = h.desktop.open(app, "b", frame: h.desktop.frame(of: a))
+    h.settle()
+    #expect(h.dump == "A{>1:H[a b*]}")
+    _ = b
+    h.expectSound()
+}
+
+@Test func commandTabToAHiddenWorkspaceFollowsButSelfActivationOnlyMarksUrgent() {
+    let h = Harness(config: plain)
+    let terminal = h.desktop.launch("Ghostty")
+    let mail = h.desktop.launch("Mail")
+    let m = h.desktop.open(mail, "m")
+    h.start()
+    h.show("2")
+    let t = h.desktop.open(terminal, "t")
+    h.wait(0.5)
+    #expect(h.dump == "A{1:H[m] >2:H[t*]}")
+
+    // Mail activates itself in the background: stay here, mark it urgent.
+    h.input.userActedRecently = false
+    h.desktop.activatesItself(mail)
+    h.wait(0.5)
+    #expect(h.dump == "A{1:H[m^] >2:H[t*]}")
+    #expect(h.desktop.keyWindow == t)
+
+    // The user switches to Mail: go there.
+    h.input.userActedRecently = true
+    h.desktop.switchTo(mail)
+    h.wait(0.5)
+    #expect(h.dump == "A{>1:H[m*] 2:H[t]}")
+    #expect(h.desktop.keyWindow == m)
+    #expect(h.desktop.onScreen() == [m])
+    h.expectSound()
+}
+
+@Test func clickingAnotherWindowIsAdopted() {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    let b = h.desktop.open(app, "b")
+    h.start()
+    #expect(h.dump == "A{>1:H[a b*]}")
+    h.desktop.clearLog()
+    h.desktop.click(a)
+    h.wait(0.5)
+    #expect(h.dump == "A{>1:H[a* b]}")
+    // macOS already had it focused: ring did not ask again.
+    #expect(!h.desktop.log.contains { $0.hasPrefix("focus") })
+    _ = b
+    h.expectSound()
+}
+
+@Test func aFloatingWindowDraggedByTheUserKeepsItsNewPlace() {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Ghostty")
+    h.desktop.open(app, "a")
+    let d = h.desktop.open(app, "dialog", frame: rect(200, 200, 300, 200)) { $0.subrole = "AXDialog" }
+    h.start()
+    #expect(h.dump == "A{>1:H[a | dialog*]}")
+    h.desktop.clearLog()
+    h.pressMouse(at: CGPoint(x: 350, y: 210))
+    h.desktop.setFrame(d, rect(400, 300, 300, 200))
+    h.settle()
+    h.desktop.setFrame(d, rect(500, 350, 300, 200))
+    h.settle()
+    h.releaseMouse()
+    #expect(h.con(d).floatingWrapper?.rect == rect(500, 350, 300, 200))
+    #expect(h.desktop.frame(of: d) == rect(500, 350, 300, 200))
+    // Nothing was written to it.
+    #expect(!h.desktop.log.contains { $0.hasPrefix("frame \(d)") })
+    h.expectSound()
+}
+
+@Test func aTiledWindowThatAnAppMovesIsPutBackButNotForever() {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    h.start()
+    let tile = h.desktop.frame(of: a)
+    h.desktop.setFrame(a, rect(50, 50, 500, 400))
+    h.settle()
+    #expect(h.desktop.frame(of: a) == tile)
+    // An app that keeps moving it gets its way after a few rounds instead of a fight without end.
+    for _ in 0..<8 {
+        h.desktop.setFrame(a, rect(50, 50, 500, 400))
+        h.settle()
+    }
+    #expect(h.desktop.frame(of: a) == rect(50, 50, 500, 400))
+    h.expectSound()
+}
+
+@Test func anAppWithAMinimumSizeIsNotAskedAgainAndAgain() {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Safari")
+    let a = h.desktop.open(app, "a") { $0.minSize = CGSize(width: 900, height: 300) }
+    let b = h.desktop.open(app, "b")
+    h.start()
+    #expect(h.desktop.frame(of: a).width == 900)
+    h.desktop.clearLog()
+    h.wm.scheduleCommit()
+    h.settle()
+    h.wm.scheduleCommit()
+    h.settle()
+    #expect(!h.desktop.log.contains { $0.hasPrefix("frame") })
+    _ = b
+    h.expectSound()
+}
+
+@Test func withoutSpacesHiddenWindowsAreParkedAtACorner() {
+    let h = Harness(config: plain)
+    h.desktop.capabilities.moveToSpace = false
+    h.desktop.capabilities.createSpace = false
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    h.start()
+    h.show("2")
+    #expect(h.desktop.frame(of: a).origin == CGPoint(x: 1439, y: 899))
+    #expect(h.desktop.space(of: a) == 1)
+    h.show("1")
+    #expect(h.desktop.frame(of: a) == rect(0, 0, 1440, 900))
+    h.expectSound()
+}
+
+@Test func aHungAppDoesNotHoldUpTheOthers() {
+    let h = Harness(config: plain)
+    let good = h.desktop.launch("Ghostty")
+    let bad = h.desktop.launch("Slack")
+    let a = h.desktop.open(good, "a")
+    let s = h.desktop.open(bad, "s")
+    h.start()
+    h.desktop.setHung(bad, true)
+    h.show("2")
+    h.show("1")
+    // Both are back on screen at once: Spaces need no app. The good app's frames are right.
+    #expect(h.desktop.onScreen().sorted() == [a, s].sorted())
+    #expect(h.desktop.frame(of: a) == rect(0, 0, 720, 900))
+    h.expectSound()
+}
+
+@Test func theVisibleWorkspaceStaysWhenTheDockGoesToAnotherSpace() {
+    let h = Harness(config: plain)
+    let other = h.desktop.addSpace()
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    h.start()
+    let stage = h.stage("1")!
+    // Mission Control, or a swipe: the Dock takes the display to another of its Spaces.
+    h.desktop.show(space: other)
+    h.wait(0.1)
+    // The Space the focused window was on is no longer drawn: it is back on its workspace's at once.
+    #expect(h.desktop.space(of: a) == stage)
+    #expect(h.desktop.onScreen() == [a])
+    h.wait(1.5)
+    #expect(h.home() == other)
+    // And once the display has its current Space again, on the Space the Dock is on now.
+    #expect(h.desktop.space(of: a) == other)
+    #expect(h.desktop.onScreen() == [a])
+    // The workspace's Space is made the current one again.
+    #expect(h.desktop.displays[0].shown == stage)
+    h.expectSound()
+}
+
+@Test func withoutStagesTheVisibleWorkspaceFollowsTheUserToAnotherSpace() {
+    let h = Harness(config: plain + "hide_method space\n")
+    let other = h.desktop.addSpace()
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    h.start()
+    #expect(h.desktop.space(of: a) == 1)
+    h.desktop.show(space: other)
+    h.wait(0.2)
+    #expect(h.home() == other)
+    #expect(h.desktop.space(of: a) == other)
+    #expect(h.desktop.onScreen() == [a])
+    h.expectSound()
+}
+
+@Test func aDisplayTakenToAWorkspacesSpaceShowsThatWorkspace() {
+    // On a macOS where the Dock lists the Spaces ring made, the user can walk into one.
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    h.start()
+    h.run("workspace 2")
+    let b = h.desktop.open(app, "b")
+    h.wait(1)
+    #expect(h.dump == "A{1:H[a] >2:H[b*]}")
+    h.desktop.show(space: h.stage("1")!)
+    h.wait(1)
+    #expect(h.dump == "A{>1:H[a*] 2:H[b]}")
+    #expect(h.desktop.onScreen() == [a])
+    #expect(h.desktop.keyWindow == a)
+    h.expectSound()
+}
+
+@Test func switchingQuicklyBackAndForthEndsWhereTheLastCommandSaid() {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    h.start()
+    h.run("workspace 2")
+    let b = h.desktop.open(app, "b")
+    h.wait(1)
+    for _ in 0..<5 {
+        h.run("workspace 1")
+        h.run("workspace 2")
+    }
+    h.run("workspace 1")
+    h.wait(2)
+    #expect(h.dump == "A{>1:H[a*] 2:H[b]}")
+    #expect(h.desktop.onScreen() == [a])
+    #expect(h.desktop.displays[0].shown == h.stage("1"))
+    h.expectSound()
+}
+
+@Test func turningStagesOffInTheConfigBringsTheWindowsToTwoSpaces() {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    h.start()
+    h.run("workspace 2")
+    let b = h.desktop.open(app, "b")
+    h.wait(2)
+    #expect(h.stage("1") != nil && h.stage("2") != nil)
+    h.wm.apply(ConfigLoader.parse(plain + "hide_method space\n", path: "/config", fileSystem: .inMemory([:])))
+    h.wait(3)
+    #expect(h.stage("1") == nil && h.stage("2") == nil)
+    #expect(h.desktop.onScreen() == [b])
+    #expect(h.desktop.space(of: b) == h.home() && h.desktop.space(of: a) == h.backstage())
+    #expect(h.desktop.displays[0].shown == h.home())
+    // What the stages were made for is gone with them.
+    #expect(h.desktop.made == [h.backstage()!])
+    h.run("workspace 1")
+    #expect(h.desktop.onScreen() == [a])
+    // And back on.
+    h.wm.apply(ConfigLoader.parse(plain, path: "/config", fileSystem: .inMemory([:])))
+    h.wait(3)
+    #expect(h.stage("1") != nil && h.desktop.space(of: a) == h.home())
+    #expect(h.desktop.onScreen() == [a])
+    h.expectSound()
+}
+
+@Test func bordersStayWithTheirWorkspaceAndASwitchPutsNoneBackInOrder() {
+    let h = Harness(config: "default_border pixel 2\n")
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    let b = h.desktop.open(app, "b")
+    h.start()
+    h.run("workspace 2")
+    let c = h.desktop.open(app, "c")
+    h.wait(1)
+    #expect(h.overlays.pinsToSpaces)
+    // The hidden workspace's borders are kept, marked as not on screen; the shown one's are on screen.
+    #expect(Set(h.overlays.borders.filter(\.isOnScreen).map(\.window)) == [c])
+    #expect(Set(h.overlays.borders.filter { !$0.isOnScreen }.map(\.window)) == [a, b])
+    let restacks = h.overlays.restacks
+    // Leaving takes the focused window off the Dock's Space, with its border. After that nothing moves.
+    h.run("workspace 1")
+    h.desktop.clearLog()
+    h.run("workspace 2")
+    h.run("workspace 1")
+    #expect(Set(h.overlays.borders.filter(\.isOnScreen).map(\.window)) == [a, b])
+    #expect(h.overlays.restacks == restacks)
+    // Not a window of any kind changed Space, ring's own included.
+    #expect(!h.desktop.log.contains { $0.hasPrefix("move") })
+    // A change of focus is a change of order, and that is put right.
+    h.run("focus left")
+    #expect(h.overlays.restacks == restacks + 1)
+    h.expectSound()
+}
+
+@Test func aFullscreenAppsSpaceHasNoWorkspaceOverIt() {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    let b = h.desktop.open(app, "b")
+    h.start()
+    h.wait(0.5)
+    let stage = h.stage("1")!
+    #expect(h.desktop.enterNativeFullscreen(b))
+    h.wait(0.5)
+    // The display is on the full-screen Space. The workspace is slid away and nothing is made current.
+    #expect(h.desktop.away.contains(stage))
+    #expect(h.desktop.displays[0].shown == h.desktop.space(of: b))
+    h.desktop.exitNativeFullscreen(b, restoredFrame: rect(100, 100, 600, 400))
+    h.wait(1)
+    #expect(!h.desktop.away.contains(stage))
+    #expect(h.desktop.onScreen().sorted() == [a, b].sorted())
+    #expect(h.desktop.space(of: b) == h.home() && h.desktop.space(of: a) == stage)
+    #expect(h.desktop.displays[0].shown == stage)
+    h.expectSound()
+}
+
+@Test func stoppingBringsEveryWindowBackAndRemovesTheSpacesItMade() {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    h.start()
+    h.show("2")
+    let b = h.desktop.open(app, "b")
+    h.wait(2)
+    #expect(h.desktop.made.count >= 3)
+    var left = false
+    h.wm.release { left = true }
+    // Asked for is not done: it is over when WindowServer shows it.
+    #expect(!left)
+    h.wait(0.5)
+    #expect(left)
+    #expect(h.desktop.onScreen().sorted() == [a, b].sorted())
+    #expect(h.desktop.displays[0].spaces.map(\.id) == [1])
+    #expect(h.desktop.displays[0].shown == 1)
+    #expect(h.desktop.made.isEmpty)
+    #expect(h.desktop.violations.isEmpty)
+}
+
+@Test func startingUpLeavesFocusWhereItIs() {
+    let h = Harness(config: plain)
+    // Apps take a while to say what their windows are; the first layout pass comes before they have.
+    h.desktop.accessibility.answerDelay = 0.08
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    let b = h.desktop.open(app, "b")
+    h.wm.start()
+    h.wait(1)
+    #expect(h.dump == "A{>1:H[a b*]}")
+    #expect(h.desktop.keyWindow == b)
+    // Nothing was focused by ring: not the desktop while the tree was still empty, not a window after.
+    #expect(!h.desktop.log.contains { $0.hasPrefix("focus") })
+    _ = a
+    h.expectSound()
+}
+
+@Test func startingOnADesktopWithNothingToManageDoesNotTakeTheKeyboard() {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Spotlight")
+    // A panel: not a window ring manages.
+    h.desktop.open(app, "panel") { $0.level = 25 }
+    h.wm.start()
+    h.wait(4)
+    #expect(h.dump == "A{>1:H[]*}")
+    #expect(h.desktop.frontPID == app)
+    #expect(!h.desktop.log.contains { $0.hasPrefix("focus") })
+    h.expectSound()
+}
+
+@Test func anAppThatAnswersLateIsStillTakenIn() {
+    let h = Harness(config: plain)
+    let quick = h.desktop.launch("Ghostty")
+    let slow = h.desktop.launch("Slack")
+    let a = h.desktop.open(slow, "s")
+    let b = h.desktop.open(quick, "t")
+    h.desktop.setHung(slow, true)
+    h.wm.start()
+    h.wait(5)
+    // Startup did not wait for it.
+    #expect(h.dump == "A{>1:H[t*]}")
+    h.desktop.setHung(slow, false)
+    h.wait(40)
+    #expect(h.tree.con(window: a) != nil)
+    _ = b
+    h.expectSound()
+}
+
+@Test func aRestartKeepsTheTreeAndMovesNothing() throws {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Ghostty")
+    let other = h.desktop.launch("Safari")
+    let a = h.desktop.open(app, "a")
+    let b = h.desktop.open(app, "b")
+    let s = h.desktop.open(other, "s")
+    h.start()
+    h.run("split v")
+    h.run("workspace 2")
+    let c = h.desktop.open(app, "c")
+    h.wait(0.5)
+    h.run("[title=\"^b$\"] move container to workspace 3, mark keep")
+    h.run("[title=\"^a$\"] mark --add mini, border pixel 3")
+    let kept = h.con(a).id
+    h.desktop.minimize(a)
+    h.wait(2)
+    let before = h.dump
+    let spaces = [a, b, c, s].map { h.desktop.space(of: $0) }
+    let frames = [b, c, s].map { h.desktop.frame(of: $0) }
+
+    // What ring writes to disk on `restart`, through the same codec.
+    let stages = h.wm.stages
+    let saved = try h.saved()
+    h.wm.stop()
+    h.settle()
+    h.desktop.clearLog()
+
+    // A new window manager on the same desktop, started from what was saved.
+    let next = Harness(continuing: h, config: plain)
+    next.wm.start(restored: try next.restored(saved))
+    next.wait(1)
+    #expect(next.dump == before)
+    #expect(next.wm.stages == stages)
+    #expect([a, b, c, s].map { next.desktop.space(of: $0) } == spaces)
+    #expect([b, c, s].map { next.desktop.frame(of: $0) } == frames)
+    #expect(next.tree.con(mark: "keep")?.window?.id == b)
+    // Nothing was moved, resized or made on the way.
+    #expect(!next.desktop.log.contains { $0.hasPrefix("move") || $0.hasPrefix("frame") || $0.hasPrefix("create") })
+    // The minimized window is still known and comes back to its place, in the container it had.
+    next.desktop.minimize(a, false)
+    next.wait(0.5)
+    #expect(next.tree.con(window: a)?.workspace?.name == "1")
+    #expect(next.con(a).id == kept && next.con(a).marks == ["mini"])
+    #expect(next.con(a).borderStyle == .pixel && next.con(a).borderWidth == 3)
+    next.expectSound()
+
+    // A window that closed while ring was not running is not in the new tree.
+    let saved2 = try next.saved()
+    next.wm.stop()
+    next.desktop.close(c)
+    let third = Harness(continuing: next, config: plain)
+    third.wm.start(restored: try third.restored(saved2))
+    third.wait(1)
+    #expect(third.tree.con(window: c) == nil)
+    #expect(third.tree.con(window: b) != nil)
+    third.expectSound()
+}
+
+// MARK: Dragging
+
+@Test func aTiledWindowResizedByItsEdgeChangesItsShareOfTheSplit() {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    let b = h.desktop.open(app, "b")
+    h.start()
+    #expect(h.desktop.frame(of: b) == rect(720, 0, 720, 900))
+    // The edge is taken hold of from just outside the window.
+    h.pressMouse(at: CGPoint(x: 717, y: 400))
+    h.desktop.setFrame(b, rect(600, 0, 840, 900))
+    h.settle()
+    // Nothing is written to it while the button is down.
+    #expect(h.desktop.frame(of: b) == rect(600, 0, 840, 900))
+    h.desktop.cursor = CGPoint(x: 600, y: 400)
+    h.releaseMouse()
+    #expect(h.desktop.frame(of: a) == rect(0, 0, 600, 900))
+    #expect(h.desktop.frame(of: b) == rect(600, 0, 840, 900))
+    h.expectSound()
+}
+
+@Test func aWindowThatResizesItselfWhileTheButtonIsHeldElsewhereIsNotDragged() {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Ghostty")
+    let other = h.desktop.launch("Safari")
+    let a = h.desktop.open(app, "a")
+    let b = h.desktop.open(other, "b")
+    h.start()
+    h.show("2")
+    let c = h.desktop.open(other, "c")
+    h.wait(0.5)
+    h.show("1")
+    let before = h.dump
+    let tile = h.desktop.frame(of: b), hidden = h.desktop.frame(of: c)
+    // The user holds the button inside the first window, selecting text.
+    h.pressMouse(at: CGPoint(x: 300, y: 400))
+    // Meanwhile the app of the second resizes it, and a window of a hidden workspace too.
+    h.desktop.setFrame(b, rect(800, 100, 500, 400))
+    h.desktop.setFrame(c, rect(100, 100, 500, 400))
+    h.settle()
+    // Each is put back at once, as with no button down, and neither counts as dragged.
+    #expect(h.desktop.frame(of: b) == tile)
+    #expect(h.desktop.frame(of: c) == hidden)
+    #expect(h.wm.dragged.isEmpty)
+    h.desktop.cursor = CGPoint(x: 100, y: 400)
+    h.releaseMouse()
+    // Letting go drops nothing where the pointer is and changes no split.
+    #expect(h.dump == before)
+    #expect(h.desktop.frame(of: a) == rect(0, 0, 720, 900) && h.desktop.frame(of: b) == tile)
+    h.expectSound()
+}
+
+@Test func aPressThatWasNotSeenIsTakenToBeWhereThePointerIs() {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    let b = h.desktop.open(app, "b")
+    h.start()
+    // The event tap was off as the button went down on the second window's title bar: only the button's
+    // state is known, and the pointer, which has moved along with the window.
+    h.desktop.isLeftMouseDown = true
+    h.desktop.cursor = CGPoint(x: 940, y: 50)
+    h.desktop.setFrame(b, rect(760, 40, 720, 900))
+    h.desktop.setFrame(a, rect(10, 10, 500, 400))
+    h.settle()
+    // The window under the pointer is the user's to move; the other one moved by itself and is put back.
+    #expect(h.wm.dragged == [b])
+    #expect(h.desktop.frame(of: a) == rect(0, 0, 720, 900))
+    h.releaseMouse()
+    #expect(h.wm.dragged.isEmpty && h.wm.held == nil)
+    h.expectSound()
+}
+
+@Test func aReleaseThatWasNotSeenEndsTheDragWithoutDroppingTheWindowAnywhere() {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    h.desktop.open(app, "b")
+    h.start()
+    let before = h.dump
+    h.pressMouse(at: CGPoint(x: 400, y: 10))
+    h.desktop.setFrame(a, rect(800, 60, 720, 900))
+    h.desktop.cursor = CGPoint(x: 1200, y: 70)
+    h.settle()
+    #expect(h.wm.dragged == [a])
+    // The button comes up while the event tap is off. The next look at the windows finds it up.
+    h.desktop.isLeftMouseDown = false
+    h.wait(WindowManager.heartbeatInterval + 1)
+    #expect(h.wm.dragged.isEmpty && h.wm.held == nil)
+    // Nobody saw where it was let go: it goes back to its place rather than onto whatever the pointer is over.
+    #expect(h.dump == before)
+    #expect(h.desktop.frame(of: a) == rect(0, 0, 720, 900))
+    h.expectSound()
+}
+
+// MARK: WindowServer not answering
+
+@Test func aLookAtTheWindowsThatGetsNoAnswerLosesNothing() {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    let b = h.desktop.open(app, "b")
+    h.start()
+    h.run("split v")
+    h.show("2")
+    let c = h.desktop.open(app, "c")
+    h.wait(1)
+    let before = h.dump
+    let spaces = [a, b, c].map { h.desktop.space(of: $0) }
+    h.desktop.clearLog()
+
+    h.desktop.windowsUnreadable = true
+    h.wm.scheduleSync()
+    h.wait(12)
+    #expect(h.dump == before)
+    #expect(Set(h.wm.records.keys) == [a, b, c])
+    #expect(!h.desktop.log.contains { $0.hasPrefix("move") || $0.hasPrefix("frame") })
+
+    // With an answer again, a window that closed meanwhile leaves, and nothing else changes.
+    h.desktop.close(c)
+    h.desktop.windowsUnreadable = false
+    h.wait(6)
+    #expect(h.tree.con(window: c) == nil)
+    #expect(h.tree.con(window: a)?.workspace?.name == "1" && h.tree.con(window: b)?.workspace?.name == "1")
+    #expect([a, b].map { h.desktop.space(of: $0) } == Array(spaces.prefix(2)))
+    h.expectSound()
+}
+
+@Test func aRestoredTreeSurvivesAStartWithoutAnAnswer() throws {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    h.start()
+    h.show("2")
+    let b = h.desktop.open(app, "b")
+    h.wait(1)
+    let before = h.dump
+    let saved = try h.saved()
+    h.wm.stop()
+    h.settle()
+
+    let next = Harness(continuing: h, config: plain)
+    next.desktop.windowsUnreadable = true
+    next.wm.start(restored: try next.restored(saved))
+    // Well past the time the apps are given to describe their windows.
+    next.wait(8)
+    #expect(next.dump == before)
+    #expect(next.wm.isStartingUp)
+    next.desktop.windowsUnreadable = false
+    next.wait(6)
+    #expect(next.dump == before)
+    #expect(!next.wm.isStartingUp)
+    #expect(next.tree.con(window: a) != nil && next.tree.con(window: b) != nil)
+    next.expectSound()
+}
+
+@Test func aLookAtTheDisplaysThatGetsNoAnswerKeepsEverySpace() {
+    for emptyList in [false, true] {
+        let h = Harness(config: plain)
+        let app = h.desktop.launch("Ghostty")
+        let a = h.desktop.open(app, "a")
+        h.start()
+        h.show("2")
+        let b = h.desktop.open(app, "b")
+        h.wait(2)
+        let stages = h.wm.stages
+        let made = h.desktop.made
+        #expect(h.home() == 1 && h.stage("1") != nil && h.stage("2") != nil)
+        h.desktop.clearLog()
+
+        // No answer, or an answer with no display in it: the lid shut with nothing plugged in.
+        if emptyList { h.desktop.unlistedDisplays = ["A"] } else { h.desktop.spacesUnreadable = true }
+        h.wm.displaysChanged()
+        h.wait(12)
+        #expect(h.wm.stages == stages)
+        h.desktop.unlistedDisplays = []
+        h.desktop.spacesUnreadable = false
+        h.wm.displaysChanged()
+        h.wait(12)
+        // Nothing was forgotten, so nothing was made anew and home is still the Dock's Space.
+        #expect(h.wm.stages == stages)
+        #expect(h.desktop.made == made)
+        #expect(!h.desktop.log.contains { $0.hasPrefix("create") || $0.hasPrefix("destroy") || $0.hasPrefix("move") })
+        #expect(h.desktop.onScreen() == [b])
+
+        // And on the way out every window goes to the Dock's Space, not to one of ring's.
+        h.wm.release {}
+        h.wait(0.5)
+        #expect([a, b].map { h.desktop.space(of: $0) } == [1, 1])
+        #expect(h.desktop.displays[0].shown == 1 && h.desktop.made.isEmpty)
+        #expect(h.desktop.violations.isEmpty)
+    }
+}
+
+@Test func aDisplayMissingFromTheListForAMomentKeepsItsSpaces() {
+    let displays = [FakeDesktop.Display(key: "A", frame: rect(0, 0, 1440, 900), spaces: [SpaceEntry(id: 1)], shown: 1),
+                    FakeDesktop.Display(key: "B", frame: rect(1440, 0, 1440, 900), spaces: [SpaceEntry(id: 2)], shown: 2)]
+    let h = Harness(config: plain, displays: displays)
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    let b = h.desktop.open(app, "b", display: 1)
+    h.start()
+    h.wait(2)
+    let stages = h.wm.stages
+    #expect(stages.stage.count == 2 && stages.home == ["A": 1, "B": 2])
+    let spaces = [a, b].map { h.desktop.space(of: $0) }
+    h.desktop.clearLog()
+
+    h.desktop.unlistedDisplays = ["B"]
+    h.wm.refreshSpaces()
+    h.wm.scheduleCommit()
+    h.wait(3)
+    #expect(h.wm.stages == stages)
+    h.desktop.unlistedDisplays = []
+    h.wm.refreshSpaces()
+    h.wm.scheduleCommit()
+    h.wait(3)
+    #expect(h.wm.stages == stages)
+    #expect([a, b].map { h.desktop.space(of: $0) } == spaces)
+    #expect(!h.desktop.log.contains { $0.hasPrefix("create") || $0.hasPrefix("destroy") || $0.hasPrefix("move") })
+    h.expectSound()
+}
+
+// MARK: Mission Control
+
+@Test func nothingIsArrangedWhileMissionControlIsUp() {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    h.start()
+    let alone = h.desktop.frame(of: a)
+
+    h.desktop.setMissionControl(true)
+    h.wait(0.3)
+    #expect(h.wm.isMissionControlActive && h.overlays.isHidden)
+    let b = h.desktop.open(app, "b")
+    h.wait(1)
+    #expect(h.desktop.frame(of: a) == alone)
+
+    h.desktop.setMissionControl(false)
+    h.wait(0.3)
+    #expect(!h.wm.isMissionControlActive && !h.overlays.isHidden)
+    #expect(h.tree.con(window: b) != nil)
+    #expect(h.desktop.frame(of: a).width < alone.width)
+    h.expectSound()
+}
+
+/// Mission Control's window comes about 150 ms after the Space whose arrival is the only word of it.
+@Test func missionControlThatShowsAMomentAfterTheHintIsSeen() {
+    let h = Harness(config: plain)
+    h.start()
+    h.desktop.setMissionControl(false)
+    h.wait(0.15)
+    h.desktop.isMissionControlShowing = true
+    h.wait(0.4)
+    #expect(h.wm.isMissionControlActive && h.overlays.isHidden)
+}
+
+@Test func oneReadingOfMissionControlDoesNotCount() {
+    let h = Harness(config: plain)
+    h.start()
+    h.desktop.setMissionControl(true)
+    h.settle()
+    h.desktop.isMissionControlShowing = false
+    h.wait(1)
+    #expect(!h.wm.isMissionControlActive && !h.overlays.isHidden)
+}
+
+/// Nothing is arranged while Mission Control is believed to be up, so a closing nobody announced has to be
+/// found by looking.
+@Test func missionControlClosingUnannouncedIsNoticed() {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    h.start()
+    let alone = h.desktop.frame(of: a)
+    h.desktop.setMissionControl(true)
+    h.wait(0.3)
+    #expect(h.wm.isMissionControlActive)
+
+    h.desktop.isMissionControlShowing = false
+    h.desktop.open(app, "b")
+    h.wait(6)
+    #expect(!h.wm.isMissionControlActive && !h.overlays.isHidden)
+    #expect(h.desktop.frame(of: a).width < alone.width)
+
+    // And an opening nobody announced.
+    h.desktop.isMissionControlShowing = true
+    h.wait(6)
+    #expect(h.wm.isMissionControlActive && h.overlays.isHidden)
+    h.expectSound()
+}
+
+// MARK: Borders and Spaces
+
+private func border(_ window: UInt32) -> UInt32 { window + FakeOverlays.borderOffset }
+private let bordered = "default_border pixel 2\n"
+
+/// AppKit puts a window on the current Space a moment after it comes on screen, whatever was asked meanwhile.
+@Test func aBorderThatComesUpEndsOnItsWindowsSpace() {
+    let h = Harness(config: bordered)
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    h.start()
+    h.wait(0.5)
+    #expect(h.desktop.panels[border(a)] == h.wm.wantedSpaces[a])
+    #expect(h.strayBorders.isEmpty)
+    h.expectSound()
+}
+
+/// What was reported: a border around nothing on a workspace that has no window. The border of a window
+/// that was left a moment after it came on screen stayed on the Dock's Space, under every workspace.
+@Test func noBorderIsLeftBehindOnAnEmptyWorkspace() {
+    let h = Harness(config: bordered)
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    h.start()
+    h.show("2")
+    let b = h.desktop.open(app, "b")
+    h.settle()
+    // On to an empty workspace before b's border has been anywhere for long.
+    h.show("3")
+    h.wait(0.5)
+    #expect(h.desktop.onScreen().isEmpty)
+    let inSight: Set<UInt64> = [h.home(), h.stage("3")].reduce(into: []) { if let space = $1 { $0.insert(space) } }
+    #expect(h.desktop.panels.filter { inSight.contains($0.value) }.isEmpty)
+    #expect(h.desktop.panels[border(a)] == h.stage("1") && h.desktop.panels[border(b)] == h.stage("2"))
+    #expect(h.strayBorders.isEmpty)
+    h.expectSound()
+}
+
+@Test func aBorderWhoseMoveWasDroppedIsMovedAgain() {
+    let h = Harness(config: bordered)
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    h.start()
+    // Focused for a while, so it is on the Dock's Space with its border; leaving moves both back.
+    h.wait(12)
+    #expect(h.desktop.panels[border(a)] == h.wm.wantedSpaces[a])
+    h.desktop.droppedPanelMoves = 1
+    h.desktop.clearLog()
+    h.show("2")
+    h.wait(0.2)
+    #expect(h.desktop.droppedPanelMoves == 0)
+    #expect(h.desktop.panels[border(a)] == h.stage("1"))
+    #expect(h.desktop.log.filter { $0.hasPrefix("move \(border(a)) ") }.count == 2)
+    #expect(h.strayBorders.isEmpty)
+}
+
+/// Whatever put it there: the heartbeat finds a border that is not with its window.
+@Test func aBorderFoundOnAnotherSpaceIsPutBack() {
+    let h = Harness(config: bordered)
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    h.start()
+    h.show("2")
+    // Long enough for everything a workspace switch sets going to be over.
+    h.wait(12)
+    #expect(h.desktop.panels[border(a)] == h.stage("1"))
+    h.desktop.clearLog()
+    h.desktop.strand(panel: border(a), on: h.home()!)
+    h.wait(6)
+    #expect(h.desktop.log.filter { $0.hasPrefix("move") } == ["move \(border(a)) > \(h.stage("1")!)"])
+    #expect(h.desktop.panels[border(a)] == h.stage("1"))
+    #expect(h.strayBorders.isEmpty)
+}
+
+@Test func aBorderThatCannotBeMovedIsNotAskedAboutWithoutEnd() {
+    let h = Harness(config: bordered)
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    h.start()
+    h.wait(0.5)
+    h.desktop.droppedPanelMoves = 10_000
+    h.desktop.clearLog()
+    h.show("2")
+    h.wait(4)
+    let asked = h.desktop.log.filter { $0.hasPrefix("move \(border(a)) ") }.count
+    // A few times at once, then with the heartbeat; never twenty times a second.
+    #expect(asked >= 2 && asked <= 12, "asked \(asked) times")
+    // And once it can be moved again, the next look moves it.
+    h.desktop.droppedPanelMoves = 0
+    h.wait(6)
+    #expect(h.desktop.panels[border(a)] == h.stage("1"))
+}
+
+// MARK: Leaving
+
+@Test func leavingIsOverWhenParkedWindowsAreBackAtTheirFrames() {
+    let h = Harness(config: plain + "hide_method corner\n")
+    let app = h.desktop.launch("Ghostty")
+    let other = h.desktop.launch("Safari")
+    let a = h.desktop.open(app, "a")
+    h.start()
+    h.show("2")
+    let b = h.desktop.open(other, "b")
+    h.wait(1)
+    h.show("3")
+    #expect(h.desktop.frame(of: a).origin == CGPoint(x: 1439, y: 899))
+    #expect(h.desktop.frame(of: b).origin == CGPoint(x: 1439, y: 899))
+    // One of the apps is slow to take its frame.
+    h.desktop.accessibility.answerDelay = 0.2
+
+    var left = false
+    h.wm.release { left = true }
+    h.wait(0.1)
+    // Whoever ends the process, or stops Accessibility, has to wait for this.
+    #expect(!left)
+    h.wait(0.3)
+    #expect(left)
+    #expect(h.desktop.frame(of: a) == rect(0, 0, 1440, 900))
+    #expect(h.desktop.frame(of: b) == rect(0, 0, 1440, 900))
+    #expect(h.desktop.violations.isEmpty)
+}
+
+@Test func leavingWaitsForWindowsThatAreSlowToChangeSpace() {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    h.start()
+    h.show("2")
+    let b = h.desktop.open(app, "b")
+    h.wait(2)
+    h.desktop.minimize(b)
+    h.wait(1)
+    // WindowServer takes a while over a move.
+    h.desktop.moveLatency = 0.3
+    var left = false
+    h.wm.release { left = true }
+    h.wait(0.2)
+    #expect(!left)
+    h.wait(0.6)
+    #expect(left)
+    // Every window is on the Dock's Space, the minimized one too, and nothing of ring's is left.
+    #expect([a, b].map { h.desktop.space(of: $0) } == [1, 1])
+    #expect(h.desktop.displays[0].spaces.map(\.id) == [1] && h.desktop.displays[0].shown == 1)
+    #expect(h.desktop.made.isEmpty && h.desktop.violations.isEmpty)
+}
+
+@Test func leavingDoesNotWaitForeverForAnAppThatHangs() {
+    let h = Harness(config: plain + "hide_method corner\n")
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    h.start()
+    h.show("2")
+    h.desktop.accessibility.answerDelay = 60
+    var left = false
+    h.wm.release(limit: 1.5) { left = true }
+    h.wait(1.4)
+    #expect(!left)
+    h.wait(0.2)
+    #expect(left)
+    _ = a
+}
+
+@Test func withNothingToPutBackLeavingIsDoneAtOnce() {
+    let h = Harness(config: plain + "hide_method corner\n")
+    let app = h.desktop.launch("Ghostty")
+    h.desktop.open(app, "a")
+    h.start()
+    var left = false
+    h.wm.release { left = true }
+    #expect(left)
+}
+
+// MARK: The scratchpad
+
+@Test func aHiddenScratchpadWindowWhoseAppIsHiddenAndShownStaysInTheScratchpad() {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Ghostty")
+    let other = h.desktop.launch("Safari")
+    h.desktop.open(other, "s")
+    let a = h.desktop.open(app, "a")
+    h.start()
+    h.run("move scratchpad")
+    #expect(h.con(a).workspace === h.tree.scratchpadWorkspace)
+    h.desktop.hide(app)
+    h.wait(0.5)
+    #expect(h.tree.con(window: a) == nil)
+    h.desktop.unhide(app)
+    h.wait(0.5)
+    #expect(h.tree.con(window: a)?.workspace === h.tree.scratchpadWorkspace)
+    #expect(h.tree.workspaces.map(\.name) == ["1"])
+    #expect(!h.desktop.onScreen().contains(a))
+    // It is shown and hidden as before.
+    #expect(h.run("scratchpad show"))
+    #expect(h.desktop.onScreen().contains(a))
+    #expect(h.run("scratchpad show"))
+    #expect(h.con(a).workspace === h.tree.scratchpadWorkspace)
+    h.expectSound()
+}
+
+@Test func aShownScratchpadWindowThatIsMinimizedAndRestoredIsStillOne() {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Ghostty")
+    let other = h.desktop.launch("Safari")
+    h.desktop.open(other, "s")
+    let a = h.desktop.open(app, "a")
+    h.start()
+    h.run("move scratchpad")
+    h.run("scratchpad show")
+    #expect(h.desktop.onScreen().contains(a))
+    h.desktop.minimize(a)
+    h.wait(0.5)
+    h.desktop.minimize(a, false)
+    h.wait(0.5)
+    #expect(h.con(a).scratchpadState != .none)
+    // `scratchpad show` hides it again.
+    #expect(h.run("scratchpad show"))
+    #expect(h.con(a).workspace === h.tree.scratchpadWorkspace)
+    h.expectSound()
+}
+
+// MARK: Windows that are out for a while
+
+@Test func aMinimizedWindowComesBackAsTheContainerItWas() {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    let b = h.desktop.open(app, "b")
+    h.start()
+    h.run("[title=\"^a$\"] mark note, border pixel 4, title_format \"<b>%title</b>\"")
+    let id = h.con(a).id
+    h.desktop.minimize(a)
+    h.wait(0.5)
+    // Out of the tree: nothing matches it and nothing is laid out for it.
+    #expect(h.tree.con(window: a) == nil && h.tree.con(mark: "note") == nil)
+    #expect(h.desktop.frame(of: b) == rect(0, 0, 1440, 900))
+    h.desktop.minimize(a, false)
+    h.wait(0.5)
+    let back = h.con(a)
+    #expect(back.id == id)
+    #expect(back.marks == ["note"] && back.borderStyle == .pixel && back.borderWidth == 4)
+    #expect(back.titleFormat == "<b>%title</b>")
+    #expect(h.tree.focusedWorkspace?.nodes.compactMap { $0.window?.title } == ["a", "b"])
+    h.expectSound()
+}
+
+@Test func aMarkGivenAwayWhileItsWindowWasOutStaysWhereItWent() {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    let b = h.desktop.open(app, "b")
+    h.start()
+    h.run("[title=\"^a$\"] mark one")
+    h.desktop.minimize(a)
+    h.wait(0.5)
+    h.run("[title=\"^b$\"] mark one")
+    h.desktop.minimize(a, false)
+    h.wait(0.5)
+    #expect(h.con(b).marks == ["one"] && h.con(a).marks.isEmpty)
+    h.expectSound()
+}
+
+@Test func aDialogTheUserTiledIsStillTiledAfterItsAppWasHidden() {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Ghostty")
+    let other = h.desktop.launch("Safari")
+    h.desktop.open(other, "s")
+    let d = h.desktop.open(app, "dialog", frame: rect(200, 200, 300, 200)) { $0.subrole = "AXDialog" }
+    h.start()
+    #expect(h.con(d).isInsideFloating)
+    h.run("[title=dialog] floating disable")
+    #expect(!h.con(d).isInsideFloating)
+    h.desktop.hide(app)
+    h.wait(0.5)
+    h.desktop.unhide(app)
+    h.wait(0.5)
+    #expect(!h.con(d).isInsideFloating)
+    #expect(h.con(d).floating == .userOff)
+    h.expectSound()
+}
+
+@Test func aWindowTheUserFloatedComesBackFloatingWhereItWas() {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    let b = h.desktop.open(app, "b")
+    h.start()
+    h.run("[title=\"^a$\"] floating enable, resize set 500 300, move position 100 120")
+    let rect = h.con(a).floatingWrapper?.rect
+    #expect(h.con(a).floating == .userOn)
+    h.desktop.minimize(a)
+    h.wait(0.5)
+    #expect(h.dump == "A{>1:H[b*]}")
+    h.desktop.minimize(a, false)
+    h.wait(0.5)
+    #expect(h.con(a).floating == .userOn && h.con(a).floatingWrapper?.rect == rect)
+    _ = b
+    h.expectSound()
+}
+
+@Test func aWindowThatClosesWhileMinimizedLeavesNothingBehind() {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    h.desktop.open(app, "b")
+    h.start()
+    h.desktop.minimize(a)
+    h.wait(0.5)
+    #expect(h.wm.parked.keys.contains(a))
+    h.desktop.close(a)
+    h.wait(0.5)
+    #expect(h.wm.parked.isEmpty && h.wm.records[a] == nil)
+    h.expectSound()
+}
+
+@Test func aStateFileFromBeforeContainersWereKeptStillLoads() throws {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    let b = h.desktop.open(app, "b")
+    h.start()
+    let place = h.tree.placementHint(for: h.con(a))
+    h.desktop.minimize(a)
+    h.wait(0.5)
+    // As an older ring wrote it: the place of the minimized window, and no container.
+    var old = try JSONSerialization.jsonObject(with: try h.saved()) as! [String: Any]
+    old["parked"] = nil
+    old["hints"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode([a: place]))
+    let saved = try JSONSerialization.data(withJSONObject: old)
+    h.wm.stop()
+    h.settle()
+
+    let next = Harness(continuing: h, config: plain)
+    next.wm.start(restored: try next.restored(saved))
+    next.wait(1)
+    #expect(next.dump == "A{>1:H[b*]}")
+    next.desktop.minimize(a, false)
+    next.wait(0.5)
+    #expect(next.tree.focusedWorkspace?.nodes.compactMap { $0.window?.title } == ["a", "b"])
+    _ = b
+    next.expectSound()
+}
+
+@Test func aWindowsOwnTitleBarGoesWithItWhileItIsDragged() throws {
+    let h = Harness(config: "default_border normal 2\ndefault_floating_border normal 2\n")
+    let app = h.desktop.launch("Ghostty")
+    h.desktop.open(app, "a")
+    let d = h.desktop.open(app, "dialog", frame: rect(200, 200, 300, 200)) { $0.subrole = "AXDialog" }
+    h.start()
+    func bar() throws -> TitleBarDrawing { try #require(h.overlays.titleBars.first { $0.window == d }) }
+    let before = try bar()
+    let start = h.desktop.frame(of: d)
+    h.pressMouse(at: CGPoint(x: start.midX, y: start.minY + 5))
+    // Moved and made wider, with the button still down: the bar is on the window at once, without a commit.
+    let moved = start.offsetBy(dx: 100, dy: 50).insetBy(dx: -20, dy: 0)
+    h.desktop.setFrame(d, moved)
+    h.settle()
+    #expect(try bar().rect == CGRect(x: before.rect.minX + 80, y: before.rect.minY + 50,
+                                     width: before.rect.width + 40, height: before.rect.height))
+    #expect(try bar().tabs[0].rect.width == before.tabs[0].rect.width + 40)
+    // A commit in the middle of the drag leaves it there.
+    h.wm.scheduleCommit()
+    h.settle()
+    #expect(try bar().rect.origin == CGPoint(x: before.rect.minX + 80, y: before.rect.minY + 50))
+    h.releaseMouse()
+    #expect(try bar().rect.origin == CGPoint(x: before.rect.minX + 80, y: before.rect.minY + 50))
+    #expect(try bar().rect.width == before.rect.width + 40)
+    h.expectSound()
+}
+
+@Test func aRestoredTreeTakesItsWindowsTitlesFromTheWindows() throws {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    h.start()
+    let saved = try h.saved()
+    h.wm.stop()
+    h.settle()
+    // Renamed while no ring was looking.
+    h.desktop.setTitle(a, "renamed")
+    let next = Harness(continuing: h, config: plain)
+    next.wm.start(restored: try next.restored(saved))
+    next.wait(1)
+    #expect(next.con(a).window?.title == "renamed")
+    next.desktop.setTitle(a, "again")
+    next.settle()
+    #expect(next.con(a).window?.title == "again")
+    next.expectSound()
+}
