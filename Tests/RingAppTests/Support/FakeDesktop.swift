@@ -54,6 +54,7 @@ final class FakeDesktop {
         var minSize = CGSize.zero
         /// Windows with the same group are tabs of one native tab group.
         var tabGroup: Int?
+        var askedAboutByAccessibility = true
         /// The Space the window was on before it went to a full-screen Space, and the one the Dock was on.
         var spaceBeforeFullscreen: UInt64?
         var dockSpaceBeforeFullscreen: UInt64?
@@ -314,6 +315,13 @@ final class FakeDesktop {
         windowsChanged(pid)
         if !inBackground { focusChanged(pid) }
         return window.id
+    }
+
+    fileprivate func accessibilityFinds(_ id: UInt32) -> Bool {
+        guard let window = windows[id] else { return false }
+        guard window.askedAboutByAccessibility || displays.contains(where: { $0.shown == window.space }) else { return false }
+        windows[id]?.askedAboutByAccessibility = true
+        return true
     }
 
     private func remove(_ id: UInt32) {
@@ -802,7 +810,8 @@ final class FakeAccessibility: Accessibility {
 
     func describe(_ window: UInt32, pid: Int32, completion: @escaping (WindowDescription?) -> Void) {
         ask(pid, completion) { [desktop] in
-            guard let found = desktop.windows[window], found.pid == pid else { return nil }
+            guard let found = desktop.windows[window], found.pid == pid,
+                  desktop.accessibilityFinds(window) else { return nil }
             let facts = AccessibilityFacts(subrole: found.subrole, title: found.title, isResizable: found.resizable,
                                            isMovable: found.movable, hasCloseButton: found.hasCloseButton,
                                            hasFullscreenButton: found.hasFullscreenButton, isModal: found.modal)

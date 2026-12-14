@@ -314,3 +314,21 @@ private func popup(_ h: Harness, _ pid: Int32, attachedTo parent: UInt32 = 0) ->
     #expect(reply[0]["error"] as? String == "No app named \"Nowhere\"")
     #expect(h.wm.agentPIDs.isEmpty)
 }
+
+@Test func anAgentsWindowThatAccessibilityCannotFindStaysOutOfSight() {
+    let (h, t, pid) = agentDesktop()
+    let w = h.desktop.open(pid, "calc", inBackground: true)
+    h.wait(0.5)
+    let agentStage = h.stage("agent")!
+    let unseen = h.desktop.open(pid, "unseen", inBackground: true) { window in
+        window.space = agentStage
+        window.askedAboutByAccessibility = false
+    }
+    h.wait(2)
+    let shown = h.desktop.displays[0].shown
+    #expect(!h.desktop.log.contains("move \(unseen) > \(shown)"))
+    #expect(h.desktop.space(of: unseen) == agentStage)
+    #expect(h.desktop.space(of: w) == agentStage)
+    expectUndisturbed(h, t)
+    h.expectSound()
+}
