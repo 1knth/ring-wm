@@ -2,18 +2,19 @@ import Foundation
 
 /// One token a parser state accepts, in the vocabulary of i3's parser specs.
 enum Token: Equatable {
-    /// A keyword, matched as a case-insensitive prefix exactly as i3 does.
-    case literal(String)
+    case _literal(String, [UInt8])
     case word
     case string
     case number
-    /// The end of a command (`,`, `;` or the end of the input) or of a config line.
     case end
 
-    /// How i3 lists the token in "Expected one of these tokens: ...".
+    static func literal(_ text: String) -> Token {
+        ._literal(text, text.utf8.map(Byte.lower))
+    }
+
     var display: String {
         switch self {
-        case .literal(let text): "'\(text)'"
+        case ._literal(let text, _): "'\(text)'"
         case .word: "<word>"
         case .string: "<string>"
         case .number: "<number>"
@@ -107,10 +108,9 @@ struct Scanner {
 
     private mutating func attempt(_ token: Token) -> TokenMatch? {
         switch token {
-        case .literal(let text):
-            let bytes = Array(text.utf8)
-            guard Lex.hasLiteral(input, at: position, bytes) else { return nil }
-            position += bytes.count
+        case ._literal(let text, let lowered):
+            guard Lex.hasLoweredLiteral(input, at: position, lowered) else { return nil }
+            position += lowered.count
             return .literal(text)
         case .end:
             let byte = Lex.at(input, position)

@@ -77,10 +77,9 @@ private struct RenderPass {
     let tabHeight: Int
 
     var leaves: [ObjectIdentifier: LeafLayout] = [:]
-    /// The window leaves that are on screen.
     var shown: Set<ObjectIdentifier> = []
-    /// Hit regions of the fullscreen container of the workspace being collected.
     var fullscreenRegions: [HitRegion] = []
+    var hasUrgent = false
 
     var windows: [WindowPlacement] = []
     var borders: [WindowBorder] = []
@@ -121,17 +120,57 @@ private struct RenderPass {
             reportHidden(below: workspace)
         }
 
-        // The focused workspace's layers go in front of the other outputs' within each of the three bands.
-        let ordered = stacks.filter(\.isFocused) + stacks.filter { !$0.isFocused }
-        var bands: [Layer] = []
-        bands.append(contentsOf: ordered.map(\.fullscreen))
-        bands.append(contentsOf: ordered.flatMap { $0.floating.reversed() })
-        bands.append(contentsOf: ordered.map(\.tiled))
+        var allStacking: [WindowID] = []
+        var allRegions: [HitRegion] = []
+        var perWorkspace: [WorkspaceStacking] = []
+        perWorkspace.reserveCapacity(stacks.count)
 
-        let perWorkspace = stacks.map { stack in
-            WorkspaceStacking(workspace: stack.workspace, outputUUID: stack.outputUUID,
-                              windows: ([stack.fullscreen] + stack.floating.reversed() + [stack.tiled])
-                                  .flatMap(\.windows))
+        for stack in stacks where stack.isFocused {
+            allStacking.append(contentsOf: stack.fullscreen.windows)
+            allRegions.append(contentsOf: stack.fullscreen.regions)
+        }
+        for stack in stacks where !stack.isFocused {
+            allStacking.append(contentsOf: stack.fullscreen.windows)
+            allRegions.append(contentsOf: stack.fullscreen.regions)
+        }
+        for stack in stacks where stack.isFocused {
+            for layer in stack.floating.reversed() {
+                allStacking.append(contentsOf: layer.windows)
+                allRegions.append(contentsOf: layer.regions)
+            }
+        }
+        for stack in stacks where !stack.isFocused {
+            for layer in stack.floating.reversed() {
+                allStacking.append(contentsOf: layer.windows)
+                allRegions.append(contentsOf: layer.regions)
+            }
+        }
+        for stack in stacks where stack.isFocused {
+            allStacking.append(contentsOf: stack.tiled.windows)
+            allRegions.append(contentsOf: stack.tiled.regions)
+        }
+        for stack in stacks where !stack.isFocused {
+            allStacking.append(contentsOf: stack.tiled.windows)
+            allRegions.append(contentsOf: stack.tiled.regions)
+        }
+
+        for stack in stacks {
+            var wsWindows: [WindowID] = []
+            wsWindows.append(contentsOf: stack.fullscreen.windows)
+            for layer in stack.floating.reversed() {
+                wsWindows.append(contentsOf: layer.windows)
+            }
+            wsWindows.append(contentsOf: stack.tiled.windows)
+            perWorkspace.append(WorkspaceStacking(workspace: stack.workspace, outputUUID: stack.outputUUID,
+                                                  windows: wsWindows))
+        }
+
+        var placementIndex: [WindowID: Int] = [:]
+        if windows.count > 8 {
+            placementIndex.reserveCapacity(windows.count)
+            for (index, placement) in windows.enumerated() where placementIndex[placement.window] == nil {
+                placementIndex[placement.window] = index
+            }
         }
 
         return RenderResult(
@@ -141,10 +180,11 @@ private struct RenderPass {
             stagedTitleBars: stagedTitleBars,
             titleBars: titleBars,
             focusedWindow: focusedWindow(),
-            stacking: bands.flatMap(\.windows),
+            stacking: allStacking,
             workspaceStacking: perWorkspace,
             outputs: outputs,
-            regions: bands.flatMap(\.regions)
+            regions: allRegions,
+            placementIndex: placementIndex
         )
     }
 
@@ -186,117 +226,164 @@ private struct RenderPass {
         let context = WorkspaceContext(workspace: workspace, rect: rect, fullscreenRect: fullscreenRect,
                                        outputUUID: outputUUID, gaps: gaps, visibleLeaves: visibleLeaves,
                                        fullscreen: fullscreenContainer(of: workspace), isVisible: isVisible)
+        let wsStackedOrTabbed = isStackedOrTabbed(workspace)
         var area = rect
-        if isStackedOrTabbed(workspace) {
-            // i3 insets every child of a tabbed or stacked workspace by the whole inner gap (none of them has
-            // a neighbour) and moves its title along, which leaves holes between tabs. Insetting the area as
-            // a whole puts the windows in the same place and keeps the tabs filling their row.
+        if wsStackedOrTabbed {
             let inner = gaps.inner
             area = rect.inset(top: inner, left: inner, bottom: inner, right: inner).sanitized
         }
-        layoutChildren(of: workspace, in: area, context: context, insideFullscreen: false)
+        layoutChildren(of: workspace, in: area, context: context, insideFullscreen: false, isFloating: false,
+                       adjacentMask: 0, insideStackedOrTabbed: wsStackedOrTabbed)
         for wrapper in workspace.floatingNodes {
-            // The wrapper's rect is the floating frame: the tree operations own it. Only what is inside it
-            // is derived here.
             wrapper.windowRect = .zero
             wrapper.decoRect = .zero
             layoutChildren(of: wrapper, in: IntRect(wrapper.rect).sanitized, context: context,
-                           insideFullscreen: false)
+                           insideFullscreen: false, isFloating: true, adjacentMask: 0, insideStackedOrTabbed: false)
         }
         return context
     }
 
-    /// Divides `area` among the tiling children of `parent`: i3's `render_con_split`, `render_con_tabbed`
-    /// and `render_con_stacked`.
-    private mutating func layoutChildren(of parent: Con, in area: IntRect, context: WorkspaceContext,
-                                         insideFullscreen: Bool) {
-        let children = parent.nodes
-        guard !children.isEmpty else { return }
+    private static let adjUp: UInt8 = 1 << 0
+    private static let adjRight: UInt8 = 1 << 1
+    private static let adjDown: UInt8 = 1 << 2
+    private static let adjLeft: UInt8 = 1 << 3
 
-        switch arrangement(of: parent) {
+    private mutating func layoutChildren(of parent: Con, in area: IntRect, context: WorkspaceContext,
+                                         insideFullscreen: Bool, isFloating: Bool, adjacentMask: UInt8,
+                                         insideStackedOrTabbed: Bool) {
+        let children = parent.nodes
+        let count = children.count
+        guard count > 0 else { return }
+
+        let parentArrangement = arrangement(of: parent)
+        switch parentArrangement {
         case .splith, .splitv, .output:
-            let horizontal = arrangement(of: parent) != .splitv
-            let sizes = splitSizes(percents: children.map(\.percent), total: horizontal ? area.width : area.height)
-            var offset = 0
-            for (child, size) in zip(children, sizes) {
-                let cell = horizontal
-                    ? IntRect(x: area.x + offset, y: area.y, width: size, height: area.height)
-                    : IntRect(x: area.x, y: area.y + offset, width: area.width, height: size)
-                offset += size
-                layout(child, cell: cell.sanitized, tab: nil, context: context, insideFullscreen: insideFullscreen)
+            if count == 1 {
+                layout(children[0], cell: area.sanitized, tab: nil, context: context,
+                       insideFullscreen: insideFullscreen, isFloating: isFloating,
+                       adjacentMask: adjacentMask, insideStackedOrTabbed: insideStackedOrTabbed,
+                       parentIsSplit: true, parentIsStackedOrTabbed: false)
+                return
+            }
+            let horizontal = parentArrangement != .splitv
+            let total = horizontal ? area.width : area.height
+            let fallback = 1 / Double(count)
+            var sum = 0.0
+            for child in children {
+                let p = child.percent
+                sum += (p > 0 && p.isFinite) ? p : fallback
+            }
+            let scale = abs(sum - 1) > 1e-9 ? (1.0 / sum) : 1.0
+            let totalDouble = Double(total)
+            withUnsafeTemporaryAllocation(of: Int.self, capacity: count) { sizes in
+                var assigned = 0
+                for index in 0..<count {
+                    let p = children[index].percent
+                    let share = ((p > 0 && p.isFinite) ? p : fallback) * scale
+                    let size = Int((share * totalDouble).rounded(.toNearestOrAwayFromZero))
+                    sizes[index] = size
+                    assigned &+= size
+                }
+                if assigned != total {
+                    let step = assigned < total ? 1 : -1
+                    while assigned != total {
+                        for index in 0..<count where assigned != total {
+                            sizes[index] &+= step
+                            assigned &+= step
+                        }
+                    }
+                }
+                var offset = 0
+                for index in 0..<count {
+                    let size = sizes[index]
+                    let cell = horizontal
+                        ? IntRect(x: area.x + offset, y: area.y, width: size, height: area.height)
+                        : IntRect(x: area.x, y: area.y + offset, width: area.width, height: size)
+                    offset &+= size
+                    var childAdj = adjacentMask
+                    if horizontal {
+                        if index > 0 { childAdj |= Self.adjLeft }
+                        if index + 1 < count { childAdj |= Self.adjRight }
+                    } else {
+                        if index > 0 { childAdj |= Self.adjUp }
+                        if index + 1 < count { childAdj |= Self.adjDown }
+                    }
+                    layout(children[index], cell: cell.sanitized, tab: nil, context: context,
+                           insideFullscreen: insideFullscreen, isFloating: isFloating,
+                           adjacentMask: childAdj, insideStackedOrTabbed: insideStackedOrTabbed,
+                           parentIsSplit: true, parentIsStackedOrTabbed: false)
+                }
             }
 
         case .tabbed:
-            // One row of tabs. Each is the row's width divided by the number of children, rounded down;
-            // the last takes what is left over.
-            let tabWidth = area.width / children.count
+            let tabWidth = area.width / count
             let body = area.inset(top: tabHeight).sanitized
-            for (index, child) in children.enumerated() {
-                let isLast = index == children.count - 1
+            for index in 0..<count {
+                let isLast = index == count - 1
                 let tab = IntRect(x: area.x + index * tabWidth, y: area.y,
                                   width: isLast ? area.width - index * tabWidth : tabWidth, height: tabHeight)
-                layout(child, cell: body, tab: tabHeight > 0 ? tab : nil, context: context,
-                       insideFullscreen: insideFullscreen)
+                layout(children[index], cell: body, tab: tabHeight > 0 ? tab : nil, context: context,
+                       insideFullscreen: insideFullscreen, isFloating: isFloating,
+                       adjacentMask: adjacentMask, insideStackedOrTabbed: true,
+                       parentIsSplit: false, parentIsStackedOrTabbed: true)
             }
 
         case .stacked:
-            // One title row per child, one above the other.
-            let body = area.inset(top: tabHeight * children.count).sanitized
-            for (index, child) in children.enumerated() {
+            let body = area.inset(top: tabHeight * count).sanitized
+            for index in 0..<count {
                 let tab = IntRect(x: area.x, y: area.y + index * tabHeight, width: area.width, height: tabHeight)
-                layout(child, cell: body, tab: tabHeight > 0 ? tab : nil, context: context,
-                       insideFullscreen: insideFullscreen)
+                layout(children[index], cell: body, tab: tabHeight > 0 ? tab : nil, context: context,
+                       insideFullscreen: insideFullscreen, isFloating: isFloating,
+                       adjacentMask: adjacentMask, insideStackedOrTabbed: true,
+                       parentIsSplit: false, parentIsStackedOrTabbed: true)
             }
         }
     }
 
-    /// Places one container in the cell its parent gave it and lays out what is below it: the part of
-    /// i3's `render_con` that deals with gaps, the window's own rect and fullscreen.
-    ///
-    /// `tab` is the container's title in a tabbed or stacked parent, nil in a split (and in a tabbed or
-    /// stacked parent while its rows have no height).
     private mutating func layout(_ con: Con, cell: IntRect, tab: IntRect?, context: WorkspaceContext,
-                                 insideFullscreen: Bool) {
+                                 insideFullscreen: Bool, isFloating: Bool, adjacentMask: UInt8,
+                                 insideStackedOrTabbed: Bool, parentIsSplit: Bool, parentIsStackedOrTabbed: Bool) {
+        if con.urgent { hasUrgent = true }
         let isFullscreen = con === context.fullscreen
-        let insideFullscreen = insideFullscreen || isFullscreen
+        let nowInsideFullscreen = insideFullscreen || isFullscreen
         var rect = cell
         var deco = tab
 
         if isFullscreen {
-            // No reserve, no gaps, no title, wherever the container sits in the tree.
             rect = context.fullscreenRect
             deco = nil
-        } else if shouldInset(con) {
-            // Half the inner gap toward a neighbour, which adds its own half; all of it toward the edge.
-            // What a fullscreen container covers is laid out as if nothing were fullscreen, so those
-            // windows are already in place when it leaves fullscreen.
-            let scope = insideFullscreen ? context.fullscreen : nil
+        } else if !isFloating, context.gaps.inner != 0, parentIsSplit, !insideStackedOrTabbed,
+                  con.nodes.isEmpty || isStackedOrTabbed(con) {
             let inner = context.gaps.inner
-            func gap(_ direction: Direction) -> Int {
-                hasAdjacentContainer(con, direction, fullscreen: scope) ? inner / 2 : inner
-            }
-            rect = rect.inset(top: gap(.up), left: gap(.left), bottom: gap(.down), right: gap(.right)).sanitized
+            let half = inner / 2
+            rect = rect.inset(
+                top: (adjacentMask & Self.adjUp) != 0 ? half : inner,
+                left: (adjacentMask & Self.adjLeft) != 0 ? half : inner,
+                bottom: (adjacentMask & Self.adjDown) != 0 ? half : inner,
+                right: (adjacentMask & Self.adjRight) != 0 ? half : inner
+            ).sanitized
         }
         con.rect = rect.cgRect
 
         guard con.window != nil else {
             con.windowRect = .zero
             con.decoRect = deco?.cgRect ?? .zero
-            layoutChildren(of: con, in: rect, context: context, insideFullscreen: insideFullscreen)
+            let nextAdj: UInt8 = isFullscreen ? 0 : adjacentMask
+            layoutChildren(of: con, in: rect, context: context, insideFullscreen: nowInsideFullscreen,
+                           isFloating: isFloating, adjacentMask: nextAdj,
+                           insideStackedOrTabbed: insideStackedOrTabbed || isStackedOrTabbed(con))
             return
         }
 
-        let style: BorderStyle = isFullscreen ? .none : effectiveBorderStyle(of: con, settings: settings)
+        let style: BorderStyle = isFullscreen ? .none : (parentIsStackedOrTabbed ? (settings.tabBars ? .normal : .pixel) : con.borderStyle)
         var area = rect
         var hasOwnTitleBar = false
         if deco == nil, style == .normal, barHeight > 0 {
-            // A window with a normal border outside tabbed and stacked containers carries its own title bar
-            // at the top of its rect.
             deco = IntRect(x: rect.x, y: rect.y, width: rect.width, height: barHeight)
             area = rect.inset(top: barHeight).sanitized
             hasOwnTitleBar = true
         }
-        let widths = borderWidths(of: con, style: style, rect: rect, context: context)
+        let widths = borderWidths(of: con, style: style, rect: rect, context: context, isFloating: isFloating)
         con.decoRect = deco?.cgRect ?? .zero
         con.windowRect = area.inset(by: widths).sanitized.cgRect
         leaves[ObjectIdentifier(con)] = LeafLayout(area: area, widths: widths, hasOwnTitleBar: hasOwnTitleBar)
@@ -310,9 +397,9 @@ private struct RenderPass {
     /// the top under a title bar, and `hide_edge_borders vertical|horizontal|both` removes the edges that
     /// lie on the workspace's edge (i3's `con_adjacent_borders`); with `smart` and `smart_no_gaps` no single
     /// edge is ever removed. Floating windows always keep their whole border.
-    private func borderWidths(of con: Con, style: BorderStyle, rect: IntRect, context: WorkspaceContext) -> EdgeWidths {
+    private func borderWidths(of con: Con, style: BorderStyle, rect: IntRect, context: WorkspaceContext,
+                              isFloating: Bool) -> EdgeWidths {
         guard style != .none else { return .zero }
-        let isFloating = con.isInsideFloating
 
         if !isFloating, context.visibleLeaves <= 1 {
             let always = settings.smartBorders == .on || settings.hideEdgeBorders == .smart
@@ -320,7 +407,9 @@ private struct RenderPass {
             if always || (withoutGaps && !hasOuterGaps(context.gaps)) { return .zero }
         }
 
-        let width = resolvedBorderWidth(of: con, settings: settings)
+        let width = con.borderWidth >= 0
+            ? con.borderWidth
+            : max(isFloating ? settings.defaultFloatingBorderWidth : settings.defaultBorderWidth, 0)
         var widths = EdgeWidths(top: style == .normal ? 0 : width, right: width, bottom: width, left: width)
         guard !isFloating else { return widths }
 
@@ -345,56 +434,80 @@ private struct RenderPass {
         let workspace = context.workspace
         // While something is fullscreen nothing else on the workspace is on screen.
         let uncovered = context.isVisible && context.fullscreen == nil
-        fullscreenRegions = []
+        fullscreenRegions.removeAll(keepingCapacity: true)
 
         let staged = context.fullscreen == nil
         var head = workspace
         while let next = head.focusOrder.first, next.parent === head { head = next }
         stagedFocus = head
-        let tiledRegions = collectChildren(of: workspace, shown: uncovered, staged: staged, insideFullscreen: false,
-                                           context: context)
+        let focusTarget = uncovered ? tree.focused : head
+        let workspaceInsideFocus = workspace.isDescendant(of: focusTarget)
+
+        var tiledRegions: [HitRegion] = []
+        collectChildren(of: workspace, shown: uncovered, staged: staged, insideFullscreen: false,
+                        isFloating: false, focusTarget: focusTarget, insideFocus: workspaceInsideFocus,
+                        context: context, into: &tiledRegions)
         var floatingRegions: [[HitRegion]] = []
-        for wrapper in workspace.floatingNodes {
-            floatingRegions.append(collectChildren(of: wrapper, shown: uncovered, staged: staged,
-                                                   insideFullscreen: false, context: context))
+        if !workspace.floatingNodes.isEmpty {
+            floatingRegions.reserveCapacity(workspace.floatingNodes.count)
+            for wrapper in workspace.floatingNodes {
+                var regions: [HitRegion] = []
+                let wrapperInsideFocus = workspaceInsideFocus || wrapper === focusTarget
+                collectChildren(of: wrapper, shown: uncovered, staged: staged, insideFullscreen: false,
+                                isFloating: true, focusTarget: focusTarget, insideFocus: wrapperInsideFocus,
+                                context: context, into: &regions)
+                floatingRegions.append(regions)
+            }
         }
         guard context.isVisible else { return }
 
         var stack = WorkspaceStack(workspace: workspace.id, outputUUID: context.outputUUID,
                                    isFocused: workspace === tree.focusedWorkspace)
         if let fullscreen = context.fullscreen {
-            stack.fullscreen = Layer(windows: shownWindows(below: fullscreen), regions: fullscreenRegions)
+            var fsWindows: [WindowID] = []
+            appendShownWindows(below: fullscreen, into: &fsWindows)
+            stack.fullscreen = Layer(windows: fsWindows, regions: fullscreenRegions)
         } else {
-            stack.tiled = Layer(windows: shownWindows(below: workspace), regions: tiledRegions)
-            stack.floating = zip(workspace.floatingNodes, floatingRegions).map { wrapper, regions in
-                Layer(windows: shownWindows(below: wrapper), regions: regions)
+            var tiledWindows: [WindowID] = []
+            appendShownWindows(below: workspace, into: &tiledWindows)
+            stack.tiled = Layer(windows: tiledWindows, regions: tiledRegions)
+            if !workspace.floatingNodes.isEmpty {
+                stack.floating.reserveCapacity(workspace.floatingNodes.count)
+                for index in 0..<workspace.floatingNodes.count {
+                    var floatWindows: [WindowID] = []
+                    appendShownWindows(below: workspace.floatingNodes[index], into: &floatWindows)
+                    stack.floating.append(Layer(windows: floatWindows, regions: floatingRegions[index]))
+                }
             }
         }
         stacks.append(stack)
     }
 
-    /// Collects what is below `parent` and returns the hit regions of everything in it that is on screen.
-    /// The regions of the workspace's fullscreen container go to `fullscreenRegions` instead, since it is
-    /// drawn above the layer it sits in.
-    /// `staged` is what `shown` would be if the workspace were the one its output shows.
     private mutating func collectChildren(of parent: Con, shown: Bool, staged: Bool, insideFullscreen: Bool,
-                                          context: WorkspaceContext) -> [HitRegion] {
-        guard !parent.nodes.isEmpty else { return [] }
-        var regions: [HitRegion] = []
+                                          isFloating: Bool, focusTarget: Con, insideFocus: Bool,
+                                          context: WorkspaceContext, into regions: inout [HitRegion]) {
+        guard !parent.nodes.isEmpty else { return }
         let hasTabs = isStackedOrTabbed(parent)
         let front = hasTabs ? focusedTilingChild(of: parent) : nil
 
         if shown || staged, hasTabs, tabHeight > 0 {
-            // A workspace that is not shown has its bars drawn as they will be when it is, which gives it
-            // focus: a bar kept for that moment needs no redrawing then.
             let focused = shown ? tree.focused : stagedFocus ?? tree.focused
-            let tabs = parent.nodes.map { tab(for: $0, focused: focused) }
+            var tabs: [TitleBar.Tab] = []
+            tabs.reserveCapacity(parent.nodes.count)
+            var barRect = CGRect.null
+            for child in parent.nodes {
+                let childInside = (focused === focusTarget) ? (insideFocus || child === focused) : child.isDescendant(of: focused)
+                let entry = tab(for: child, focused: focused, insideFocus: childInside)
+                barRect = barRect.union(entry.rect)
+                tabs.append(entry)
+            }
             let bar = TitleBar(con: parent.id, kind: arrangement(of: parent) == .tabbed ? .tabbed : .stacked,
-                               rect: tabs.reduce(CGRect.null) { $0.union($1.rect) }, tabs: tabs,
-                               workspace: context.workspace.id)
+                               rect: barRect, tabs: tabs, workspace: context.workspace.id)
             if shown {
                 titleBars.append(bar)
-                regions += tabs.map { HitRegion(rect: $0.rect, target: .tab(container: parent.id, con: $0.con)) }
+                for entry in tabs {
+                    regions.append(HitRegion(rect: entry.rect, target: .tab(container: parent.id, con: entry.con)))
+                }
             } else {
                 stagedTitleBars.append(bar)
             }
@@ -403,58 +516,73 @@ private struct RenderPass {
         for child in parent.nodes {
             let isFront = !hasTabs || child === front
             if child === context.fullscreen, !insideFullscreen {
-                // The fullscreen container is on screen whatever hides its ancestors.
-                fullscreenRegions += collect(child, shown: context.isVisible, staged: true, insideFullscreen: true,
-                                             context: context)
+                let nextShown = context.isVisible
+                let nextFocus = nextShown ? tree.focused : stagedFocus ?? tree.focused
+                let nextInside = child.isDescendant(of: nextFocus)
+                var fsRegions: [HitRegion] = []
+                collect(child, shown: nextShown, staged: true, insideFullscreen: true, isFloating: isFloating,
+                        focusTarget: nextFocus, insideFocus: nextInside, context: context, into: &fsRegions)
+                fullscreenRegions.append(contentsOf: fsRegions)
             } else {
-                regions += collect(child, shown: shown && isFront, staged: staged && isFront,
-                                   insideFullscreen: insideFullscreen, context: context)
+                let childInside = insideFocus || child === focusTarget
+                collect(child, shown: shown && isFront, staged: staged && isFront, insideFullscreen: insideFullscreen,
+                        isFloating: isFloating, focusTarget: focusTarget, insideFocus: childInside,
+                        context: context, into: &regions)
             }
         }
-        return regions
     }
 
-    private mutating func collect(_ con: Con, shown: Bool, staged: Bool, insideFullscreen: Bool,
-                                  context: WorkspaceContext) -> [HitRegion] {
+    private mutating func collect(_ con: Con, shown: Bool, staged: Bool, insideFullscreen: Bool, isFloating: Bool,
+                                  focusTarget: Con, insideFocus: Bool, context: WorkspaceContext,
+                                  into regions: inout [HitRegion]) {
         guard let window = con.window else {
-            return collectChildren(of: con, shown: shown, staged: staged, insideFullscreen: insideFullscreen,
-                                   context: context)
+            collectChildren(of: con, shown: shown, staged: staged, insideFullscreen: insideFullscreen,
+                            isFloating: isFloating, focusTarget: focusTarget, insideFocus: insideFocus,
+                            context: context, into: &regions)
+            return
         }
 
         windows.append(WindowPlacement(window: window.id, con: con.id, frame: con.windowRect, isVisible: shown,
-                                       outputUUID: context.outputUUID, isFloating: con.isInsideFloating,
+                                       outputUUID: context.outputUUID, isFloating: isFloating,
                                        isFullscreen: insideFullscreen, workspace: context.workspace.id,
                                        isShownInWorkspace: staged))
-        guard let leaf = leaves[ObjectIdentifier(con)] else { return [] }
+        guard let leaf = leaves[ObjectIdentifier(con)] else { return }
         guard shown else {
-            if staged, !leaf.widths.isZero {
-                // As it will be drawn when its workspace is shown, which gives the workspace focus: a border
-                // kept for that moment needs no redrawing then.
-                stagedBorders.append(WindowBorder(con: con.id, window: window.id, rect: leaf.area.cgRect, widths: leaf.widths,
-                                                  colorClass: colorClass(of: con, focused: stagedFocus ?? tree.focused),
-                                                  indicator: indicatorEdge(of: con, widths: leaf.widths)))
+            if staged, !leaf.widths.isZero || leaf.hasOwnTitleBar {
+                let target = stagedFocus ?? tree.focused
+                let isInside = (target === focusTarget) ? insideFocus : con.isDescendant(of: target)
+                if !leaf.widths.isZero {
+                    stagedBorders.append(WindowBorder(con: con.id, window: window.id, rect: leaf.area.cgRect,
+                                                      widths: leaf.widths,
+                                                      colorClass: colorClass(of: con, focused: target, insideFocus: isInside),
+                                                      indicator: indicatorEdge(of: con, widths: leaf.widths)))
+                }
+                if leaf.hasOwnTitleBar {
+                    stagedTitleBars.append(TitleBar(con: con.id, kind: .window, rect: con.decoRect,
+                                                    tabs: [tab(for: con, focused: target, insideFocus: isInside)],
+                                                    workspace: context.workspace.id))
+                }
             }
-            if staged, leaf.hasOwnTitleBar {
-                stagedTitleBars.append(TitleBar(con: con.id, kind: .window, rect: con.decoRect,
-                                                tabs: [tab(for: con, focused: stagedFocus ?? tree.focused)],
-                                                workspace: context.workspace.id))
-            }
-            return []
+            return
         }
         self.shown.insert(ObjectIdentifier(con))
 
-        var regions = [HitRegion(rect: leaf.area.cgRect, target: .window(con: con.id, window: window.id))]
-        if !leaf.widths.isZero {
-            borders.append(WindowBorder(con: con.id, window: window.id, rect: leaf.area.cgRect, widths: leaf.widths,
-                                        colorClass: colorClass(of: con),
-                                        indicator: indicatorEdge(of: con, widths: leaf.widths)))
+        regions.append(HitRegion(rect: leaf.area.cgRect, target: .window(con: con.id, window: window.id)))
+        if !leaf.widths.isZero || leaf.hasOwnTitleBar {
+            let target = tree.focused
+            let isInside = (target === focusTarget) ? insideFocus : con.isDescendant(of: target)
+            if !leaf.widths.isZero {
+                borders.append(WindowBorder(con: con.id, window: window.id, rect: leaf.area.cgRect, widths: leaf.widths,
+                                            colorClass: colorClass(of: con, focused: target, insideFocus: isInside),
+                                            indicator: indicatorEdge(of: con, widths: leaf.widths)))
+            }
+            if leaf.hasOwnTitleBar {
+                titleBars.append(TitleBar(con: con.id, kind: .window, rect: con.decoRect,
+                                          tabs: [tab(for: con, focused: target, insideFocus: isInside)],
+                                          workspace: context.workspace.id))
+                regions.append(HitRegion(rect: con.decoRect, target: .tab(container: con.id, con: con.id)))
+            }
         }
-        if leaf.hasOwnTitleBar {
-            titleBars.append(TitleBar(con: con.id, kind: .window, rect: con.decoRect, tabs: [tab(for: con)],
-                                      workspace: context.workspace.id))
-            regions.append(HitRegion(rect: con.decoRect, target: .tab(container: con.id, con: con.id)))
-        }
-        return regions
     }
 
     /// Windows that are not laid out: the scratchpad's. They keep the rects they have.
@@ -466,43 +594,38 @@ private struct RenderPass {
         }
     }
 
-    /// The windows on screen below `con`, most recently focused first.
-    private func shownWindows(below con: Con) -> [WindowID] {
+    private func appendShownWindows(below con: Con, into out: inout [WindowID]) {
         if let window = con.window {
-            return shown.contains(ObjectIdentifier(con)) ? [window.id] : []
+            if shown.contains(ObjectIdentifier(con)) { out.append(window.id) }
+            return
         }
-        return tilingChildrenByFocus(of: con).flatMap { shownWindows(below: $0) }
+        let nodes = con.nodes
+        if nodes.count == 1 {
+            appendShownWindows(below: nodes[0], into: &out)
+            return
+        }
+        for child in tilingChildrenByFocus(of: con) {
+            appendShownWindows(below: child, into: &out)
+        }
     }
 
     // MARK: Decoration
 
-    private func tab(for con: Con) -> TitleBar.Tab {
-        tab(for: con, focused: tree.focused)
+    private func isUrgentFast(_ con: Con) -> Bool {
+        hasUrgent ? isUrgent(con) : false
     }
 
-    private func tab(for con: Con, focused: Con) -> TitleBar.Tab {
-        TitleBar.Tab(con: con.id, window: con.window?.id, rect: con.decoRect, title: Titles.text(for: con),
-                     marks: settings.showMarks ? Titles.visibleMarks(of: con) : [],
-                     colorClass: colorClass(of: con, focused: focused), isUrgent: isUrgent(con))
+    private func tab(for con: Con, focused: Con, insideFocus: Bool) -> TitleBar.Tab {
+        let urgent = isUrgentFast(con)
+        return TitleBar.Tab(con: con.id, window: con.window?.id, rect: con.decoRect, title: Titles.text(for: con),
+                            marks: settings.showMarks && !con.marks.isEmpty ? Titles.visibleMarks(of: con) : [],
+                            colorClass: colorClass(of: con, focused: focused, insideFocus: insideFocus, urgent: urgent),
+                            isUrgent: urgent)
     }
 
-    /// The colour set i3's `x_draw_decoration` picks for a container's border and title.
-    ///
-    /// Urgent comes first (a split container is urgent while anything in it is). Then the focused container
-    /// and everything inside it is `focused`; a container that heads its parent's focus order is
-    /// `focusedInactive`, or `focusedTabTitle` when it is a split container whose focus chain ends at the
-    /// focused container; everything else is `unfocused`. As in i3, only the parent's focus order counts,
-    /// so the shown tab of a tabbed container elsewhere on the screen is `focusedInactive`, and so is a
-    /// floating window that does not have focus (it heads its wrapper's focus order).
-    private func colorClass(of con: Con) -> ColorClass {
-        colorClass(of: con, focused: tree.focused)
-    }
-
-    /// The same with another container taken for the focused one: for a workspace that is not shown, the
-    /// one that gets focus when it is.
-    private func colorClass(of con: Con, focused: Con) -> ColorClass {
-        if isUrgent(con) { return .urgent }
-        if con.isDescendant(of: focused) { return .focused }
+    private func colorClass(of con: Con, focused: Con, insideFocus: Bool, urgent: Bool? = nil) -> ColorClass {
+        if urgent ?? isUrgentFast(con) { return .urgent }
+        if insideFocus { return .focused }
         guard let parent = con.parent, parent.focusOrder.first === con else {
             return .unfocused
         }

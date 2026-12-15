@@ -65,6 +65,8 @@ typedef void (*RNEventCallback)(const RNEvent *event, void *_Nullable context);
 /// RNStatusSuccess means at least one was accepted (rn_events_unregistered_kinds lists the others),
 /// RNStatusFailed none, RNStatusUnavailable that SLSRegisterNotifyProc is missing.
 RNStatus rn_events_start(RNEventCallback callback, void *_Nullable context);
+RNStatus rn_events_start_filtered(RNEventCallback callback, void *_Nullable context,
+                                  const RNEventKind *_Nullable kinds, size_t kindCount);
 
 /// While started: the kinds whose registration was refused (all accepted on macOS 15.7.7 except, when
 /// SLSRegisterConnectionNotifyProc is missing, MissionControlEnter). Writes up to `capacity` kinds and

@@ -89,32 +89,44 @@ public struct KeyMatcher: Sendable {
     public mutating func keyUp(_ keyCode: CGKeyCode, modifiers: Modifiers) -> Decision {
         guard let downGeneration = held.removeValue(forKey: keyCode) else { return .pass }
         guard !isSuspended, downGeneration == generation else { return .swallowed }
-        let releases = (indicesByKey[keyCode] ?? []).filter { bindings[$0].onRelease }
-        // The binding this key went down for comes first; only then one whose modifiers happen to match now.
-        let fired = releases.first { armed.contains($0) && modifiers.isSubset(of: bindings[$0].modifiers) }
-            ?? releases.first { bindings[$0].modifiers == modifiers }
-        guard let fired else { return .swallowed }
+        guard let indices = indicesByKey[keyCode] else { return .swallowed }
+        var armedMatch: Int?
+        var exactMatch: Int?
+        for index in indices where bindings[index].onRelease {
+            if armedMatch == nil, armed.contains(index), modifiers.isSubset(of: bindings[index].modifiers) {
+                armedMatch = index
+                break
+            }
+            if exactMatch == nil, bindings[index].modifiers == modifiers {
+                exactMatch = index
+            }
+        }
+        guard let fired = armedMatch ?? exactMatch else { return .swallowed }
         armed.remove(fired)
         return Decision(swallow: true, fired: bindings[fired])
     }
 
     private mutating func pressed(_ keyCode: CGKeyCode, modifiers: Modifiers) -> Decision {
-        let matches = isSuspended ? [] : matching(keyCode, modifiers)
-        guard !matches.isEmpty else {
-            // An unbound press. If an earlier up was lost, this is also where the stale entry goes.
+        guard !isSuspended, let indices = indicesByKey[keyCode] else {
             held[keyCode] = nil
             return .pass
         }
-        // i3 sees this press through its grab: it disarms every release binding, then arms the ones
-        // for this key so their modifiers may be let go first.
-        armed.removeAll()
+        var matched = false
         var fired: KeyBinding?
-        for index in matches {
+        for index in indices where bindings[index].modifiers == modifiers {
+            if !matched {
+                matched = true
+                armed.removeAll(keepingCapacity: true)
+            }
             if bindings[index].onRelease {
                 armed.insert(index)
             } else if fired == nil {
                 fired = bindings[index]
             }
+        }
+        guard matched else {
+            held[keyCode] = nil
+            return .pass
         }
         held[keyCode] = generation
         return Decision(swallow: true, fired: fired)
@@ -122,15 +134,11 @@ public struct KeyMatcher: Sendable {
 
     private func repeated(_ keyCode: CGKeyCode, modifiers: Modifiers) -> Decision {
         guard let downGeneration = held[keyCode] else { return .pass }
-        // After a mode switch the held key is inert: `$mod+r` bound to "mode resize" in one mode and
-        // "mode default" in the other must not flip back and forth at the repeat rate.
         guard !isSuspended, downGeneration == generation else { return .swallowed }
-        guard let index = matching(keyCode, modifiers).first(where: { !bindings[$0].onRelease }),
-              !bindings[index].noRepeat else { return .swallowed }
-        return Decision(swallow: true, fired: bindings[index])
-    }
-
-    private func matching(_ keyCode: CGKeyCode, _ modifiers: Modifiers) -> [Int] {
-        (indicesByKey[keyCode] ?? []).filter { bindings[$0].modifiers == modifiers }
+        guard let indices = indicesByKey[keyCode] else { return .swallowed }
+        for index in indices where bindings[index].modifiers == modifiers && !bindings[index].onRelease {
+            return bindings[index].noRepeat ? .swallowed : Decision(swallow: true, fired: bindings[index])
+        }
+        return .swallowed
     }
 }

@@ -452,3 +452,29 @@ private let optionalKeys: Set<String> = [
     #expect(throws: I3JSON.SerializationError.notJSON) { try I3JSON.data(["d": Date()]) }
     #expect(throws: I3JSON.SerializationError.notJSON) { try I3JSON.data(["x": Double.nan]) }
 }
+
+@Test func directStreamingMatchesDictionarySerializationByteForByte() throws {
+    let sample = sample()
+    sample.a.titleFormat = "%title"
+    sample.b.window?.title = "a \"quoted\" \\ \n\t\u{01} title"
+    sample.c.urgent = true
+    sample.d.fullscreenMode = .global
+
+    #expect(I3JSON.treeData(sample.tree) == (try I3JSON.data(I3JSON.tree(sample.tree))))
+    #expect(I3JSON.workspacesData(sample.tree) == (try I3JSON.data(I3JSON.workspaces(sample.tree))))
+    #expect(I3JSON.outputsData(sample.tree) == (try I3JSON.data(I3JSON.outputs(sample.tree))))
+    #expect(I3JSON.marksData(sample.tree) == (try I3JSON.data(I3JSON.marks(sample.tree))))
+
+    let wsEvent = TreeEvent.workspace(.focus, current: sample.one, old: sample.two)
+    #expect(I3JSON.eventData(wsEvent, in: sample.tree) == (try I3JSON.data(I3JSON.event(wsEvent, in: sample.tree).payload)))
+    let wsNilEvent = TreeEvent.workspace(.`init`, current: sample.one, old: nil)
+    #expect(I3JSON.eventData(wsNilEvent, in: sample.tree) == (try I3JSON.data(I3JSON.event(wsNilEvent, in: sample.tree).payload)))
+    let winEvent = TreeEvent.window(.focus, container: sample.a)
+    #expect(I3JSON.eventData(winEvent, in: sample.tree) == (try I3JSON.data(I3JSON.event(winEvent, in: sample.tree).payload)))
+    let outEvent = TreeEvent.output
+    #expect(I3JSON.eventData(outEvent, in: sample.tree) == (try I3JSON.data(I3JSON.event(outEvent, in: sample.tree).payload)))
+
+    sample.d.parent = nil
+    let detachedEvent = TreeEvent.window(.close, container: sample.d)
+    #expect(I3JSON.eventData(detachedEvent, in: sample.tree) == (try I3JSON.data(I3JSON.event(detachedEvent, in: sample.tree).payload)))
+}

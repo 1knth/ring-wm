@@ -133,7 +133,7 @@ private final class ServerCore: @unchecked Sendable {
 
     private let socket: ListeningSocket
     private let configuration: IPCServer.Configuration
-    private let queue = DispatchQueue(label: "ring.ipc.server", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "ring.ipc.server", qos: .userInteractive)
     /// Entered once for every descriptor a dispatch source watches and left when it is closed.
     private let teardown = DispatchGroup()
     private let stopFlag = StopFlag()

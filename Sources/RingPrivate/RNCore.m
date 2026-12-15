@@ -15,14 +15,43 @@ static const char *const kSyncDispatcherSymbol =
 
 #pragma mark - Function table
 
+static void *resolve_symbol(void *skyLight, const char *name)
+{
+    void *sym = skyLight ? dlsym(skyLight, name) : NULL;
+    return sym ? sym : dlsym(RTLD_DEFAULT, name);
+}
+
+static void *skylight_handle(void)
+{
+    static void *handle;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        handle = dlopen(kSkyLightImage, RTLD_LAZY | RTLD_NOLOAD);
+    });
+    return handle;
+}
+
 const RNFunctions *rn_fn(void)
 {
     static RNFunctions functions;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        // SkyLight is linked, so it is loaded; look in every image anyway, since HIServices holds the AX ones.
-#define DK_RESOLVE(name, ret, params) functions.name = (ret(*) params)dlsym(RTLD_DEFAULT, #name);
+        void *sl = skylight_handle();
+#define DK_RESOLVE(name, ret, params) functions.name = (ret(*) params)resolve_symbol(sl, #name);
         DK_PRIVATE_FUNCTIONS(DK_RESOLVE)
+#undef DK_RESOLVE
+    });
+    return &functions;
+}
+
+const RNOptionalFunctions *rn_opt_fn(void)
+{
+    static RNOptionalFunctions functions;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        void *sl = skylight_handle();
+#define DK_RESOLVE(name, ret, params) functions.name = (ret(*) params)resolve_symbol(sl, #name);
+        DK_OPTIONAL_PRIVATE_FUNCTIONS(DK_RESOLVE)
 #undef DK_RESOLVE
     });
     return &functions;
@@ -96,23 +125,40 @@ void *rn_skylight_symbol(const char *mangledName)
     return NULL;
 }
 
-RNAsyncDispatcher rn_async_dispatcher(void)
+static void resolve_dispatchers(RNAsyncDispatcher *asyncOut, RNSyncDispatcher *syncOut)
 {
-    static RNAsyncDispatcher dispatcher;
+    static RNAsyncDispatcher cachedAsync;
+    static RNSyncDispatcher cachedSync;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        dispatcher = (RNAsyncDispatcher)rn_skylight_symbol(kAsyncDispatcherSymbol);
+        const RNSymbolTable *table = skylight_symbol_table();
+        if (!table) return;
+        for (uint32_t i = 0; i < table->count && (!cachedAsync || !cachedSync); i++) {
+            const struct nlist_64 *symbol = &table->symbols[i];
+            if ((symbol->n_type & N_STAB) || symbol->n_value == 0) continue;
+            const char *name = table->strings + symbol->n_un.n_strx;
+            if (!cachedAsync && strcmp(name, kAsyncDispatcherSymbol) == 0) {
+                cachedAsync = (RNAsyncDispatcher)(uintptr_t)(symbol->n_value + (uint64_t)table->slide);
+            } else if (!cachedSync && strcmp(name, kSyncDispatcherSymbol) == 0) {
+                cachedSync = (RNSyncDispatcher)(uintptr_t)(symbol->n_value + (uint64_t)table->slide);
+            }
+        }
     });
+    if (asyncOut) *asyncOut = cachedAsync;
+    if (syncOut) *syncOut = cachedSync;
+}
+
+RNAsyncDispatcher rn_async_dispatcher(void)
+{
+    RNAsyncDispatcher dispatcher = NULL;
+    resolve_dispatchers(&dispatcher, NULL);
     return dispatcher;
 }
 
 RNSyncDispatcher rn_sync_dispatcher(void)
 {
-    static RNSyncDispatcher dispatcher;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        dispatcher = (RNSyncDispatcher)rn_skylight_symbol(kSyncDispatcherSymbol);
-    });
+    RNSyncDispatcher dispatcher = NULL;
+    resolve_dispatchers(NULL, &dispatcher);
     return dispatcher;
 }
 
@@ -221,7 +267,7 @@ RNCapabilities rn_capabilities(void)
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         const RNFunctions *f = rn_fn();
-        resolved.connection = f->SLSMainConnectionID && f->SLSMainConnectionID() != 0;
+        resolved.connection = rn_main_connection() != 0;
         resolved.spaces = resolved.connection && f->SLSCopyManagedDisplaySpaces && f->SLSManagedDisplayGetCurrentSpace
             && f->SLSSpaceGetType && f->SLSCopySpacesForWindows && f->SLSCopyWindowsWithOptionsAndTags
             && f->SLSWindowQueryWindows && f->SLSWindowQueryResultCopyWindows && f->SLSWindowIteratorAdvance
@@ -324,35 +370,41 @@ int32_t rn_connection_for_pid(pid_t pid)
 
 CFArrayRef rn_create_window_array(const uint32_t *windowIDs, size_t count)
 {
-    CFMutableArrayRef array = CFArrayCreateMutable(kCFAllocatorDefault, (CFIndex)count, &kCFTypeArrayCallBacks);
-    if (!array) return NULL;
+    CFNumberRef stack[64];
+    CFNumberRef *values = count <= 64 ? stack : malloc(count * sizeof(CFNumberRef));
+    if (!values) return NULL;
     for (size_t i = 0; i < count; i++) {
         int32_t wid = (int32_t)windowIDs[i];
-        CFNumberRef number = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &wid);
-        if (!number) {
-            CFRelease(array);
+        values[i] = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &wid);
+        if (!values[i]) {
+            for (size_t j = 0; j < i; j++) CFRelease(values[j]);
+            if (values != stack) free(values);
             return NULL;
         }
-        CFArrayAppendValue(array, number);
-        CFRelease(number);
     }
+    CFArrayRef array = CFArrayCreate(kCFAllocatorDefault, (const void **)values, (CFIndex)count, &kCFTypeArrayCallBacks);
+    for (size_t i = 0; i < count; i++) CFRelease(values[i]);
+    if (values != stack) free(values);
     return array;
 }
 
 CFArrayRef rn_create_space_array(const uint64_t *spaceIDs, size_t count)
 {
-    CFMutableArrayRef array = CFArrayCreateMutable(kCFAllocatorDefault, (CFIndex)count, &kCFTypeArrayCallBacks);
-    if (!array) return NULL;
+    CFNumberRef stack[64];
+    CFNumberRef *values = count <= 64 ? stack : malloc(count * sizeof(CFNumberRef));
+    if (!values) return NULL;
     for (size_t i = 0; i < count; i++) {
         int64_t sid = (int64_t)spaceIDs[i];
-        CFNumberRef number = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt64Type, &sid);
-        if (!number) {
-            CFRelease(array);
+        values[i] = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt64Type, &sid);
+        if (!values[i]) {
+            for (size_t j = 0; j < i; j++) CFRelease(values[j]);
+            if (values != stack) free(values);
             return NULL;
         }
-        CFArrayAppendValue(array, number);
-        CFRelease(number);
     }
+    CFArrayRef array = CFArrayCreate(kCFAllocatorDefault, (const void **)values, (CFIndex)count, &kCFTypeArrayCallBacks);
+    for (size_t i = 0; i < count; i++) CFRelease(values[i]);
+    if (values != stack) free(values);
     return array;
 }
 

@@ -159,7 +159,11 @@ public extension Con {
     var descendants: [Con] {
         var result: [Con] = []
         func walk(_ con: Con) {
-            for child in con.nodes + con.floatingNodes {
+            for child in con.nodes {
+                result.append(child)
+                walk(child)
+            }
+            for child in con.floatingNodes {
                 result.append(child)
                 walk(child)
             }
@@ -169,7 +173,16 @@ public extension Con {
     }
 
     /// Every window leaf at or below this container.
-    var windowLeaves: [Con] { (isWindow ? [self] : []) + descendants.filter(\.isWindow) }
+    var windowLeaves: [Con] {
+        var result: [Con] = []
+        func walk(_ con: Con) {
+            if con.window != nil { result.append(con) }
+            for child in con.nodes { walk(child) }
+            for child in con.floatingNodes { walk(child) }
+        }
+        walk(self)
+        return result
+    }
 
     /// i3's orientation of a container: horizontal for splith and tabbed, vertical for splitv and stacked.
     var orientation: Orientation? {

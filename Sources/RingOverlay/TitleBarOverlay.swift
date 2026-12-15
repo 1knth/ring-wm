@@ -135,6 +135,7 @@ public final class TitleBarOverlay {
     ///   only new bars, bars whose window or stacking changed and bars not yet shown are ordered.
     public func update(_ bars: [TitleBarSpec], restack: Bool = true) {
         assertMainThread()
+        if bars.isEmpty && entries.isEmpty { return }
         var latest: [Int: TitleBarSpec] = [:]
         var order: [Int] = []
         for bar in bars {

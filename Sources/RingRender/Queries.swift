@@ -39,10 +39,37 @@ func isStrictDescendant(_ con: Con, of ancestor: Con) -> Bool {
 /// tiling children (floating wrappers, stale containers, repeats) are skipped, and children missing from it
 /// follow in layout order, so every child appears exactly once whatever state the focus order is in.
 func tilingChildrenByFocus(of con: Con) -> [Con] {
+    let nodes = con.nodes
+    guard nodes.count > 1 else { return nodes }
+    if nodes.count <= 8 {
+        var ordered: [Con] = []
+        ordered.reserveCapacity(nodes.count)
+        for child in con.focusOrder {
+            if nodes.contains(where: { $0 === child }), !ordered.contains(where: { $0 === child }) {
+                ordered.append(child)
+                if ordered.count == nodes.count { return ordered }
+            }
+        }
+        for child in nodes where !ordered.contains(where: { $0 === child }) {
+            ordered.append(child)
+        }
+        return ordered
+    }
     var seen = Set<ObjectIdentifier>()
+    seen.reserveCapacity(nodes.count)
+    var children = Set<ObjectIdentifier>()
+    children.reserveCapacity(nodes.count)
+    for child in nodes { children.insert(ObjectIdentifier(child)) }
     var ordered: [Con] = []
-    let children = Set(con.nodes.map(ObjectIdentifier.init))
-    for child in con.focusOrder + con.nodes where children.contains(ObjectIdentifier(child)) {
+    ordered.reserveCapacity(nodes.count)
+    for child in con.focusOrder {
+        let id = ObjectIdentifier(child)
+        if children.contains(id), seen.insert(id).inserted {
+            ordered.append(child)
+            if ordered.count == nodes.count { return ordered }
+        }
+    }
+    for child in nodes {
         if seen.insert(ObjectIdentifier(child)).inserted {
             ordered.append(child)
         }
@@ -53,7 +80,15 @@ func tilingChildrenByFocus(of con: Con) -> [Con] {
 /// The child a tabbed or stacked container shows: the first tiling child in its focus order.
 /// i3's `TAILQ_FIRST(&(con->focus_head))`.
 func focusedTilingChild(of con: Con) -> Con? {
-    tilingChildrenByFocus(of: con).first
+    let nodes = con.nodes
+    guard !nodes.isEmpty else { return nil }
+    if nodes.count == 1 { return nodes[0] }
+    for child in con.focusOrder {
+        if nodes.contains(where: { $0 === child }) {
+            return child
+        }
+    }
+    return nodes.first
 }
 
 /// i3's `con_num_visible_children`: the tiling leaves below `con` that no tabbed or stacked ancestor hides.
@@ -71,20 +106,37 @@ func visibleLeafCount(in con: Con) -> Int {
 /// The container that covers the workspace: i3's `con_get_fullscreen_con`, breadth first, a global
 /// fullscreen container before a per-output one. Only `.con` containers can be fullscreen; a floating
 /// window is fullscreen through the container inside its wrapper.
-func fullscreenContainer(of workspace: Con) -> Con? {
-    func search(_ mode: FullscreenMode) -> Con? {
-        var queue = workspace.nodes + workspace.floatingNodes
-        var index = 0
-        while index < queue.count {
-            let con = queue[index]
-            index += 1
-            if con.kind == .con, con.fullscreenMode == mode { return con }
-            queue.append(contentsOf: con.nodes)
-            queue.append(contentsOf: con.floatingNodes)
-        }
-        return nil
+private func hasAnyFullscreen(in con: Con) -> Bool {
+    for child in con.nodes {
+        if child.kind == .con, child.fullscreenMode != .none { return true }
+        if !child.nodes.isEmpty || !child.floatingNodes.isEmpty, hasAnyFullscreen(in: child) { return true }
     }
-    return search(.global) ?? search(.output)
+    for child in con.floatingNodes {
+        if child.kind == .con, child.fullscreenMode != .none { return true }
+        if !child.nodes.isEmpty || !child.floatingNodes.isEmpty, hasAnyFullscreen(in: child) { return true }
+    }
+    return false
+}
+
+func fullscreenContainer(of workspace: Con) -> Con? {
+    guard hasAnyFullscreen(in: workspace) else { return nil }
+    var queue: [Con] = []
+    queue.reserveCapacity(workspace.nodes.count + workspace.floatingNodes.count)
+    queue.append(contentsOf: workspace.nodes)
+    queue.append(contentsOf: workspace.floatingNodes)
+    var firstOutput: Con?
+    var index = 0
+    while index < queue.count {
+        let con = queue[index]
+        index += 1
+        if con.kind == .con {
+            if con.fullscreenMode == .global { return con }
+            if firstOutput == nil, con.fullscreenMode == .output { firstOutput = con }
+        }
+        queue.append(contentsOf: con.nodes)
+        queue.append(contentsOf: con.floatingNodes)
+    }
+    return firstOutput
 }
 
 /// An output's area for workspaces: its visible frame without the space the config reserves for a bar.

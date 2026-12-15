@@ -104,6 +104,7 @@ public final class BorderOverlay {
     ///   only new rings, rings whose stacking changed and rings not yet shown are ordered.
     public func update(_ specs: [BorderSpec], restack: Bool = true) {
         assertMainThread()
+        if specs.isEmpty && entries.isEmpty { return }
         let displays = panels.server.displays
         var latest: [CGWindowID: BorderSpec] = [:]
         var order: [CGWindowID] = []

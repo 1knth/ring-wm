@@ -22,6 +22,7 @@ protocol IPCResponder: AnyObject {
     var configReply: [String: Any] { get }
     /// Pushes every pending change to the screen, for SYNC.
     func flush()
+    func flushIfNeeded()
 }
 
 final class IPCService {
@@ -44,6 +45,7 @@ final class IPCService {
             Trace.begin("ipc")
             responder.runCommand(String(decoding: payload, as: UTF8.self)) { reply(self.json($0)) }
             Trace.mark("command")
+            responder.flushIfNeeded()
         }
         self.server = server
     }
@@ -59,6 +61,11 @@ final class IPCService {
 
     func send(_ event: IPCEventType, _ payload: [String: Any]) {
         guard let server, server.subscriberCount(for: event) > 0, let data = try? I3JSON.data(payload) else { return }
+        server.broadcast(event: event, payload: data)
+    }
+
+    func send(_ event: IPCEventType, data: Data) {
+        guard let server, server.subscriberCount(for: event) > 0 else { return }
         server.broadcast(event: event, payload: data)
     }
 
@@ -78,13 +85,13 @@ final class IPCService {
         let text = String(decoding: payload, as: UTF8.self)
         switch IPCMessageType(rawValue: type) {
         case .getWorkspaces:
-            return json(I3JSON.workspaces(responder.tree))
+            return I3JSON.workspacesData(responder.tree)
         case .getOutputs:
-            return json(I3JSON.outputs(responder.tree))
+            return I3JSON.outputsData(responder.tree)
         case .getTree:
-            return json(I3JSON.tree(responder.tree))
+            return I3JSON.treeData(responder.tree)
         case .getMarks:
-            return json(I3JSON.marks(responder.tree))
+            return I3JSON.marksData(responder.tree)
         case .getBarConfig:
             if text.isEmpty { return json(responder.barIDs) }
             return json(responder.barConfig(id: text) ?? ["id": NSNull()])

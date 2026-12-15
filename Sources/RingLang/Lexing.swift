@@ -43,6 +43,16 @@ enum Lex {
         return true
     }
 
+    @inline(__always)
+    static func hasLoweredLiteral(_ input: [UInt8], at position: Int, _ lowered: [UInt8]) -> Bool {
+        let count = lowered.count
+        guard position + count <= input.count else { return false }
+        for index in 0..<count where Byte.lower(input[position + index]) != lowered[index] {
+            return false
+        }
+        return true
+    }
+
     /// A decimal number with an optional sign at `position`, as `strtol` reads one. Returns the value and the
     /// position after it, or nil when there are no digits or the value does not fit.
     static func number(_ input: [UInt8], at position: Int) -> (value: Int, end: Int)? {
@@ -146,6 +156,18 @@ enum Lex {
     }
 
     private static func unescape(_ input: [UInt8], _ beginning: Int, _ end: Int, backslashToo: Bool) -> String {
+        var hasBackslash = false
+        var scan = beginning
+        while scan < end {
+            if input[scan] == Byte.backslash {
+                hasBackslash = true
+                break
+            }
+            scan += 1
+        }
+        if !hasBackslash {
+            return String(decoding: input[beginning..<end], as: UTF8.self)
+        }
         var bytes: [UInt8] = []
         bytes.reserveCapacity(end - beginning)
         var index = beginning

@@ -64,6 +64,44 @@ struct CommandReader {
     ]
     static let initial: [Token] = [.end, .literal("[")] + Token.literals(commandKeywords)
 
+    private static let stringTokens: [Token] = [.string]
+    private static let numberTokens: [Token] = [.number]
+    private static let wordTokens: [Token] = [.word]
+    private static let endOrStringTokens: [Token] = [.end, .string]
+    private static let stringOrEndTokens: [Token] = [.string, .end]
+    private static let endOrNumberTokens: [Token] = [.end, .number]
+    private static let numberOrEndTokens: [Token] = [.number, .end]
+    private static let pxOrPptOrEndTokens: [Token] = Token.literals("px", "ppt") + [.end]
+    private static let toggleTokens: [Token] = Token.literals("enable", "disable", "toggle")
+    private static let splitTokens: [Token] = Token.literals("horizontal", "vertical", "toggle", "v", "h", "t")
+    private static let killTokens: [Token] = Token.literals("window", "client") + [.end]
+    private static let borderTokens: [Token] = Token.literals("normal", "pixel", "toggle", "none", "1pixel")
+    private static let layoutTokens: [Token] = Token.literals("default", "stacked", "stacking", "tabbed", "splitv", "splith", "toggle")
+    private static let workspaceTokens: [Token] = Token.literals(
+        "--no-auto-back-and-forth", "next_on_output", "prev_on_output", "next", "prev", "back_and_forth", "number"
+    ) + [.string]
+    private static let focusTokens: [Token] = Token.literals(
+        "left", "right", "up", "down", "prev", "next", "output", "tiling", "floating", "mode_toggle", "parent", "child"
+    ) + [.end]
+    private static let siblingOrEndTokens: [Token] = [.literal("sibling"), .end]
+    private static let moveTokens: [Token] = Token.literals(
+        "window", "container", "to", "--no-auto-back-and-forth", "workspace", "output", "mark",
+        "scratchpad", "left", "right", "up", "down", "position", "absolute"
+    )
+    private static let moveWorkspaceTokens: [Token] = Token.literals(
+        "to ", "next_on_output", "prev_on_output", "next", "prev", "current", "back_and_forth", "number"
+    ) + [.string]
+    private static let fullscreenTokens: [Token] = Token.literals("disable", "enable", "toggle", "")
+    private static let globalOrEndTokens: [Token] = [.literal("global"), .end]
+    private static let execTokens: [Token] = [.literal("--no-startup-id"), .string]
+    private static let markTokens: [Token] = Token.literals("--add", "--replace", "--toggle") + [.string]
+    private static let resizeWayTokens: [Token] = Token.literals("grow", "shrink", "set")
+    private static let resizeDirTokens: [Token] = Token.literals("up", "down", "left", "right", "width", "height")
+    private static let pxOrOrEndTokens: [Token] = Token.literals("px", "or") + [.end]
+    private static let pptOrEndTokens: [Token] = [.literal("ppt"), .end]
+    private static let positionTokens: [Token] = [.literal("position")]
+    private static let showTokens: [Token] = [.literal("show")]
+
     mutating func run() throws(ScanError) -> CommandList {
         var groups: [CommandGroup] = []
         var current = CommandGroup(commands: [])
@@ -100,12 +138,15 @@ struct CommandReader {
 
     private mutating func next(_ tokens: [Token]) throws(ScanError) -> TokenMatch { try scanner.next(tokens) }
 
-    /// One of the literals, or nil for `end` when `orEnd` is set.
-    private mutating func keyword(_ literals: [String], orEnd: Bool = false) throws(ScanError) -> String? {
-        switch try scanner.next(Token.literals(literals) + (orEnd ? [.end] : [])) {
+    private mutating func keyword(_ tokens: [Token]) throws(ScanError) -> String? {
+        switch try scanner.next(tokens) {
         case .literal(let text): return text
         default: return nil
         }
+    }
+
+    private mutating func keyword(_ literals: [String], orEnd: Bool = false) throws(ScanError) -> String? {
+        try keyword(Token.literals(literals) + (orEnd ? [.end] : []))
     }
 
     private mutating func keyword(_ literals: String...) throws(ScanError) -> String {
@@ -113,12 +154,12 @@ struct CommandReader {
     }
 
     private mutating func string() throws(ScanError) -> String {
-        guard case .string(let value) = try scanner.next(.string) else { return "" }
+        guard case .string(let value) = try scanner.next(Self.stringTokens) else { return "" }
         return value
     }
 
     private mutating func number() throws(ScanError) -> Int {
-        guard case .number(let value) = try scanner.next(.number) else { return 0 }
+        guard case .number(let value) = try scanner.next(Self.numberTokens) else { return 0 }
         return value
     }
 
@@ -150,27 +191,27 @@ struct CommandReader {
         case "workspace": return try workspace()
         case "focus": return try focus()
         case "kill":
-            return .kill(KillMode(rawValue: try self.keyword(["window", "client"], orEnd: true) ?? "window") ?? .window)
+            return .kill(KillMode(rawValue: try self.keyword(Self.killTokens) ?? "window") ?? .window)
         case "fullscreen": return try fullscreen()
-        case "sticky": return .sticky(toggle(try self.keyword("enable", "disable", "toggle")))
+        case "sticky": return .sticky(toggle(try self.keyword(Self.toggleTokens) ?? ""))
         case "split":
-            switch try self.keyword("horizontal", "vertical", "toggle", "v", "h", "t") {
+            switch try self.keyword(Self.splitTokens) ?? "" {
             case "horizontal", "h": return .split(.horizontal)
             case "vertical", "v": return .split(.vertical)
             default: return .split(.toggle)
             }
-        case "floating": return .floating(toggle(try self.keyword("enable", "disable", "toggle")))
+        case "floating": return .floating(toggle(try self.keyword(Self.toggleTokens) ?? ""))
         case "mark": return try mark()
         case "unmark":
-            if case .string(let mark) = try next(.end, .string) { return .unmark(mark) }
+            if case .string(let mark) = try next(Self.endOrStringTokens) { return .unmark(mark) }
             return .unmark(nil)
         case "resize": return try resize()
         case "rename": return try rename()
         case "nop":
-            if case .string(let comment) = try next(.string, .end) { return .nop(comment) }
+            if case .string(let comment) = try next(Self.stringOrEndTokens) { return .nop(comment) }
             return .nop(nil)
         case "scratchpad":
-            _ = try self.keyword("show")
+            _ = try self.keyword(Self.showTokens)
             return .scratchpadShow
         case "swap": return try swap()
         case "title_format": return .titleFormat(try string())
@@ -185,7 +226,7 @@ struct CommandReader {
     private mutating func exec() throws(ScanError) -> Command {
         var noStartupID = false
         while true {
-            switch try next(.literal("--no-startup-id"), .string) {
+            switch try next(Self.execTokens) {
             case .string(let command): return .exec(command, noStartupID: noStartupID)
             default: noStartupID = true
             }
@@ -207,21 +248,21 @@ struct CommandReader {
     }
 
     private mutating func border() throws(ScanError) -> Command {
-        switch try keyword("normal", "pixel", "toggle", "none", "1pixel") {
+        switch try keyword(Self.borderTokens) ?? "" {
         case "none": return .border(.none, width: nil)
         case "1pixel": return .border(.pixel, width: 1)
         case let style:
             let change = BorderChange(rawValue: style) ?? .toggle
-            if case .number(let width) = try next(.end, .number) { return .border(change, width: width) }
+            if case .number(let width) = try next(Self.endOrNumberTokens) { return .border(change, width: width) }
             return .border(change, width: nil)
         }
     }
 
     private mutating func layout() throws(ScanError) -> Command {
-        let name = try keyword("default", "stacked", "stacking", "tabbed", "splitv", "splith", "toggle")
+        let name = try keyword(Self.layoutTokens) ?? ""
         switch name {
         case "toggle":
-            guard case .string(let mode) = try next(.end, .string) else { return .layoutToggle(.default) }
+            guard case .string(let mode) = try next(Self.endOrStringTokens) else { return .layoutToggle(.default) }
             return .layoutToggle(try layoutToggle(mode))
         case "stacking": return .layout(.stacked)
         default: return .layout(LayoutName(rawValue: name) ?? .default)
@@ -256,8 +297,7 @@ struct CommandReader {
     private mutating func workspace() throws(ScanError) -> Command {
         var noAutoBackAndForth = false
         while true {
-            let match = try next(Token.literals("--no-auto-back-and-forth", "next_on_output", "prev_on_output", "next",
-                                                "prev", "back_and_forth", "number") + [.string])
+            let match = try next(Self.workspaceTokens)
             switch match {
             case .literal("--no-auto-back-and-forth"): noAutoBackAndForth = true
             case .literal("next_on_output"): return .workspace(.nextOnOutput, noAutoBackAndForth: noAutoBackAndForth)
@@ -282,12 +322,10 @@ struct CommandReader {
     }
 
     private mutating func focus() throws(ScanError) -> Command {
-        let options = ["left", "right", "up", "down", "prev", "next", "output", "tiling", "floating", "mode_toggle",
-                       "parent", "child"]
-        guard let target = try keyword(options, orEnd: true) else { return .focus(.matched) }
+        guard let target = try keyword(Self.focusTokens) else { return .focus(.matched) }
         switch target {
         case "prev", "next":
-            let sibling = try keyword(["sibling"], orEnd: true) != nil
+            let sibling = try keyword(Self.siblingOrEndTokens) != nil
             switch (target, sibling) {
             case ("prev", true): return .focus(.prevSibling)
             case ("prev", false): return .focus(.prev)
@@ -319,13 +357,12 @@ struct CommandReader {
     }
 
     private mutating func fullscreen() throws(ScanError) -> Command {
-        // i3 spells "anything else" as the empty literal, which always matches.
-        switch try keyword("disable", "enable", "toggle", "") {
+        switch try keyword(Self.fullscreenTokens) ?? "" {
         case "disable": return .fullscreen(.disable, global: false)
         case "enable":
-            return .fullscreen(.enable, global: try keyword(["global"], orEnd: true) != nil)
+            return .fullscreen(.enable, global: try keyword(Self.globalOrEndTokens) != nil)
         default:
-            return .fullscreen(.toggle, global: try keyword(["global"], orEnd: true) != nil)
+            return .fullscreen(.toggle, global: try keyword(Self.globalOrEndTokens) != nil)
         }
     }
 
@@ -333,7 +370,7 @@ struct CommandReader {
         var mode = MarkMode.replace
         var toggle = false
         while true {
-            switch try next(.literal("--add"), .literal("--replace"), .literal("--toggle"), .string) {
+            switch try next(Self.markTokens) {
             case .literal("--add"): mode = .add
             case .literal("--replace"): mode = .replace
             case .literal: toggle = true
@@ -344,18 +381,17 @@ struct CommandReader {
     }
 
     private mutating func resize() throws(ScanError) -> Command {
-        let way = try keyword("grow", "shrink", "set")
+        let way = try keyword(Self.resizeWayTokens) ?? ""
         if way == "set" { return try resizeSet() }
         let mode = ResizeMode(rawValue: way) ?? .grow
-        let direction = ResizeDirection(rawValue: try keyword("up", "down", "left", "right", "width", "height"))
-            ?? .width
-        guard case .number(let px) = try next(.number, .end) else { return .resize(mode, direction, nil) }
+        let direction = ResizeDirection(rawValue: try keyword(Self.resizeDirTokens) ?? "") ?? .width
+        guard case .number(let px) = try next(Self.numberOrEndTokens) else { return .resize(mode, direction, nil) }
         while true {
-            switch try next(.literal("px"), .literal("or"), .end) {
+            switch try next(Self.pxOrOrEndTokens) {
             case .literal("px"): continue
             case .literal:
                 let ppt = try number()
-                _ = try next(.literal("ppt"), .end)
+                _ = try next(Self.pptOrEndTokens)
                 return .resize(mode, direction, ResizeAmount(px: px, ppt: ppt))
             default:
                 return .resize(mode, direction, ResizeAmount(px: px))
@@ -509,9 +545,7 @@ struct CommandReader {
     private mutating func move() throws(ScanError) -> Command {
         var noAutoBackAndForth = false
         while true {
-            let options = ["window", "container", "to", "--no-auto-back-and-forth", "workspace", "output", "mark",
-                           "scratchpad", "left", "right", "up", "down", "position", "absolute"]
-            switch try keyword(options) ?? "" {
+            switch try keyword(Self.moveTokens) ?? "" {
             case "window", "container", "to": continue
             case "--no-auto-back-and-forth": noAutoBackAndForth = true
             case "workspace": return try moveWorkspace(noAutoBackAndForth: noAutoBackAndForth)
@@ -520,20 +554,19 @@ struct CommandReader {
             case "scratchpad": return .moveToScratchpad
             case "position": return try movePosition(absolute: false)
             case "absolute":
-                _ = try keyword("position")
+                _ = try keyword(Self.positionTokens)
                 return try movePosition(absolute: true)
             case let name:
                 let direction = direction(name)
-                guard case .number(let amount) = try next(.number, .end) else { return .moveDirection(direction, nil) }
-                let unit = try keyword(["px", "ppt"], orEnd: true).flatMap(SizeUnit.init(rawValue:)) ?? .px
+                guard case .number(let amount) = try next(Self.numberOrEndTokens) else { return .moveDirection(direction, nil) }
+                let unit = try keyword(Self.pxOrPptOrEndTokens).flatMap(SizeUnit.init(rawValue:)) ?? .px
                 return .moveDirection(direction, MoveAmount(amount, unit))
             }
         }
     }
 
     private mutating func moveWorkspace(noAutoBackAndForth: Bool) throws(ScanError) -> Command {
-        let match = try next(Token.literals("to ", "next_on_output", "prev_on_output", "next", "prev", "current",
-                                            "back_and_forth", "number") + [.string])
+        let match = try next(Self.moveWorkspaceTokens)
         func to(_ target: WorkspaceTarget) -> Command {
             .moveToWorkspace(target, noAutoBackAndForth: noAutoBackAndForth)
         }

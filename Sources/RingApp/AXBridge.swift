@@ -42,8 +42,12 @@ final class AXBridge: Accessibility {
 
     private func handle(_ event: AXEvent) {
         switch event.kind {
-        case .focusedWindowChanged, .mainWindowChanged, .applicationActivated, .applicationDeactivated:
-            onEvent?(.focusChanged(pid: event.pid))
+        case .focusedWindowChanged:
+            onEvent?(.focusChanged(pid: event.pid, window: event.windowID, appLevel: false))
+        case .mainWindowChanged:
+            onEvent?(.focusChanged(pid: event.pid, window: nil, appLevel: false))
+        case .applicationActivated, .applicationDeactivated:
+            onEvent?(.focusChanged(pid: event.pid, window: nil, appLevel: true))
         case .windowCreated, .windowMiniaturized, .windowDeminiaturized, .windowDestroyed, .applicationHidden,
              .applicationShown, .applicationTerminated:
             onEvent?(.windowsChanged(pid: event.pid))
@@ -74,16 +78,35 @@ final class AXBridge: Accessibility {
 
     // MARK: Requests
 
+    private static func description(from found: AXWindowFacts) -> WindowDescription {
+        let facts = AccessibilityFacts(
+            role: found.role ?? "", subrole: found.subrole ?? "", title: found.title ?? "",
+            identifier: found.identifier, isResizable: found.isSizeSettable, isMovable: found.isPositionSettable,
+            hasCloseButton: found.closeButton != .missing, hasMinimizeButton: found.minimizeButton != .missing,
+            hasZoomButton: found.zoomButton != .missing, hasFullscreenButton: found.fullScreenButton == .enabled,
+            isModal: found.isModal)
+        return WindowDescription(facts: facts, frame: found.frame ?? .null)
+    }
+
     func describe(_ window: UInt32, pid: Int32, completion: @escaping (WindowDescription?) -> Void) {
-        app(pid).describeWindow(window) { result in
-            guard case .success(let found) = result else { return completion(nil) }
-            let facts = AccessibilityFacts(
-                role: found.role ?? "", subrole: found.subrole ?? "", title: found.title ?? "",
-                identifier: found.identifier, isResizable: found.isSizeSettable, isMovable: found.isPositionSettable,
-                hasCloseButton: found.closeButton != .missing, hasMinimizeButton: found.minimizeButton != .missing,
-                hasZoomButton: found.zoomButton != .missing, hasFullscreenButton: found.fullScreenButton == .enabled,
-                isModal: found.isModal)
-            completion(WindowDescription(facts: facts, frame: found.frame ?? .null))
+        app(pid).describeWindowsForWM([window]) { results in
+            guard case .success(let found) = results[window] else { return completion(nil) }
+            completion(Self.description(from: found))
+        }
+    }
+
+    func describe(_ windows: [UInt32], pid: Int32, checkFullscreenButton: Bool,
+                  completion: @escaping ([UInt32: WindowDescription]) -> Void) {
+        guard !windows.isEmpty else { return completion([:]) }
+        app(pid).describeWindowsForWM(windows, checkFullScreenButton: checkFullscreenButton) { results in
+            var descriptions: [UInt32: WindowDescription] = [:]
+            descriptions.reserveCapacity(results.count)
+            for (window, result) in results {
+                if case .success(let found) = result {
+                    descriptions[window] = Self.description(from: found)
+                }
+            }
+            completion(descriptions)
         }
     }
 
@@ -100,7 +123,12 @@ final class AXBridge: Accessibility {
     }
 
     func setFrame(_ window: UInt32, pid: Int32, to frame: CGRect, completion: @escaping (CGRect?) -> Void) {
-        app(pid).setFrame(frame, of: window) { result in
+        setFrame(window, pid: pid, to: frame, current: nil, completion: completion)
+    }
+
+    func setFrame(_ window: UInt32, pid: Int32, to frame: CGRect, current: CGRect?,
+                  completion: @escaping (CGRect?) -> Void) {
+        app(pid).setFrame(frame, of: window, currentFrame: current) { result in
             switch result {
             case .success(let written): completion(written.actual)
             case .failure(.superseded): break

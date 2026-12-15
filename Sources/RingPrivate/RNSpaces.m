@@ -1,9 +1,56 @@
 #import "RNInternal.h"
 
+#import <os/lock.h>
+#import <strings.h>
+
 #pragma mark - Displays
 
 static NSString *const kDisplayIdentifierKey = @"Display Identifier";
 static NSString *const kSpacesKey = @"Spaces";
+static NSString *const kCurrentSpaceKey = @"Current Space";
+
+typedef struct {
+    char identifier[64];
+    char uuid[64];
+} RNDisplayCacheEntry;
+
+static os_unfair_lock displayCacheLock = OS_UNFAIR_LOCK_INIT;
+static RNDisplayCacheEntry displayCache[16];
+static size_t displayCacheCount = 0;
+
+static void update_display_cache_from_strings(const RNDisplay *displays, size_t count)
+{
+    size_t stored = 0;
+    RNDisplayCacheEntry next[16];
+    for (size_t i = 0; i < count && stored < 16; i++) {
+        size_t idLen = strlen(displays[i].identifier);
+        size_t uuidLen = strlen(displays[i].uuid);
+        if (idLen >= sizeof(next[0].identifier) || uuidLen >= sizeof(next[0].uuid)) continue;
+        memcpy(next[stored].identifier, displays[i].identifier, idLen + 1);
+        memcpy(next[stored].uuid, displays[i].uuid, uuidLen + 1);
+        stored++;
+    }
+    os_unfair_lock_lock(&displayCacheLock);
+    memcpy(displayCache, next, stored * sizeof(RNDisplayCacheEntry));
+    displayCacheCount = stored;
+    os_unfair_lock_unlock(&displayCacheLock);
+}
+
+static CFStringRef cached_managed_display_identifier(const char *display)
+{
+    char matched[64];
+    bool found = false;
+    os_unfair_lock_lock(&displayCacheLock);
+    for (size_t i = 0; i < displayCacheCount; i++) {
+        if (strcasecmp(displayCache[i].identifier, display) == 0 || strcasecmp(displayCache[i].uuid, display) == 0) {
+            memcpy(matched, displayCache[i].identifier, sizeof(matched));
+            found = true;
+            break;
+        }
+    }
+    os_unfair_lock_unlock(&displayCacheLock);
+    return found ? CFStringCreateWithCString(kCFAllocatorDefault, matched, kCFStringEncodingUTF8) : NULL;
+}
 
 // SLSCopyManagedDisplaySpaces reports "Main" for the one entry it has while displays do not have separate Spaces.
 CFStringRef rn_copy_real_display_uuid(CFStringRef identifier, CGDirectDisplayID *displayID)
@@ -43,6 +90,13 @@ static NSArray<NSDictionary *> *managed_display_entries(void)
     return entries;
 }
 
+static uint64_t space_id_from_dict(NSDictionary *space)
+{
+    uint64_t sid = rn_number_u64((__bridge CFTypeRef)space[@"id64"]);
+    if (!sid) sid = rn_number_u64((__bridge CFTypeRef)space[@"ManagedSpaceID"]);
+    return sid;
+}
+
 static NSArray<NSNumber *> *space_ids_of_entry(NSDictionary *entry)
 {
     NSArray *spaces = entry[kSpacesKey];
@@ -50,11 +104,36 @@ static NSArray<NSNumber *> *space_ids_of_entry(NSDictionary *entry)
     NSMutableArray<NSNumber *> *ids = [NSMutableArray arrayWithCapacity:spaces.count];
     for (NSDictionary *space in spaces) {
         if (![space isKindOfClass:NSDictionary.class]) continue;
-        uint64_t sid = rn_number_u64((__bridge CFTypeRef)space[@"id64"]);
-        if (!sid) sid = rn_number_u64((__bridge CFTypeRef)space[@"ManagedSpaceID"]);
+        uint64_t sid = space_id_from_dict(space);
         if (sid) [ids addObject:@(sid)];
     }
     return ids;
+}
+
+CFArrayRef rn_copy_all_space_ids_array(void)
+{
+    const RNFunctions *f = rn_fn();
+    int32_t cid = rn_main_connection();
+    if (!cid || !f->SLSCopyManagedDisplaySpaces) return NULL;
+    @autoreleasepool {
+        NSArray *managed = CFBridgingRelease(f->SLSCopyManagedDisplaySpaces(cid));
+        if (![managed isKindOfClass:NSArray.class]) return NULL;
+        NSMutableArray *ids = [NSMutableArray arrayWithCapacity:16];
+        for (id entry in managed) {
+            if (![entry isKindOfClass:NSDictionary.class]) continue;
+            NSArray *spaces = ((NSDictionary *)entry)[kSpacesKey];
+            if (![spaces isKindOfClass:NSArray.class]) continue;
+            for (id space in spaces) {
+                if (![space isKindOfClass:NSDictionary.class]) continue;
+                id num = ((NSDictionary *)space)[@"id64"];
+                if (!num || !rn_number_u64((__bridge CFTypeRef)num)) {
+                    num = ((NSDictionary *)space)[@"ManagedSpaceID"];
+                }
+                if (num && rn_number_u64((__bridge CFTypeRef)num)) [ids addObject:num];
+            }
+        }
+        return CFBridgingRetain(ids);
+    }
 }
 
 static bool display_matches(NSString *identifier, NSString *wanted)
@@ -67,15 +146,53 @@ static bool display_matches(NSString *identifier, NSString *wanted)
 
 CFStringRef rn_copy_managed_display_identifier(const char *display)
 {
-    if (!display) return NULL;
+    if (!display || !*display) return NULL;
+    CFStringRef cached = cached_managed_display_identifier(display);
+    if (cached) return cached;
     @autoreleasepool {
         NSString *wanted = [NSString stringWithUTF8String:display];
         if (!wanted.length) return NULL;
-        for (NSDictionary *entry in managed_display_entries()) {
+        NSArray<NSDictionary *> *entries = managed_display_entries();
+        RNDisplayCacheEntry next[16];
+        size_t stored = 0;
+        NSString *matched = nil;
+        for (NSDictionary *entry in entries) {
             NSString *identifier = entry[kDisplayIdentifierKey];
-            if (display_matches(identifier, wanted)) return CFBridgingRetain(identifier);
+            CGDirectDisplayID displayID = 0;
+            NSString *uuid = CFBridgingRelease(rn_copy_real_display_uuid((__bridge CFStringRef)identifier, &displayID));
+            if (stored < 16) {
+                const char *idC = identifier.UTF8String;
+                const char *uuidC = uuid.UTF8String;
+                size_t idLen = idC ? strlen(idC) : 0;
+                size_t uuidLen = uuidC ? strlen(uuidC) : 0;
+                if (idLen > 0 && idLen < sizeof(next[0].identifier) && uuidLen > 0 && uuidLen < sizeof(next[0].uuid)) {
+                    memcpy(next[stored].identifier, idC, idLen + 1);
+                    memcpy(next[stored].uuid, uuidC, uuidLen + 1);
+                    stored++;
+                }
+            }
+            if (!matched && ([identifier caseInsensitiveCompare:wanted] == NSOrderedSame
+                             || [uuid caseInsensitiveCompare:wanted] == NSOrderedSame)) {
+                matched = identifier;
+            }
         }
-        return NULL;
+        if (stored > 0) {
+            os_unfair_lock_lock(&displayCacheLock);
+            memcpy(displayCache, next, stored * sizeof(RNDisplayCacheEntry));
+            displayCacheCount = stored;
+            os_unfair_lock_unlock(&displayCacheLock);
+        }
+        return matched ? CFBridgingRetain(matched) : NULL;
+    }
+}
+
+static RNSpaceType space_type_from_raw(int32_t raw)
+{
+    switch (raw) {
+    case RNSpaceTypeUser: return RNSpaceTypeUser;
+    case RNSpaceTypeSystem: return RNSpaceTypeSystem;
+    case RNSpaceTypeFullscreen: return RNSpaceTypeFullscreen;
+    default: return RNSpaceTypeUnknown;
     }
 }
 
@@ -83,12 +200,27 @@ static RNSpaceType space_type(int32_t cid, uint64_t spaceID)
 {
     const RNFunctions *f = rn_fn();
     if (!cid || !spaceID || !f->SLSSpaceGetType) return RNSpaceTypeUnknown;
-    switch (f->SLSSpaceGetType(cid, spaceID)) {
-    case RNSpaceTypeUser: return RNSpaceTypeUser;
-    case RNSpaceTypeSystem: return RNSpaceTypeSystem;
-    case RNSpaceTypeFullscreen: return RNSpaceTypeFullscreen;
-    default: return RNSpaceTypeUnknown;
+    return space_type_from_raw(f->SLSSpaceGetType(cid, spaceID));
+}
+
+static RNSpaceType space_type_from_dict(NSDictionary *space, int32_t cid, uint64_t sid)
+{
+    id rawType = space[@"type"];
+    if ([rawType isKindOfClass:NSNumber.class]) {
+        return space_type_from_raw([(NSNumber *)rawType intValue]);
     }
+    return space_type(cid, sid);
+}
+
+static uint64_t current_space_of_entry(NSDictionary *entry, int32_t cid, NSString *identifier)
+{
+    id current = entry[kCurrentSpaceKey];
+    if ([current isKindOfClass:NSDictionary.class]) {
+        uint64_t sid = space_id_from_dict((NSDictionary *)current);
+        if (sid) return sid;
+    }
+    const RNFunctions *f = rn_fn();
+    return f->SLSManagedDisplayGetCurrentSpace ? f->SLSManagedDisplayGetCurrentSpace(cid, (__bridge CFStringRef)identifier) : 0;
 }
 
 RNSpaceType rn_space_type(uint64_t spaceID)
@@ -108,20 +240,29 @@ RNStatus rn_copy_displays(RNDisplayList *out)
         NSArray<NSDictionary *> *entries = managed_display_entries();
         if (!entries) return RNStatusFailed;
 
-        // Gather first, then lay everything out in one allocation: displays, Spaces, strings.
         NSMutableArray<NSString *> *uuids = [NSMutableArray arrayWithCapacity:entries.count];
-        NSMutableArray<NSArray<NSNumber *> *> *spaceLists = [NSMutableArray arrayWithCapacity:entries.count];
         CGDirectDisplayID *displayIDs = calloc(entries.count ? entries.count : 1, sizeof(CGDirectDisplayID));
-        if (!displayIDs) return RNStatusNoMemory;
+        size_t *spaceCounts = calloc(entries.count ? entries.count : 1, sizeof(size_t));
+        if (!displayIDs || !spaceCounts) {
+            free(displayIDs);
+            free(spaceCounts);
+            return RNStatusNoMemory;
+        }
         size_t spaceTotal = 0;
         size_t stringBytes = 0;
         for (NSUInteger i = 0; i < entries.count; i++) {
             NSString *identifier = entries[i][kDisplayIdentifierKey];
             NSString *uuid = CFBridgingRelease(rn_copy_real_display_uuid((__bridge CFStringRef)identifier, &displayIDs[i]));
-            NSArray<NSNumber *> *spaces = space_ids_of_entry(entries[i]);
             [uuids addObject:uuid];
-            [spaceLists addObject:spaces];
-            spaceTotal += spaces.count;
+            NSArray *rawSpaces = entries[i][kSpacesKey];
+            size_t count = 0;
+            if ([rawSpaces isKindOfClass:NSArray.class]) {
+                for (id item in rawSpaces) {
+                    if ([item isKindOfClass:NSDictionary.class] && space_id_from_dict((NSDictionary *)item)) count++;
+                }
+            }
+            spaceCounts[i] = count;
+            spaceTotal += count;
             stringBytes += strlen(identifier.UTF8String) + 1 + strlen(uuid.UTF8String) + 1;
         }
 
@@ -130,6 +271,7 @@ RNStatus rn_copy_displays(RNDisplayList *out)
         uint8_t *block = calloc(1, displayBytes + spaceBytes + stringBytes + 1);
         if (!block) {
             free(displayIDs);
+            free(spaceCounts);
             return RNStatusNoMemory;
         }
         RNDisplay *displays = (RNDisplay *)block;
@@ -137,29 +279,41 @@ RNStatus rn_copy_displays(RNDisplayList *out)
         char *strings = (char *)(block + displayBytes + spaceBytes);
 
         for (NSUInteger i = 0; i < entries.count; i++) {
-            NSString *identifier = entries[i][kDisplayIdentifierKey];
+            NSDictionary *entry = entries[i];
+            NSString *identifier = entry[kDisplayIdentifierKey];
             RNDisplay *display = &displays[i];
 
-            size_t length = strlen(identifier.UTF8String) + 1;
-            memcpy(strings, identifier.UTF8String, length);
+            const char *idC = identifier.UTF8String;
+            size_t length = strlen(idC) + 1;
+            memcpy(strings, idC, length);
             display->identifier = strings;
             strings += length;
-            length = strlen(uuids[i].UTF8String) + 1;
-            memcpy(strings, uuids[i].UTF8String, length);
+            const char *uuidC = uuids[i].UTF8String;
+            length = strlen(uuidC) + 1;
+            memcpy(strings, uuidC, length);
             display->uuid = strings;
             strings += length;
 
             display->displayID = displayIDs[i];
-            display->currentSpaceID = f->SLSManagedDisplayGetCurrentSpace(cid, (__bridge CFStringRef)identifier);
+            display->currentSpaceID = current_space_of_entry(entry, cid, identifier);
             display->spaces = spaces;
-            display->spaceCount = spaceLists[i].count;
-            for (NSNumber *sid in spaceLists[i]) {
-                spaces->spaceID = sid.unsignedLongLongValue;
-                spaces->type = space_type(cid, spaces->spaceID);
-                spaces++;
+            display->spaceCount = spaceCounts[i];
+            NSArray *rawSpaces = entry[kSpacesKey];
+            if ([rawSpaces isKindOfClass:NSArray.class]) {
+                for (id item in rawSpaces) {
+                    if (![item isKindOfClass:NSDictionary.class]) continue;
+                    NSDictionary *spaceDict = (NSDictionary *)item;
+                    uint64_t sid = space_id_from_dict(spaceDict);
+                    if (!sid) continue;
+                    spaces->spaceID = sid;
+                    spaces->type = space_type_from_dict(spaceDict, cid, sid);
+                    spaces++;
+                }
             }
         }
+        update_display_cache_from_strings(displays, entries.count);
         free(displayIDs);
+        free(spaceCounts);
         out->displays = displays;
         out->count = entries.count;
         return RNStatusSuccess;
@@ -248,7 +402,7 @@ void rn_space_id_list_free(RNSpaceIDList *list)
 
 #pragma mark - Windows of a Space
 
-static bool listed(RNWindowListOptions options, uint32_t parentID, int32_t level, uint64_t tags, uint64_t attributes)
+bool rn_window_listed(RNWindowListOptions options, uint32_t parentID, int32_t level, uint64_t tags, uint64_t attributes)
 {
     if (!(options & RNWindowListAnyKind) && !rn_is_document(parentID, tags)) return false;
     if ((options & RNWindowListStandardLevels) && level != 0 && level != 3 && level != 8) return false;
@@ -260,14 +414,17 @@ static bool listed(RNWindowListOptions options, uint32_t parentID, int32_t level
     return !minimized && !hidden && (options & RNWindowListOrderedOut);
 }
 
-RNStatus rn_copy_space_windows(const uint64_t *spaceIDs, size_t spaceCount, pid_t ownerPid,
-                               RNWindowListOptions options, RNWindowIDList *out)
+static size_t next_pow2(size_t n)
 {
-    if (!out) return RNStatusInvalidArgument;
-    *out = (RNWindowIDList){0};
-    if (spaceCount && !spaceIDs) return RNStatusInvalidArgument;
+    size_t cap = 16;
+    while (cap < n) cap <<= 1;
+    return cap;
+}
+
+static RNStatus copy_space_windows_array(CFArrayRef spaces, pid_t ownerPid, RNWindowListOptions options, RNWindowIDList *out)
+{
     if (!rn_capabilities().spaces) return RNStatusUnavailable;
-    if (!spaceCount) return RNStatusSuccess;
+    if (!spaces || CFArrayGetCount(spaces) == 0) return RNStatusSuccess;
 
     const RNFunctions *f = rn_fn();
     int32_t cid = rn_main_connection();
@@ -277,14 +434,10 @@ RNStatus rn_copy_space_windows(const uint64_t *spaceIDs, size_t spaceCount, pid_
         if (!owner) return RNStatusNotFound;
     }
 
-    CFArrayRef spaces = rn_create_space_array(spaceIDs, spaceCount);
-    if (!spaces) return RNStatusNoMemory;
-    // Option 0x2 lists the windows shown on the Spaces; 0x7 adds those that are not (yabai include_minimized).
     uint32_t query = (options & (RNWindowListMinimized | RNWindowListAppHidden | RNWindowListOrderedOut)) ? 0x7 : 0x2;
     uint64_t setTags = 0;
     uint64_t clearTags = 0;
     CFArrayRef windows = f->SLSCopyWindowsWithOptionsAndTags(cid, (uint32_t)owner, spaces, query, &setTags, &clearTags);
-    CFRelease(spaces);
     if (!windows) return RNStatusSuccess;
 
     CFIndex count = CFArrayGetCount(windows);
@@ -298,19 +451,41 @@ RNStatus rn_copy_space_windows(const uint64_t *spaceIDs, size_t spaceCount, pid_
         return RNStatusNoMemory;
     }
 
+    size_t setCap = next_pow2((size_t)count * 2);
+    uint32_t stackSeen[256];
+    uint32_t *seen = setCap <= 256 ? stackSeen : calloc(setCap, sizeof(uint32_t));
+    if (seen == stackSeen) memset(stackSeen, 0, setCap * sizeof(uint32_t));
+    if (!seen) {
+        free(ids);
+        CFRelease(windows);
+        return RNStatusNoMemory;
+    }
+    size_t mask = setCap - 1;
+
     size_t found = 0;
     CFTypeRef result = f->SLSWindowQueryWindows(cid, windows, (int32_t)count);
     CFTypeRef iterator = result ? f->SLSWindowQueryResultCopyWindows(result) : NULL;
     while (iterator && f->SLSWindowIteratorAdvance(iterator) && found < (size_t)count) {
         uint32_t wid = f->SLSWindowIteratorGetWindowID(iterator);
-        if (!listed(options, f->SLSWindowIteratorGetParentID(iterator), f->SLSWindowIteratorGetLevel(iterator),
-                    f->SLSWindowIteratorGetTags(iterator), f->SLSWindowIteratorGetAttributes(iterator))) {
+        if (!wid || !rn_window_listed(options, f->SLSWindowIteratorGetParentID(iterator), f->SLSWindowIteratorGetLevel(iterator),
+                                      f->SLSWindowIteratorGetTags(iterator), f->SLSWindowIteratorGetAttributes(iterator))) {
             continue;
         }
+        size_t slot = (size_t)(wid * 2654435761u) & mask;
         bool duplicate = false;
-        for (size_t i = 0; i < found && !duplicate; i++) duplicate = ids[i] == wid;
-        if (!duplicate) ids[found++] = wid;
+        while (seen[slot] != 0) {
+            if (seen[slot] == wid) {
+                duplicate = true;
+                break;
+            }
+            slot = (slot + 1) & mask;
+        }
+        if (!duplicate) {
+            seen[slot] = wid;
+            ids[found++] = wid;
+        }
     }
+    if (seen != stackSeen) free(seen);
     if (iterator) CFRelease(iterator);
     if (result) CFRelease(result);
     CFRelease(windows);
@@ -324,27 +499,31 @@ RNStatus rn_copy_space_windows(const uint64_t *spaceIDs, size_t spaceCount, pid_
     return RNStatusSuccess;
 }
 
+RNStatus rn_copy_space_windows(const uint64_t *spaceIDs, size_t spaceCount, pid_t ownerPid,
+                               RNWindowListOptions options, RNWindowIDList *out)
+{
+    if (!out) return RNStatusInvalidArgument;
+    *out = (RNWindowIDList){0};
+    if (spaceCount && !spaceIDs) return RNStatusInvalidArgument;
+    if (!rn_capabilities().spaces) return RNStatusUnavailable;
+    if (!spaceCount) return RNStatusSuccess;
+
+    CFArrayRef spaces = rn_create_space_array(spaceIDs, spaceCount);
+    if (!spaces) return RNStatusNoMemory;
+    RNStatus status = copy_space_windows_array(spaces, ownerPid, options, out);
+    CFRelease(spaces);
+    return status;
+}
+
 RNStatus rn_copy_all_space_windows(pid_t ownerPid, RNWindowListOptions options, RNWindowIDList *out)
 {
     if (!out) return RNStatusInvalidArgument;
     *out = (RNWindowIDList){0};
-    RNDisplayList displays;
-    RNStatus status = rn_copy_displays(&displays);
-    if (status != RNStatusSuccess) return status;
-    size_t total = 0;
-    for (size_t i = 0; i < displays.count; i++) total += displays.displays[i].spaceCount;
-    uint64_t *spaceIDs = calloc(total ? total : 1, sizeof(uint64_t));
-    if (!spaceIDs) {
-        rn_display_list_free(&displays);
-        return RNStatusNoMemory;
-    }
-    size_t n = 0;
-    for (size_t i = 0; i < displays.count; i++) {
-        for (size_t j = 0; j < displays.displays[i].spaceCount; j++) spaceIDs[n++] = displays.displays[i].spaces[j].spaceID;
-    }
-    rn_display_list_free(&displays);
-    status = rn_copy_space_windows(spaceIDs, n, ownerPid, options, out);
-    free(spaceIDs);
+    if (!rn_capabilities().spaces) return RNStatusUnavailable;
+    CFArrayRef spaces = rn_copy_all_space_ids_array();
+    if (!spaces) return RNStatusFailed;
+    RNStatus status = copy_space_windows_array(spaces, ownerPid, options, out);
+    CFRelease(spaces);
     return status;
 }
 
@@ -454,17 +633,33 @@ RNStatus rn_destroy_space(uint64_t spaceID)
         const RNFunctions *f = rn_fn();
         int32_t cid = rn_main_connection();
         NSDictionary *owner = nil;
+        NSDictionary *targetSpace = nil;
         for (NSDictionary *entry in managed_display_entries()) {
-            if ([space_ids_of_entry(entry) containsObject:@(spaceID)]) owner = entry;
+            NSArray *rawSpaces = entry[kSpacesKey];
+            if (![rawSpaces isKindOfClass:NSArray.class]) continue;
+            for (id item in rawSpaces) {
+                if (![item isKindOfClass:NSDictionary.class]) continue;
+                if (space_id_from_dict((NSDictionary *)item) == spaceID) {
+                    owner = entry;
+                    targetSpace = (NSDictionary *)item;
+                    break;
+                }
+            }
+            if (owner) break;
         }
         if (!owner) return RNStatusNotFound;
-        if (space_type(cid, spaceID) != RNSpaceTypeUser) return RNStatusInvalidArgument;
-        if (f->SLSManagedDisplayGetCurrentSpace(cid, (__bridge CFStringRef)owner[kDisplayIdentifierKey]) == spaceID) {
+        if (space_type_from_dict(targetSpace, cid, spaceID) != RNSpaceTypeUser) return RNStatusInvalidArgument;
+        if (current_space_of_entry(owner, cid, owner[kDisplayIdentifierKey]) == spaceID) {
             return RNStatusInvalidArgument;
         }
         size_t userSpaces = 0;
-        for (NSNumber *sid in space_ids_of_entry(owner)) {
-            if (space_type(cid, sid.unsignedLongLongValue) == RNSpaceTypeUser) userSpaces++;
+        NSArray *ownerSpaces = owner[kSpacesKey];
+        if ([ownerSpaces isKindOfClass:NSArray.class]) {
+            for (id item in ownerSpaces) {
+                if (![item isKindOfClass:NSDictionary.class]) continue;
+                uint64_t sid = space_id_from_dict((NSDictionary *)item);
+                if (sid && space_type_from_dict((NSDictionary *)item, cid, sid) == RNSpaceTypeUser) userSpaces++;
+            }
         }
         if (userSpaces < 2) return RNStatusInvalidArgument;
 

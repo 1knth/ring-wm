@@ -133,9 +133,36 @@ final class Engine {
             var targets: [Con]?
             named = group.criteria?.criteria.lazy.compactMap { if case .id(let id) = $0 { id } else { nil } }.first
             if let criteria = group.criteria {
-                let focused = Candidates.focused(tree)
-                let matched = criteria.filter(Candidates.all(tree), focused: focused)
-                targets = matched.compactMap { tree.con(id: $0.conID) }
+                if criteria.criteria.count == 1 {
+                    switch criteria.criteria[0] {
+                    case .id(let id):
+                        if let match = tree.con(window: id), match.kind == .con || match.kind == .floatingCon {
+                            targets = [match]
+                        } else {
+                            targets = []
+                        }
+                    case .conID(.value(let id)):
+                        if let match = tree.con(id: id), match.kind == .con || match.kind == .floatingCon {
+                            targets = [match]
+                        } else {
+                            targets = []
+                        }
+                    case .conID(.focused):
+                        if tree.focused.kind == .con || tree.focused.kind == .floatingCon {
+                            targets = [tree.focused]
+                        } else {
+                            targets = []
+                        }
+                    default:
+                        let focused = Candidates.focused(tree)
+                        let matched = criteria.filter(Candidates.all(tree), focused: focused)
+                        targets = matched.compactMap { tree.con(id: $0.conID) }
+                    }
+                } else {
+                    let focused = Candidates.focused(tree)
+                    let matched = criteria.filter(Candidates.all(tree), focused: focused)
+                    targets = matched.compactMap { tree.con(id: $0.conID) }
+                }
             } else if let con {
                 targets = [con]
             }

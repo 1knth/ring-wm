@@ -1,10 +1,7 @@
 import CoreGraphics
 
-/// What a write puts where.
 enum WriteTarget: Equatable {
-    /// Size and position.
-    case frame(CGRect)
-    /// Position only; the size is left as it is.
+    case frame(CGRect, current: CGRect? = nil)
     case position(CGPoint)
 }
 

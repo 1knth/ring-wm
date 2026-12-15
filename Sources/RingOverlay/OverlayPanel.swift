@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 
 /// Where an overlay panel sits relative to the window it decorates.
 public enum StackingOrder: Hashable, Sendable {
@@ -138,11 +139,38 @@ final class LiveWindowServer: OverlayWindowServer {
         )
     }
 
+    private typealias MainConnectionFn = @convention(c) () -> Int32
+    private typealias WindowLevelFn = @convention(c) (Int32, UInt32, UnsafeMutablePointer<Int32>) -> CGError
+
+    private static let slsMainConnection: MainConnectionFn? = {
+        guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "SLSMainConnectionID") else { return nil }
+        return unsafeBitCast(sym, to: MainConnectionFn.self)
+    }()
+
+    private static let slsGetWindowLevel: WindowLevelFn? = {
+        guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "SLSGetWindowLevel") else { return nil }
+        return unsafeBitCast(sym, to: WindowLevelFn.self)
+    }()
+
     func windowLevels(_ windows: [CGWindowID]) -> [CGWindowID: Int] {
-        let windows = windows.filter { $0 != kCGNullWindowID }
         guard !windows.isEmpty else { return [:] }
-        // The window list API takes a CFArray whose values are the window IDs themselves.
-        var values: [UnsafeRawPointer?] = windows.map { UnsafeRawPointer(bitPattern: UInt($0)) }
+        if let getMain = Self.slsMainConnection, let getLevel = Self.slsGetWindowLevel {
+            let cid = getMain()
+            if cid != 0 {
+                var levels: [CGWindowID: Int] = [:]
+                levels.reserveCapacity(windows.count)
+                for wid in windows where wid != kCGNullWindowID {
+                    var level: Int32 = 0
+                    if getLevel(cid, wid, &level) == .success {
+                        levels[wid] = Int(level)
+                    }
+                }
+                return levels
+            }
+        }
+        let filtered = windows.filter { $0 != kCGNullWindowID }
+        guard !filtered.isEmpty else { return [:] }
+        var values: [UnsafeRawPointer?] = filtered.map { UnsafeRawPointer(bitPattern: UInt($0)) }
         guard let array = CFArrayCreate(kCFAllocatorDefault, &values, values.count, nil),
               let descriptions = CGWindowListCreateDescriptionFromArray(array) as? [[String: Any]]
         else { return [:] }

@@ -51,49 +51,47 @@ static void derive(RNWindowInfo *info)
     info->isInactiveTab = notShownOtherwise && info->spaceID == 0 && info->isDocument;
 }
 
-RNStatus rn_copy_window_infos(const uint32_t *windowIDs, size_t count, RNWindowInfo *out)
+static bool has_fast_iterator(const RNOptionalFunctions *opt)
 {
-    if (count && (!windowIDs || !out)) return RNStatusInvalidArgument;
-    if (count > INT32_MAX) return RNStatusInvalidArgument;
-    for (size_t i = 0; i < count; i++) out[i] = (RNWindowInfo){.windowID = windowIDs[i]};
-    if (!count) return RNStatusSuccess;
-    if (!rn_capabilities().windowQuery) return RNStatusUnavailable;
+    return opt->SLSWindowIteratorGetBounds && opt->SLSWindowIteratorGetOwner && opt->SLSWindowIteratorGetPID
+        && opt->SLSWindowIteratorCopySpaces && opt->SLSSpaceIteratorAdvance && opt->SLSSpaceIteratorGetSpaceID;
+}
 
-    const RNFunctions *f = rn_fn();
-    int32_t cid = rn_main_connection();
-    CFArrayRef windows = rn_create_window_array(windowIDs, count);
-    if (!windows) return RNStatusNoMemory;
-    CFTypeRef query = f->SLSWindowQueryWindows(cid, windows, (int32_t)count);
-    CFRelease(windows);
-    if (!query) return RNStatusFailed;
-    CFTypeRef iterator = f->SLSWindowQueryResultCopyWindows(query);
-    if (!iterator) {
-        CFRelease(query);
-        return RNStatusFailed;
-    }
-
-    // The iterator yields the windows that exist; match them back to every entry asking for them.
-    while (f->SLSWindowIteratorAdvance(iterator)) {
-        RNWindowInfo found = {
-            .windowID = f->SLSWindowIteratorGetWindowID(iterator),
-            .exists = true,
-            .level = f->SLSWindowIteratorGetLevel(iterator),
-            .parentID = f->SLSWindowIteratorGetParentID(iterator),
-            .tags = f->SLSWindowIteratorGetTags(iterator),
-            .attributes = f->SLSWindowIteratorGetAttributes(iterator),
-        };
-        read_corner_radius(iterator, &found);
-        for (size_t i = 0; i < count; i++) {
-            if (windowIDs[i] == found.windowID && !out[i].exists) out[i] = found;
+static void fill_from_iterator(CFTypeRef iterator, const RNFunctions *f, const RNOptionalFunctions *opt,
+                               bool fastIterator, RNWindowInfo *info)
+{
+    *info = (RNWindowInfo){
+        .windowID = f->SLSWindowIteratorGetWindowID(iterator),
+        .exists = true,
+        .level = f->SLSWindowIteratorGetLevel(iterator),
+        .parentID = f->SLSWindowIteratorGetParentID(iterator),
+        .tags = f->SLSWindowIteratorGetTags(iterator),
+        .attributes = f->SLSWindowIteratorGetAttributes(iterator),
+    };
+    read_corner_radius(iterator, info);
+    if (fastIterator) {
+        info->isOrderedIn = (info->attributes & RNAttributeShown) != 0;
+        info->frame = opt->SLSWindowIteratorGetBounds(iterator);
+        info->ownerConnection = opt->SLSWindowIteratorGetOwner(iterator);
+        pid_t pid = opt->SLSWindowIteratorGetPID(iterator);
+        info->pid = pid > 0 ? pid : 0;
+        CFTypeRef spaceIter = opt->SLSWindowIteratorCopySpaces(iterator);
+        if (spaceIter) {
+            if (opt->SLSSpaceIteratorAdvance(spaceIter)) {
+                info->spaceID = opt->SLSSpaceIteratorGetSpaceID(spaceIter);
+            }
+            CFRelease(spaceIter);
         }
+        derive(info);
     }
-    CFRelease(iterator);
-    CFRelease(query);
+}
 
+static void fill_fallback(const RNFunctions *f, int32_t cid, RNWindowInfo *infos, size_t count)
+{
     RNOwnerCache cache[32];
     size_t cached = 0;
     for (size_t i = 0; i < count; i++) {
-        RNWindowInfo *info = &out[i];
+        RNWindowInfo *info = &infos[i];
         if (!info->exists) continue;
         uint8_t orderedIn = 0;
         if (f->SLSWindowIsOrderedIn(cid, info->windowID, &orderedIn) == kCGErrorSuccess) info->isOrderedIn = orderedIn != 0;
@@ -107,7 +105,283 @@ RNStatus rn_copy_window_infos(const uint32_t *windowIDs, size_t count, RNWindowI
         info->spaceID = rn_window_space(info->windowID);
         derive(info);
     }
+}
+
+static size_t next_pow2_win(size_t n)
+{
+    size_t cap = 16;
+    while (cap < n) cap <<= 1;
+    return cap;
+}
+
+RNStatus rn_copy_window_infos(const uint32_t *windowIDs, size_t count, RNWindowInfo *out)
+{
+    if (count && (!windowIDs || !out)) return RNStatusInvalidArgument;
+    if (count > INT32_MAX) return RNStatusInvalidArgument;
+    for (size_t i = 0; i < count; i++) out[i] = (RNWindowInfo){.windowID = windowIDs[i]};
+    if (!count) return RNStatusSuccess;
+    if (!rn_capabilities().windowQuery) return RNStatusUnavailable;
+
+    const RNFunctions *f = rn_fn();
+    const RNOptionalFunctions *opt = rn_opt_fn();
+    bool fastIterator = has_fast_iterator(opt);
+    int32_t cid = rn_main_connection();
+    CFArrayRef windows = rn_create_window_array(windowIDs, count);
+    if (!windows) return RNStatusNoMemory;
+    CFTypeRef query = f->SLSWindowQueryWindows(cid, windows, (int32_t)count);
+    CFRelease(windows);
+    if (!query) return RNStatusFailed;
+    CFTypeRef iterator = f->SLSWindowQueryResultCopyWindows(query);
+    if (!iterator) {
+        CFRelease(query);
+        return RNStatusFailed;
+    }
+
+    if (count <= 8) {
+        while (f->SLSWindowIteratorAdvance(iterator)) {
+            RNWindowInfo found;
+            fill_from_iterator(iterator, f, opt, fastIterator, &found);
+            for (size_t i = 0; i < count; i++) {
+                if (windowIDs[i] == found.windowID && !out[i].exists) out[i] = found;
+            }
+        }
+    } else {
+        size_t cap = next_pow2_win(count * 2);
+        size_t mask = cap - 1;
+        uint32_t stackKeys[256];
+        size_t stackHead[256];
+        size_t stackNext[128];
+        uint32_t *keys = cap <= 256 ? stackKeys : calloc(cap, sizeof(uint32_t));
+        size_t *head = cap <= 256 ? stackHead : malloc(cap * sizeof(size_t));
+        size_t *next = count <= 128 ? stackNext : malloc(count * sizeof(size_t));
+        if (keys == stackKeys) memset(stackKeys, 0, cap * sizeof(uint32_t));
+        if (!keys || !head || !next) {
+            if (keys != stackKeys) free(keys);
+            if (head != stackHead) free(head);
+            if (next != stackNext) free(next);
+            CFRelease(iterator);
+            CFRelease(query);
+            return RNStatusNoMemory;
+        }
+        for (size_t i = count; i-- > 0;) {
+            uint32_t wid = windowIDs[i];
+            if (!wid) continue;
+            size_t slot = (size_t)(wid * 2654435761u) & mask;
+            while (keys[slot] != 0 && keys[slot] != wid) slot = (slot + 1) & mask;
+            if (keys[slot] == 0) {
+                keys[slot] = wid;
+                next[i] = SIZE_MAX;
+            } else {
+                next[i] = head[slot];
+            }
+            head[slot] = i;
+        }
+        while (f->SLSWindowIteratorAdvance(iterator)) {
+            uint32_t wid = f->SLSWindowIteratorGetWindowID(iterator);
+            if (!wid) continue;
+            size_t slot = (size_t)(wid * 2654435761u) & mask;
+            while (keys[slot] != 0 && keys[slot] != wid) slot = (slot + 1) & mask;
+            if (keys[slot] != wid) continue;
+            RNWindowInfo found;
+            fill_from_iterator(iterator, f, opt, fastIterator, &found);
+            for (size_t idx = head[slot]; idx != SIZE_MAX; idx = next[idx]) {
+                if (!out[idx].exists) out[idx] = found;
+            }
+        }
+        if (keys != stackKeys) free(keys);
+        if (head != stackHead) free(head);
+        if (next != stackNext) free(next);
+    }
+
+    CFRelease(iterator);
+    CFRelease(query);
+
+    if (!fastIterator) fill_fallback(f, cid, out, count);
     return RNStatusSuccess;
+}
+
+typedef struct {
+    uint32_t key;
+    uint8_t flags;
+} RNWinMapSlot;
+
+static const uint8_t kSlotExtra = 1u << 0;
+static const uint8_t kSlotInSpace = 1u << 1;
+static const uint8_t kSlotEmitted = 1u << 2;
+
+static RNWinMapSlot *win_map_find(RNWinMapSlot *slots, size_t mask, uint32_t wid, bool insert)
+{
+    size_t idx = (size_t)(wid * 2654435761u) & mask;
+    while (slots[idx].key != 0) {
+        if (slots[idx].key == wid) return &slots[idx];
+        idx = (idx + 1) & mask;
+    }
+    if (!insert) return NULL;
+    slots[idx].key = wid;
+    slots[idx].flags = 0;
+    return &slots[idx];
+}
+
+RNStatus rn_copy_all_window_infos(pid_t ownerPid, RNWindowListOptions options,
+                                  const uint32_t *extraWindowIDs, size_t extraCount,
+                                  RNWindowInfoList *out)
+{
+    if (!out) return RNStatusInvalidArgument;
+    *out = (RNWindowInfoList){0};
+    if (extraCount && !extraWindowIDs) return RNStatusInvalidArgument;
+    RNCapabilities caps = rn_capabilities();
+    if (!caps.spaces || !caps.windowQuery) return RNStatusUnavailable;
+
+    const RNFunctions *f = rn_fn();
+    const RNOptionalFunctions *opt = rn_opt_fn();
+    bool fastIterator = has_fast_iterator(opt);
+    int32_t cid = rn_main_connection();
+    int32_t owner = 0;
+    if (ownerPid) {
+        owner = rn_connection_for_pid(ownerPid);
+        if (!owner) return RNStatusNotFound;
+    }
+
+    CFArrayRef spaces = rn_copy_all_space_ids_array();
+    CFArrayRef spaceWindows = NULL;
+    if (spaces && CFArrayGetCount(spaces) > 0) {
+        uint32_t queryOpts = (options & (RNWindowListMinimized | RNWindowListAppHidden | RNWindowListOrderedOut)) ? 0x7 : 0x2;
+        uint64_t setTags = 0;
+        uint64_t clearTags = 0;
+        spaceWindows = f->SLSCopyWindowsWithOptionsAndTags(cid, (uint32_t)owner, spaces, queryOpts, &setTags, &clearTags);
+    }
+    if (spaces) CFRelease(spaces);
+
+    CFIndex spaceWinCount = spaceWindows ? CFArrayGetCount(spaceWindows) : 0;
+    if (spaceWinCount == 0 && extraCount == 0) {
+        if (spaceWindows) CFRelease(spaceWindows);
+        return RNStatusSuccess;
+    }
+
+    size_t maxTotal = (size_t)spaceWinCount + extraCount;
+    size_t mapCap = next_pow2_win(maxTotal * 2);
+    size_t mapMask = mapCap - 1;
+    RNWinMapSlot stackMap[256];
+    RNWinMapSlot *map = mapCap <= 256 ? stackMap : calloc(mapCap, sizeof(RNWinMapSlot));
+    if (map == stackMap) memset(stackMap, 0, mapCap * sizeof(RNWinMapSlot));
+    if (!map) {
+        if (spaceWindows) CFRelease(spaceWindows);
+        return RNStatusNoMemory;
+    }
+
+    CFArrayRef queryWindows = NULL;
+    bool ownsQueryWindows = false;
+    if (extraCount == 0) {
+        queryWindows = spaceWindows;
+    } else {
+        for (size_t i = 0; i < extraCount; i++) {
+            if (!extraWindowIDs[i]) continue;
+            RNWinMapSlot *slot = win_map_find(map, mapMask, extraWindowIDs[i], true);
+            slot->flags |= kSlotExtra;
+        }
+        CFMutableArrayRef mutableWindows = spaceWindows
+            ? CFArrayCreateMutableCopy(kCFAllocatorDefault, (CFIndex)maxTotal, spaceWindows)
+            : CFArrayCreateMutable(kCFAllocatorDefault, (CFIndex)extraCount, &kCFTypeArrayCallBacks);
+        if (!mutableWindows) {
+            if (map != stackMap) free(map);
+            if (spaceWindows) CFRelease(spaceWindows);
+            return RNStatusNoMemory;
+        }
+        for (CFIndex i = 0; i < spaceWinCount; i++) {
+            uint32_t wid = (uint32_t)rn_number_u64(CFArrayGetValueAtIndex(spaceWindows, i));
+            if (!wid) continue;
+            RNWinMapSlot *slot = win_map_find(map, mapMask, wid, false);
+            if (slot) slot->flags |= kSlotInSpace;
+        }
+        for (size_t i = 0; i < extraCount; i++) {
+            uint32_t wid = extraWindowIDs[i];
+            if (!wid) continue;
+            RNWinMapSlot *slot = win_map_find(map, mapMask, wid, false);
+            if (slot && !(slot->flags & kSlotInSpace)) {
+                slot->flags |= kSlotInSpace;
+                int32_t swid = (int32_t)wid;
+                CFNumberRef num = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &swid);
+                if (!num) {
+                    CFRelease(mutableWindows);
+                    if (map != stackMap) free(map);
+                    if (spaceWindows) CFRelease(spaceWindows);
+                    return RNStatusNoMemory;
+                }
+                CFArrayAppendValue(mutableWindows, num);
+                CFRelease(num);
+            }
+        }
+        queryWindows = mutableWindows;
+        ownsQueryWindows = true;
+    }
+
+    CFIndex queryCount = queryWindows ? CFArrayGetCount(queryWindows) : 0;
+    if (queryCount == 0) {
+        if (ownsQueryWindows && queryWindows) CFRelease(queryWindows);
+        if (spaceWindows) CFRelease(spaceWindows);
+        if (map != stackMap) free(map);
+        return RNStatusSuccess;
+    }
+
+    CFTypeRef query = f->SLSWindowQueryWindows(cid, queryWindows, (int32_t)queryCount);
+    if (ownsQueryWindows) CFRelease(queryWindows);
+    if (spaceWindows) CFRelease(spaceWindows);
+    if (!query) {
+        if (map != stackMap) free(map);
+        return RNStatusFailed;
+    }
+    CFTypeRef iterator = f->SLSWindowQueryResultCopyWindows(query);
+    if (!iterator) {
+        CFRelease(query);
+        if (map != stackMap) free(map);
+        return RNStatusFailed;
+    }
+
+    RNWindowInfo *infos = malloc((size_t)queryCount * sizeof(RNWindowInfo));
+    if (!infos) {
+        CFRelease(iterator);
+        CFRelease(query);
+        if (map != stackMap) free(map);
+        return RNStatusNoMemory;
+    }
+
+    size_t found = 0;
+    while (f->SLSWindowIteratorAdvance(iterator) && found < (size_t)queryCount) {
+        uint32_t wid = f->SLSWindowIteratorGetWindowID(iterator);
+        if (!wid) continue;
+        RNWinMapSlot *slot = win_map_find(map, mapMask, wid, true);
+        if (slot->flags & kSlotEmitted) continue;
+        slot->flags |= kSlotEmitted;
+        bool isExtra = (slot->flags & kSlotExtra) != 0;
+        if (!isExtra && !rn_window_listed(options, f->SLSWindowIteratorGetParentID(iterator),
+                                          f->SLSWindowIteratorGetLevel(iterator),
+                                          f->SLSWindowIteratorGetTags(iterator),
+                                          f->SLSWindowIteratorGetAttributes(iterator))) {
+            continue;
+        }
+        fill_from_iterator(iterator, f, opt, fastIterator, &infos[found]);
+        found++;
+    }
+
+    CFRelease(iterator);
+    CFRelease(query);
+    if (map != stackMap) free(map);
+
+    if (found == 0) {
+        free(infos);
+        return RNStatusSuccess;
+    }
+    if (!fastIterator) fill_fallback(f, cid, infos, found);
+    out->infos = infos;
+    out->count = found;
+    return RNStatusSuccess;
+}
+
+void rn_window_info_list_free(RNWindowInfoList *list)
+{
+    if (!list) return;
+    free(list->infos);
+    *list = (RNWindowInfoList){0};
 }
 
 RNWindowInfo rn_window_info(uint32_t windowID)

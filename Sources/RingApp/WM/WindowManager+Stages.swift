@@ -24,30 +24,47 @@ extension WindowManager {
 
     // MARK: What the displays report
 
-    /// Reads each display's Spaces and its current one. When something other than ring took a display to a
-    /// workspace's Space, that workspace is the one to show.
-    func refreshSpaces() {
-        // No answer, or no display at all (the lid shut with nothing plugged in, displays being rearranged),
-        // says nothing about the Spaces. They are still there, and forgetting them here would leave ring
-        // taking one of its own for the Dock's and making the others anew.
-        guard let listed = server.displaySpaces(), !listed.isEmpty else { return read(.spaces, answered: false) }
+    @discardableResult
+    func refreshSpaces() -> Bool {
+        guard let listed = server.displaySpaces(), !listed.isEmpty else {
+            read(.spaces, answered: false)
+            return false
+        }
         read(.spaces, answered: true)
+        let previous = displaySpaces
         displaySpaces = listed
         keyOutputs()
         stages.update(listed, exists: server.spaceExists)
         stageAway = stageAway.filter { stages.display[$0.key] != nil }
         shownStages = shownStages.filter { stages.display[$0] != nil }
         drawnLast = drawnLast.filter { stages.display[$0.value] != nil }
+
+        var unexpectedChange = previous.isEmpty || previous.count != listed.count
+        if !unexpectedChange {
+            for (old, new) in zip(previous, listed) {
+                if old.display != new.display || old.spaces != new.spaces {
+                    unexpectedChange = true
+                    break
+                }
+            }
+        }
+
+        var claimLanded = false
         for display in displaySpaces {
             let key = display.display
-            // The first look says where things are, not that anything moved.
             let changed = lastShown[key].map { $0 != display.shown } ?? false
             lastShown[key] = display.shown
             if stages.workspace(onStage: display.shown) == nil { dockStages.remove(key) }
+            if changed {
+                if wantedCurrent[key] == display.shown || claimed[key]?.space == display.shown {
+                    claimed.removeValue(forKey: key)
+                    claimLanded = true
+                } else {
+                    unexpectedChange = true
+                }
+            }
             guard changed, isRunning, let workspace = stages.workspace(onStage: display.shown),
                   let con = tree.con(id: workspace), !tree.isVisible(workspace: con) else { continue }
-            // A request of ring's own may still be arriving: one for this Space, or an earlier one that a
-            // later one is about to replace.
             if let claim = claimed[key], claim.space == display.shown || scheduler.now - claim.at < Self.claimGrace {
                 scheduleStageCheck()
                 continue
@@ -58,6 +75,19 @@ extension WindowManager {
             tree.show(workspace: con)
             scheduleCommit()
         }
+
+        if claimLanded {
+            if claimed.isEmpty {
+                stageCheck?.cancel()
+                stageCheck = nil
+            }
+            if !unexpectedChange, isRunning, !isStartingUp, let result = lastRender {
+                var directions = StageDirections()
+                directions.current = wantedCurrent
+                settleFocusedWindow(result, directions: directions)
+            }
+        }
+        return unexpectedChange
     }
 
     /// Has the next commit tell every stage again where it is and that it is drawn, and put every border and

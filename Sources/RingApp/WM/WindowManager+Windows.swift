@@ -13,38 +13,61 @@ extension WindowManager {
     func sync() {
         syncScheduled = false
         guard isRunning else { return }
-        // No answer is not every window closing: nothing is touched.
+        movedToVerify.removeAll()
         let decorations = usesStages ? overlays.windows.map(\.id) : []
         guard let seen = server.windows(known: Set(records.keys).union(decorations)) else {
             return read(.windows, answered: false)
         }
         read(.windows, answered: true)
         checkHold()
-        noteOverlaySpaces(decorations, in: seen)
+        var needsCommit = lastRender == nil
+        if noteOverlaySpaces(decorations, in: seen) { needsCommit = true }
         leavingHints = [:]
         for record in records.values where record.stage == .managed {
             let stays = seen[record.id].map { WindowClassifier.presence($0, ownPID: ownPID) == .present } ?? false
             if !stays, let con = tree.con(window: record.id) { leavingHints[record.id] = treeHint(for: con) }
         }
-        for record in records.values where seen[record.id] == nil { vanished(record) }
-        // In window number order, which is the order they were created in.
-        for id in seen.keys.sorted() {
-            if let facts = seen[id] { update(id, facts) }
+        for record in records.values where seen[record.id] == nil {
+            vanished(record)
+            needsCommit = true
         }
-        dropStrays()
-        server.watch(Set(records.keys))
+        var pendingDescribe: [WindowRecord] = []
+        var pendingReacquaint: [WindowRecord] = []
+        for id in seen.keys.sorted() {
+            if let facts = seen[id] {
+                if update(id, facts, describeQueue: &pendingDescribe, reacquaintQueue: &pendingReacquaint) {
+                    needsCommit = true
+                }
+            }
+        }
+        describeBatch(pendingDescribe)
+        reacquaintBatch(pendingReacquaint)
+        if dropStrays() { needsCommit = true }
+        let currentWatch = Set(records.keys)
+        if currentWatch != watchedWindows {
+            watchedWindows = currentWatch
+            server.watch(currentWatch)
+        }
         scheduleTabDeadline()
         finishStartupIfReady()
-        scheduleCommit()
+        if needsCommit {
+            if isStartingUp {
+                scheduleCommit()
+            } else {
+                commit()
+            }
+        } else if commitScheduled && !isStartingUp {
+            commit()
+        }
     }
 
-    /// Every window in the tree has a record that says it is managed. A tree restored from a file can hold
-    /// windows that were closed, minimized or hidden while ring was not running; they leave it here, the
-    /// closed ones for good.
-    private func dropStrays() {
+    @discardableResult
+    private func dropStrays() -> Bool {
+        var changed = false
         let kept = Set(vacated.values)
         for con in tree.allCons where !kept.contains(con.id) {
             guard let window = con.window, records[window.id]?.stage != .managed else { continue }
+            changed = true
             if let record = records[window.id],
                case .suspended(let reason) = WindowClassifier.presence(record.facts, ownPID: ownPID) {
                 record.stage = .suspended(reason)
@@ -53,40 +76,44 @@ extension WindowManager {
                 treeUnmanage(con)
             }
         }
-        // And a container that was kept for a window that is gone has nothing to wait for.
         for id in parked.keys where records[id] == nil { parked[id] = nil }
+        return changed
     }
 
     // MARK: One window
 
-    private func update(_ id: UInt32, _ facts: ServerFacts) {
+    private func update(_ id: UInt32, _ facts: ServerFacts, describeQueue: inout [WindowRecord],
+                        reacquaintQueue: inout [WindowRecord]) -> Bool {
         let presence = WindowClassifier.presence(facts, ownPID: ownPID)
         guard let record = records[id] else {
-            guard presence != .absent else { return }
+            guard presence != .absent else { return false }
             let identity = appIdentity(facts.pid)
-            if let onlyApps, !onlyApps.contains(identity.name), !onlyApps.contains(identity.bundleID) { return }
+            if let onlyApps, !onlyApps.contains(identity.name), !onlyApps.contains(identity.bundleID) { return false }
             let record = WindowRecord(id: id, facts: facts, appName: identity.name, bundleID: identity.bundleID)
             records[id] = record
             apps.track(pid: facts.pid)
             if let con = tree.con(window: id), presence == .present {
-                // In a restored tree: it is where it was, at the frame it has. Only a frame the layout wants
-                // differently is written.
                 record.stage = .managed
                 record.floats = con.isInsideFloating
                 ledger.adopt(id, facts.frame)
-                reacquaint(record)
+                reacquaintQueue.append(record)
+                return true
             } else if presence == .present {
-                describe(record)
+                record.stage = .describing
+                record.generation += 1
+                describeQueue.append(record)
             }
-            return
+            return false
         }
         let previous = record.facts
+        let previousStage = record.stage
         record.facts = facts
         switch (record.stage, presence) {
         case (.dormant, .present):
-            describe(record)
+            record.stage = .describing
+            record.generation += 1
+            describeQueue.append(record)
         case (.dormant, .absent), (.describing, .absent), (.ignored, .absent):
-            // No longer a window to manage (ordered out for good, or made a child of another window).
             record.stage = .dormant
         case (.describing, .suspended), (.describing, .offSpace):
             record.stage = .dormant
@@ -110,6 +137,12 @@ extension WindowManager {
         default:
             break
         }
+        if record.stage != previousStage { return true }
+        if record.stage == .managed {
+            if facts.spaceID != previous.spaceID || facts.frame != previous.frame { return true }
+            if let wanted = wantedSpaces[id], facts.spaceID != wanted { return true }
+        }
+        return false
     }
 
     /// WindowServer no longer has the window.
@@ -138,35 +171,60 @@ extension WindowManager {
 
     // MARK: Asking the app
 
+    private func describeBatch(_ batch: [WindowRecord]) {
+        guard !batch.isEmpty else { return }
+        var byPID: [Int32: [(id: UInt32, generation: Int, bundleID: String)]] = [:]
+        var pidOrder: [Int32] = []
+        for record in batch {
+            if byPID[record.pid] == nil { pidOrder.append(record.pid) }
+            byPID[record.pid, default: []].append((record.id, record.generation, record.bundleID))
+        }
+        for pid in pidOrder {
+            guard let group = byPID[pid] else { continue }
+            let ids = group.map(\.id)
+            let checkFullscreen = group.contains { !WindowClassifier.titleBarOptional.contains($0.bundleID) }
+            apps.describe(ids, pid: pid, checkFullscreenButton: checkFullscreen) { [weak self] descriptions in
+                guard let self, self.isRunning else { return }
+                for entry in group {
+                    self.handleDescribed(entry.id, generation: entry.generation, description: descriptions[entry.id])
+                }
+                if !self.isStartingUp { self.commitIfNeeded() }
+            }
+        }
+    }
+
     private func describe(_ record: WindowRecord) {
         record.stage = .describing
         record.generation += 1
         let generation = record.generation
         let id = record.id
-        apps.describe(id, pid: record.pid) { [weak self] description in
-            guard let self, self.isRunning, let record = self.records[id], record.stage == .describing,
-                  record.generation == generation else { return }
-            guard let description else {
-                // The app did not answer or does not know the window yet. An app that is starting up answers
-                // a little later; one that never answers keeps its window out of the tree.
-                record.describeAttempts = self.bringOnScreenIfStranded(record) ? 0 : record.describeAttempts + 1
-                if record.describeAttempts == 6 {
-                    Log.warn("\(record.appName) does not describe its window \(id) yet; asking again from time to time")
-                }
-                // Sooner at first, then every half minute for as long as the window is there: an app can be
-                // busy starting up for a long while, and the screen can be locked.
-                let delay = min(0.1 * Double(1 << min(record.describeAttempts, 10)), 30)
-                self.scheduler.after(delay) { [weak self] in
-                    guard let self, let record = self.records[id], record.stage == .describing,
-                          record.generation == generation else { return }
-                    self.describe(record)
-                }
-                return
-            }
-            record.describeAttempts = 0
-            record.description = description
-            self.admit(record)
+        let checkFullscreen = !WindowClassifier.titleBarOptional.contains(record.bundleID)
+        apps.describe([id], pid: record.pid, checkFullscreenButton: checkFullscreen) { [weak self] descriptions in
+            guard let self, self.isRunning else { return }
+            self.handleDescribed(id, generation: generation, description: descriptions[id])
+            if !self.isStartingUp { self.commitIfNeeded() }
         }
+    }
+
+    private func handleDescribed(_ id: UInt32, generation: Int, description: WindowDescription?) {
+        guard isRunning, let record = records[id], record.stage == .describing,
+              record.generation == generation else { return }
+        guard let description else {
+            record.describeAttempts = bringOnScreenIfStranded(record) ? 0 : record.describeAttempts + 1
+            if record.describeAttempts == 6 {
+                Log.warn("\(record.appName) does not describe its window \(id) yet; asking again from time to time")
+            }
+            let delay = min(0.1 * Double(1 << min(record.describeAttempts, 10)), 30)
+            scheduler.after(delay) { [weak self] in
+                guard let self, let record = self.records[id], record.stage == .describing,
+                      record.generation == generation else { return }
+                self.describe(record)
+            }
+            return
+        }
+        record.describeAttempts = 0
+        record.description = description
+        admit(record)
     }
 
     private func bringOnScreenIfStranded(_ record: WindowRecord) -> Bool {
@@ -178,30 +236,53 @@ extension WindowManager {
         return true
     }
 
-    /// Asks the app about a window that is in the tree already, in a tree that was restored. The tree has it
-    /// as it was when the tree was saved, and its title may have changed since; and it is being asked that
-    /// makes the app's word of a later change arrive.
+    private func reacquaintBatch(_ batch: [WindowRecord]) {
+        guard !batch.isEmpty else { return }
+        var byPID: [Int32: [WindowRecord]] = [:]
+        var pidOrder: [Int32] = []
+        for record in batch {
+            if byPID[record.pid] == nil { pidOrder.append(record.pid) }
+            byPID[record.pid, default: []].append(record)
+        }
+        for pid in pidOrder {
+            guard let group = byPID[pid] else { continue }
+            let ids = group.map(\.id)
+            let checkFullscreen = group.contains { !WindowClassifier.titleBarOptional.contains($0.bundleID) }
+            apps.describe(ids, pid: pid, checkFullscreenButton: checkFullscreen) { [weak self] descriptions in
+                guard let self, self.isRunning else { return }
+                for record in group {
+                    self.handleReacquainted(record.id, description: descriptions[record.id], attempt: 0)
+                }
+            }
+        }
+    }
+
     private func reacquaint(_ record: WindowRecord, attempt: Int = 0) {
         let id = record.id
-        apps.describe(id, pid: record.pid) { [weak self] description in
-            guard let self, self.isRunning, let record = self.records[id], record.stage == .managed else { return }
-            guard let description else {
-                guard attempt < 8 else { return }
-                self.scheduler.after(min(0.5 * Double(1 << attempt), 30)) { [weak self] in
-                    guard let self, let record = self.records[id], record.stage == .managed else { return }
-                    self.reacquaint(record, attempt: attempt + 1)
-                }
-                return
-            }
-            record.description = description
-            let info = record.info
-            guard let con = self.tree.con(window: id), con.window != info else { return }
-            let retitled = con.window?.title != info.title
-            con.window = info
-            con.name = info.title
-            if retitled { self.tree.events.append(.window(.title, container: con)) }
-            self.scheduleCommit()
+        let checkFullscreen = !WindowClassifier.titleBarOptional.contains(record.bundleID)
+        apps.describe([id], pid: record.pid, checkFullscreenButton: checkFullscreen) { [weak self] descriptions in
+            self?.handleReacquainted(id, description: descriptions[id], attempt: attempt)
         }
+    }
+
+    private func handleReacquainted(_ id: UInt32, description: WindowDescription?, attempt: Int) {
+        guard isRunning, let record = records[id], record.stage == .managed else { return }
+        guard let description else {
+            guard attempt < 8 else { return }
+            scheduler.after(min(0.5 * Double(1 << attempt), 30)) { [weak self] in
+                guard let self, let record = self.records[id], record.stage == .managed else { return }
+                self.reacquaint(record, attempt: attempt + 1)
+            }
+            return
+        }
+        record.description = description
+        let info = record.info
+        guard let con = tree.con(window: id), con.window != info else { return }
+        let retitled = con.window?.title != info.title
+        con.window = info
+        con.name = info.title
+        if retitled { tree.events.append(.window(.title, container: con)) }
+        scheduleCommit()
     }
 
     private func admit(_ record: WindowRecord) {

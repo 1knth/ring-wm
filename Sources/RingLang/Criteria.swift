@@ -221,21 +221,22 @@ public struct Criteria: Sendable, Equatable, CustomStringConvertible {
         }
     }
 
-    /// The criteria after an opening `[`, through the closing `]`: i3's `CRITERIA`, `CRITERION` and
-    /// `CRITERION_STR` states.
+    private static let criteriaTokens: [Token] = Token.literals(Criterion.valueKeys.filter { $0 != "app_id" && $0 != "pid" })
+        + Token.literals(Criterion.flagKeys) + Token.literals("app_id", "pid", "]")
+    private static let equalsTokens: [Token] = [.literal("=")]
+    private static let wordTokens: [Token] = [.word]
+
     static func parseCriteria(_ scanner: inout Scanner) throws(ScanError) -> Criteria {
         var criteria = Criteria()
-        let tokens = Token.literals(Criterion.valueKeys.filter { $0 != "app_id" && $0 != "pid" })
-            + Token.literals(Criterion.flagKeys) + Token.literals("app_id", "pid", "]")
         while true {
-            guard case .literal(let key) = try scanner.next(tokens) else { continue }
+            guard case .literal(let key) = try scanner.next(Self.criteriaTokens) else { continue }
             if key == "]" { return criteria }
             if Criterion.flagKeys.contains(key) {
                 criteria.add(Criterion.flag(key))
                 continue
             }
-            _ = try scanner.next(.literal("="))
-            guard case .word(let value) = try scanner.next(.word) else { continue }
+            _ = try scanner.next(Self.equalsTokens)
+            guard case .word(let value) = try scanner.next(Self.wordTokens) else { continue }
             do {
                 criteria.add(try Criterion.make(key: key, value: value))
             } catch {
