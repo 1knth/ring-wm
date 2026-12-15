@@ -138,7 +138,8 @@ final class WindowManager {
     var missionControlCheck: ScheduledWork?
 
     var syncScheduled = false
-    /// What WindowServer did not answer when it was last asked. See `read(_:answered:)`.
+    var watchedWindows: Set<UInt32> = []
+    var movedToVerify: [UInt32: UInt64] = [:]
     var unread: Set<ServerRead> = []
     var retries = 0
     var retry: ScheduledWork?
@@ -173,6 +174,7 @@ final class WindowManager {
     /// How often focus was put back in a row without macOS agreeing.
     var reassertions = 0
     var focusGeneration = 0
+    var inFlightFocusPID: Int32?
     var focusRecheck: ScheduledWork?
     /// The focused output as of the last commit, to move the pointer along when a command changes it.
     var lastFocusedOutput: ConID?
@@ -380,13 +382,29 @@ final class WindowManager {
     func scheduleCommit() {
         guard isRunning, !commitScheduled else { return }
         commitScheduled = true
-        scheduler.soon { [weak self] in self?.commit() }
+        scheduler.soon { [weak self] in
+            guard let self, self.commitScheduled else { return }
+            self.commit()
+        }
     }
 
-    func scheduleFocusCheck() {
+    func commitIfNeeded() {
+        guard isRunning, commitScheduled else { return }
+        commit()
+    }
+
+    func scheduleFocusCheck(appLevel: Bool = false) {
         guard isRunning, !focusCheckScheduled else { return }
+        if appLevel, let inFlight = inFlightFocusPID, server.frontPID() == inFlight { return }
         focusCheckScheduled = true
         scheduler.soon { [weak self] in self?.checkFocus() }
+    }
+
+    func handleSpacesChanged() {
+        if refreshSpaces() {
+            scheduleSync()
+            scheduleCommit()
+        }
     }
 
     // MARK: Hints from macOS
@@ -401,11 +419,9 @@ final class WindowManager {
         case .frameChanged(let window):
             frameChanged(window)
         case .spacesChanged:
-            refreshSpaces()
-            scheduleSync()
-            scheduleCommit()
+            handleSpacesChanged()
         case .frontAppChanged:
-            scheduleFocusCheck()
+            scheduleFocusCheck(appLevel: true)
         case .missionControlChanged:
             checkMissionControl(looks: Self.missionControlLooks)
         }
@@ -413,8 +429,13 @@ final class WindowManager {
 
     private func handle(_ event: AppEvent) {
         switch event {
-        case .focusChanged:
-            scheduleFocusCheck()
+        case .focusChanged(let pid, let window, let appLevel):
+            if let window, window != 0, isRunning, !isStartingUp, !isMissionControlActive,
+               server.frontPID() == pid {
+                observedFocusFromEvent(front: pid, window: window)
+            } else {
+                scheduleFocusCheck(appLevel: appLevel)
+            }
         case .windowsChanged:
             scheduleSync()
         case .frameChanged(let window):

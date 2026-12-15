@@ -62,6 +62,16 @@ RNWindowInfo rn_window_info(uint32_t windowID);
 /// describes windowIDs[i].
 RNStatus rn_copy_window_infos(const uint32_t *windowIDs, size_t count, RNWindowInfo *out);
 
+typedef struct RNWindowInfoList {
+    RNWindowInfo *_Nullable infos;
+    size_t count;
+} RNWindowInfoList;
+
+RNStatus rn_copy_all_window_infos(pid_t ownerPid, RNWindowListOptions options,
+                                  const uint32_t *_Nullable extraWindowIDs, size_t extraCount,
+                                  RNWindowInfoList *out);
+void rn_window_info_list_free(RNWindowInfoList *list);
+
 /// The frame alone, one WindowServer call; CGRectNull if the window is gone.
 CGRect rn_window_frame(uint32_t windowID);
 

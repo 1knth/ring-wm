@@ -42,13 +42,15 @@ final class StatusItem: NSObject, NSMenuDelegate {
         refresh()
     }
 
-    /// Redraws the title when what it shows changed. Called after every commit.
+    private static let regularFont = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+    private static let boldFont = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .bold)
+
     func refresh() {
         let state = snapshot()
         guard state != drawn else { return }
         drawn = state
-        let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
-        let bold = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .bold)
+        let font = Self.regularFont
+        let bold = Self.boldFont
         let title = NSMutableAttributedString()
         let shown = state.workspaces.filter { $0.output == state.focusedOutput }
         for (index, workspace) in shown.enumerated() {

@@ -72,11 +72,18 @@ enum Drawings {
             let frame = CGRect(x: border.rect.minX + CGFloat(widths.left), y: border.rect.minY + CGFloat(widths.top),
                                width: border.rect.width - CGFloat(widths.left + widths.right),
                                height: border.rect.height - CGFloat(widths.top + widths.bottom))
-            let edges: [Edge] = [.top, .right, .bottom, .left]
-            return BorderDrawing(window: border.window, frame: frame,
-                                 widths: edges.map { CGFloat(widths[$0]) },
-                                 colors: edges.map { $0 == border.indicator ? colors.indicator : colors.childBorder },
-                                 radius: radius(border.window), isOnScreen: isOnScreen)
+            let indicator = border.indicator
+            return BorderDrawing(
+                window: border.window, frame: frame,
+                widths: [CGFloat(widths.top), CGFloat(widths.right), CGFloat(widths.bottom), CGFloat(widths.left)],
+                colors: [
+                    indicator == .top ? colors.indicator : colors.childBorder,
+                    indicator == .right ? colors.indicator : colors.childBorder,
+                    indicator == .bottom ? colors.indicator : colors.childBorder,
+                    indicator == .left ? colors.indicator : colors.childBorder,
+                ],
+                radius: radius(border.window), isOnScreen: isOnScreen
+            )
         }
     }
 

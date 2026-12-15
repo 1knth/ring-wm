@@ -6,14 +6,14 @@ import Foundation
 // another, so saved state carries the session's identity: the WindowServer process and when it started.
 
 enum Session {
-    /// A string that is the same for as long as the current WindowServer runs, nil if it cannot be found.
-    /// WindowServer belongs to another user, so libproc will not describe it; the process table from sysctl
-    /// lists every process with its name and start time.
+    private static let lock = NSLock()
+    private nonisolated(unsafe) static var cachedIdentity: String?
+
     static func identity() -> String? {
+        if let cached = lock.withLock({ cachedIdentity }) { return cached }
         var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_ALL]
         var size = 0
         guard sysctl(&name, UInt32(name.count), nil, &size, nil, 0) == 0, size > 0 else { return nil }
-        // The table can grow between the two calls.
         size += 16 * MemoryLayout<kinfo_proc>.stride
         var table = [kinfo_proc](repeating: kinfo_proc(), count: size / MemoryLayout<kinfo_proc>.stride)
         guard sysctl(&name, UInt32(name.count), &table, &size, nil, 0) == 0 else { return nil }
@@ -23,7 +23,9 @@ enum Session {
             }
             guard command == "WindowServer" else { continue }
             let started = entry.kp_proc.p_starttime
-            return "\(entry.kp_proc.p_pid)-\(started.tv_sec).\(started.tv_usec)"
+            let found = "\(entry.kp_proc.p_pid)-\(started.tv_sec).\(started.tv_usec)"
+            lock.withLock { cachedIdentity = found }
+            return found
         }
         return nil
     }

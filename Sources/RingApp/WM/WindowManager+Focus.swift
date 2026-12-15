@@ -114,15 +114,26 @@ extension WindowManager {
         focusGeneration += 1
         let generation = focusGeneration
         guard front != 0, front != ownPID else {
+            inFlightFocusPID = nil
             observed(.unmanaged)
             return
         }
-        // The key window is the app's to tell. The answer comes later; if the front app changed meanwhile, the
-        // check that change scheduled is the one that counts.
+        inFlightFocusPID = front
         apps.focusedWindow(pid: front) { [weak self] window in
-            guard let self, self.isRunning, generation == self.focusGeneration, self.server.frontPID() == front else { return }
+            guard let self else { return }
+            if generation == self.focusGeneration { self.inFlightFocusPID = nil }
+            guard self.isRunning, generation == self.focusGeneration, self.server.frontPID() == front else { return }
             self.observed(self.classify(front: front, window: window))
         }
+    }
+
+    func observedFocusFromEvent(front: Int32, window: UInt32) {
+        focusCheckScheduled = false
+        focusRecheck?.cancel()
+        focusRecheck = nil
+        inFlightFocusPID = nil
+        focusGeneration += 1
+        observed(classify(front: front, window: window))
     }
 
     private func classify(front: Int32, window: UInt32?) -> ObservedFocus {

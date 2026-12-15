@@ -26,10 +26,11 @@ public struct ServerFacts: Equatable, Sendable {
     /// Whether that Space is a macOS full-screen Space.
     public var isOnFullscreenSpace: Bool
     public var frame: CGRect
+    public var cornerRadius: CGFloat?
 
     public init(exists: Bool = true, pid: Int32, level: Int = 0, parentID: UInt32 = 0, isDocument: Bool = true,
                 isVisible: Bool = true, isMinimized: Bool = false, isAppHidden: Bool = false, spaceID: UInt64 = 1,
-                isOnFullscreenSpace: Bool = false, frame: CGRect = .zero) {
+                isOnFullscreenSpace: Bool = false, frame: CGRect = .zero, cornerRadius: CGFloat? = nil) {
         self.exists = exists
         self.pid = pid
         self.level = level
@@ -41,6 +42,7 @@ public struct ServerFacts: Equatable, Sendable {
         self.spaceID = spaceID
         self.isOnFullscreenSpace = isOnFullscreenSpace
         self.frame = frame
+        self.cornerRadius = cornerRadius
     }
 }
 

@@ -73,17 +73,18 @@ RNStatus rn_focus_window_without_raise(pid_t pid, uint32_t windowID, uint32_t pr
     if (status != RNStatusSuccess) return status;
     const RNFunctions *f = rn_fn();
 
-    // yabai window_manager_focus_window_without_raise: within the front process, tell the old key window it
-    // lost key status and the new one it gained it. Some apps are confused if the two arrive together.
     ProcessSerialNumber front = {0, 0};
-    if (previousKeyWindowID && previousKeyWindowID != windowID && f->_SLPSGetFrontProcess(&front) == noErr
-        && front.highLongOfPSN == psn.highLongOfPSN && front.lowLongOfPSN == psn.lowLongOfPSN) {
+    bool sameFrontProcess = previousKeyWindowID && previousKeyWindowID != windowID
+        && f->_SLPSGetFrontProcess(&front) == noErr
+        && front.highLongOfPSN == psn.highLongOfPSN && front.lowLongOfPSN == psn.lowLongOfPSN;
+    if (sameFrontProcess) {
         post_key_change_record(&psn, previousKeyWindowID, 0x02);
-        usleep(10000);
-        post_key_change_record(&psn, windowID, 0x01);
     }
 
     if (f->_SLPSSetFrontProcessWithOptions(&psn, windowID, kFrontWithoutRaise) != kCGErrorSuccess) return RNStatusFailed;
+    if (sameFrontProcess) {
+        post_key_change_record(&psn, windowID, 0x01);
+    }
     post_key_window_records(&psn, windowID);
     return RNStatusSuccess;
 }

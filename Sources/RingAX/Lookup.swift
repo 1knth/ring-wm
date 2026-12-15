@@ -209,6 +209,38 @@ extension AXApplication {
         return facts
     }
 
+    private static let wmDescribeAttributes = [
+        kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXIdentifierAttribute,
+        kAXModalAttribute, kAXPositionAttribute, kAXSizeAttribute,
+        kAXCloseButtonAttribute, kAXZoomButtonAttribute, kAXMinimizeButtonAttribute, kAXFullScreenButtonAttribute,
+    ]
+
+    func describeForWM(
+        _ window: CGWindowID, _ element: AXUIElement, checkFullScreenButton: Bool
+    ) throws -> AXWindowFacts {
+        let values = try calls.values(element, Self.wmDescribeAttributes)
+        var facts = AXWindowFacts(windowID: window)
+        facts.role = values[0] as? String
+        facts.subrole = values[1] as? String
+        facts.title = values[2] as? String
+        facts.identifier = values[3] as? String
+        facts.isModal = values[4] as? Bool ?? false
+        if let origin = AXCalls.point(values[5]), let size = AXCalls.size(values[6]) {
+            facts.frame = CGRect(origin: origin, size: size)
+        }
+        facts.closeButton = AXCalls.element(values[7]) != nil ? .enabled : .missing
+        facts.zoomButton = AXCalls.element(values[8]) != nil ? .enabled : .missing
+        facts.minimizeButton = AXCalls.element(values[9]) != nil ? .enabled : .missing
+        facts.isPositionSettable = try calls.isSettable(element, kAXPositionAttribute)
+        facts.isSizeSettable = try calls.isSettable(element, kAXSizeAttribute)
+        if checkFullScreenButton && facts.subrole == "AXStandardWindow" && facts.isPositionSettable && facts.isSizeSettable {
+            facts.fullScreenButton = try buttonState(values[10])
+        } else {
+            facts.fullScreenButton = AXCalls.element(values[10]) != nil ? .enabled : .missing
+        }
+        return facts
+    }
+
     private func buttonState(_ value: CFTypeRef?) throws -> AXButtonState {
         guard let button = AXCalls.element(value) else { return .missing }
         calls.prepare(button)

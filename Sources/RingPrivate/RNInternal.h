@@ -62,8 +62,27 @@ typedef struct RNFunctions {
 #undef DK_FIELD
 } RNFunctions;
 
+#define DK_OPTIONAL_PRIVATE_FUNCTIONS(X)                                                                               \
+    X(SLSWindowIteratorGetBounds, CGRect, (CFTypeRef iterator))                                                        \
+    X(SLSWindowIteratorGetOwner, int32_t, (CFTypeRef iterator))                                                        \
+    X(SLSWindowIteratorGetPID, pid_t, (CFTypeRef iterator))                                                            \
+    X(SLSWindowIteratorCopySpaces, CFTypeRef, (CFTypeRef iterator))                                                    \
+    X(SLSSpaceIteratorAdvance, bool, (CFTypeRef iterator))                                                             \
+    X(SLSSpaceIteratorGetSpaceID, uint64_t, (CFTypeRef iterator))                                                      \
+    X(SLSGetOnScreenWindowCount, CGError, (int32_t cid, int32_t targetCid, int32_t *count))                            \
+    X(SLSGetOnScreenWindowList, CGError,                                                                               \
+      (int32_t cid, int32_t targetCid, int32_t count, uint32_t *list, int32_t *outCount))                              \
+    X(SLSGetWindowLevel, CGError, (int32_t cid, uint32_t wid, int32_t *level))
+
+typedef struct RNOptionalFunctions {
+#define DK_FIELD(name, ret, params) ret (*name) params;
+    DK_OPTIONAL_PRIVATE_FUNCTIONS(DK_FIELD)
+#undef DK_FIELD
+} RNOptionalFunctions;
+
 /// The resolved functions; any field may be NULL.
 DK_HIDDEN const RNFunctions *rn_fn(void);
+DK_HIDDEN const RNOptionalFunctions *rn_opt_fn(void);
 
 /// SkyLight's non-exported bridged dispatchers (C++ statics, found in its symbol table).
 typedef int64_t (*RNAsyncDispatcher)(void *operation);
@@ -94,6 +113,8 @@ DK_HIDDEN CFStringRef rn_copy_managed_display_identifier(const char *display);
 
 /// The real UUID and display id behind a reported identifier ("Main" or a UUID). The caller releases the UUID.
 DK_HIDDEN CFStringRef rn_copy_real_display_uuid(CFStringRef identifier, CGDirectDisplayID *displayID);
+DK_HIDDEN CFArrayRef rn_copy_all_space_ids_array(void);
+DK_HIDDEN bool rn_window_listed(RNWindowListOptions options, uint32_t parentID, int32_t level, uint64_t tags, uint64_t attributes);
 
 /// Monotonic seconds.
 DK_HIDDEN double rn_now(void);

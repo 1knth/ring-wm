@@ -72,15 +72,26 @@ struct IntRect: Equatable, Sendable {
 func splitSizes(percents: [Double], total: Int) -> [Int] {
     let count = percents.count
     guard count > 0 else { return [] }
+    if count == 1 { return [total] }
 
-    var shares = percents.map { $0 > 0 && $0.isFinite ? $0 : 1 / Double(count) }
-    let sum = shares.reduce(0, +)
-    if abs(sum - 1) > 1e-9 {
-        shares = shares.map { $0 / sum }
+    let fallback = 1 / Double(count)
+    var sum = 0.0
+    for percent in percents {
+        sum += (percent > 0 && percent.isFinite) ? percent : fallback
+    }
+    let scale = abs(sum - 1) > 1e-9 ? (1.0 / sum) : 1.0
+    let totalDouble = Double(total)
+
+    var sizes: [Int] = []
+    sizes.reserveCapacity(count)
+    var assigned = 0
+    for percent in percents {
+        let share = ((percent > 0 && percent.isFinite) ? percent : fallback) * scale
+        let size = Int((share * totalDouble).rounded(.toNearestOrAwayFromZero))
+        sizes.append(size)
+        assigned += size
     }
 
-    var sizes = shares.map { Int(($0 * Double(total)).rounded(.toNearestOrAwayFromZero)) }
-    var assigned = sizes.reduce(0, +)
     let step = assigned < total ? 1 : -1
     while assigned != total {
         for index in 0..<count where assigned != total {

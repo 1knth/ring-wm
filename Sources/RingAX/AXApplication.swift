@@ -44,6 +44,10 @@ public final class AXApplication: @unchecked Sendable {
     var tracked: [CGWindowID: AXUIElement] = [:]
     var writes = PendingWrites<Completion<AXFrameResult>>()
     var drainScheduled = false
+    var pendingUrgentWork = 0
+    var pendingTracks: [(CGWindowID, AXUIElement)] = []
+    var pendingRemovals: [(AXObserver, AXUIElement)] = []
+    var housekeepingScheduled = false
     var counters = AXStatistics()
     /// Set on the worker once every application notification is registered; cleared by `stop` and `terminate`.
     var observer: AXObserver?
@@ -56,6 +60,7 @@ public final class AXApplication: @unchecked Sendable {
     var lastFullSweepAt: UInt64?
     /// Enhanced User Interface was on, is off for frame writes, and has to be turned on again.
     var owesEnhancedUI = false
+    var enhancedUICheckedInBurst = false
     var enhancedUIRetryScheduled = false
     /// An observer that is being registered, kept between attempts.
     var candidateObserver: AXObserver?
@@ -153,6 +158,51 @@ public final class AXApplication: @unchecked Sendable {
         }
     }
 
+    public func describeWindowsForWM(
+        _ windows: [CGWindowID],
+        checkFullScreenButton: Bool = true,
+        completion: @escaping @MainActor ([CGWindowID: Result<AXWindowFacts, AXFailure>]) -> Void
+    ) {
+        let requestedAt = uptimeNanoseconds()
+        lock.withLock { pendingUrgentWork += 1 }
+        queue.async { [self] in
+            defer {
+                let runHousekeeping = lock.withLock { () -> Bool in
+                    pendingUrgentWork -= 1
+                    return pendingUrgentWork == 0 && writes.isEmpty && (!pendingTracks.isEmpty || !pendingRemovals.isEmpty)
+                }
+                if runHousekeeping { scheduleHousekeeping() }
+            }
+            var results: [CGWindowID: Result<AXWindowFacts, AXFailure>] = [:]
+            var toTrack: [(CGWindowID, AXUIElement)] = []
+            switch lock.withLock({ phase }) {
+            case .stopped: return
+            case .terminated:
+                for window in windows { results[window] = .failure(.applicationTerminated) }
+            case .running:
+                let unknown = lock.withLock { Set(windows.filter { elements[$0] == nil }) }
+                let located = attempt(requestedAt: requestedAt) {
+                    if !unknown.isEmpty { try self.locate(unknown) }
+                }
+                for window in windows {
+                    results[window] = located.flatMap { _ in
+                        self.attempt(requestedAt: requestedAt) {
+                            try self.withElement(window, alreadyLocated: true) { element in
+                                let facts = try self.describeForWM(window, element, checkFullScreenButton: checkFullScreenButton)
+                                toTrack.append((window, element))
+                                return facts
+                            }
+                        }
+                    }
+                }
+            }
+            deliver { completion(results) }
+            if !toTrack.isEmpty {
+                enqueueHousekeepingTracks(toTrack)
+            }
+        }
+    }
+
     /// The window the app would give the keyboard to. Nil when it has none.
     public func focusedWindow(completion: @escaping Completion<CGWindowID?>) {
         submit(completion) { [self] in try windowID(named: kAXFocusedWindowAttribute) }
@@ -199,18 +249,15 @@ public final class AXApplication: @unchecked Sendable {
                 return (tracked.removeValue(forKey: window), self.observer)
             }
             guard let observed, let observer, lock.withLock({ phase == .running }) else { return }
-            removeWindowNotifications(observer, observed)
+            enqueueHousekeepingRemoval(observer, observed)
         }
     }
 
     // MARK: Frames
 
-    /// Moves and resizes a window: size, position, size, then reads the frame back.
-    ///
-    /// Requests are coalesced per window. If several arrive before the worker gets to the window, only the
-    /// newest is written and the others complete with `.superseded`.
-    public func setFrame(_ frame: CGRect, of window: CGWindowID, completion: Completion<AXFrameResult>? = nil) {
-        enqueue(.frame(frame), for: window, completion)
+    public func setFrame(_ frame: CGRect, of window: CGWindowID, currentFrame: CGRect? = nil,
+                         completion: Completion<AXFrameResult>? = nil) {
+        enqueue(.frame(frame, current: currentFrame), for: window, completion)
     }
 
     /// Moves a window without touching its size. Coalesced with `setFrame`: the newest request for a window
@@ -293,6 +340,8 @@ public final class AXApplication: @unchecked Sendable {
             guard phase != .stopped else { return (true, nil, []) }
             phase = .stopped
             _ = writes.takeAll()
+            pendingTracks.removeAll()
+            pendingRemovals.removeAll()
             defer { self.observer = nil }
             return (false, self.observer, Array(tracked.values))
         }
@@ -308,6 +357,8 @@ public final class AXApplication: @unchecked Sendable {
         let (observer, pending) = lock.withLock { () -> (AXObserver?, [Completion<AXFrameResult>]) in
             guard phase == .running else { return (nil, []) }
             phase = .terminated
+            pendingTracks.removeAll()
+            pendingRemovals.removeAll()
             defer { self.observer = nil }
             return (self.observer, writes.takeAll().compactMap(\.entry.completion))
         }

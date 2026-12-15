@@ -11,6 +11,16 @@ final class SkyLightServer: WindowServer {
     private let scheduler: Scheduler
     /// Full-screen Spaces as of the last look at the displays.
     private var fullscreenSpaces: Set<UInt64> = []
+    private var cachedFinderPID: Int32 = 0
+    private var cachedDesktops: [(id: UInt32, bounds: CGRect)] = []
+    private var cachedDisplayKeys: [String] = []
+
+    private static let wantedEventKinds: [RNEventKind] = [
+        .windowClose, .windowMove, .windowResize, .windowLevel,
+        .windowUnhide, .windowHide, .windowCreate, .windowDestroy,
+        .spaceCreated, .spaceDestroyed, .spaceChange, .frontAppChange,
+        .missionControlEnter,
+    ]
 
     init(scheduler: Scheduler) {
         self.scheduler = scheduler
@@ -24,10 +34,12 @@ final class SkyLightServer: WindowServer {
     /// Starts WindowServer notifications. False when none could be registered.
     func start() -> Bool {
         let context = Unmanaged.passUnretained(self).toOpaque()
-        let status = rn_events_start({ event, context in
-            guard let context else { return }
-            Unmanaged<SkyLightServer>.fromOpaque(context).takeUnretainedValue().handle(event.pointee)
-        }, context)
+        let status = Self.wantedEventKinds.withUnsafeBufferPointer { kinds in
+            rn_events_start_filtered({ event, context in
+                guard let context else { return }
+                Unmanaged<SkyLightServer>.fromOpaque(context).takeUnretainedValue().handle(event.pointee)
+            }, context, kinds.baseAddress, kinds.count)
+        }
         return status == .success
     }
 
@@ -43,7 +55,7 @@ final class SkyLightServer: WindowServer {
         switch event.kind {
         case .windowCreate:
             onEvent?(.windowAppeared(event.windowID, pid: event.pid))
-        case .windowDestroy, .windowClose, .windowHide, .windowUnhide, .windowReorder, .windowLevel:
+        case .windowDestroy, .windowClose, .windowHide, .windowUnhide, .windowLevel:
             onEvent?(.windowsChanged)
         case .windowMove, .windowResize:
             onEvent?(.frameChanged(event.windowID))
@@ -80,6 +92,11 @@ final class SkyLightServer: WindowServer {
                                  shown: display.currentSpaceID, spaces: spaces)
         }
         fullscreenSpaces = Set(displays.flatMap(\.spaces).filter { $0.kind == .fullscreen }.map(\.id))
+        let displayKeys = displays.map(\.uuid)
+        if displayKeys != cachedDisplayKeys {
+            cachedDisplayKeys = displayKeys
+            cachedDesktops = []
+        }
         return displays
     }
 
@@ -155,25 +172,23 @@ final class SkyLightServer: WindowServer {
                     isDocument: info.isDocument, isVisible: info.isVisible, isMinimized: info.isMinimized,
                     isAppHidden: info.isAppHidden, spaceID: info.spaceID,
                     isOnFullscreenSpace: fullscreenSpaces.contains(info.spaceID),
-                    // A window on a Space that is slid away is reported moved by the slide.
-                    frame: StageGeometry.actual(info.frame))
+                    frame: StageGeometry.actual(info.frame),
+                    cornerRadius: CGFloat(info.cornerRadius))
     }
 
     func windows(known: Set<UInt32>) -> [UInt32: ServerFacts]? {
-        var list = RNWindowIDList()
-        var ids = known
-        if rn_copy_all_space_windows(0, [.minimized, .appHidden, .orderedOut], &list) == .success {
-            ids.formUnion(UnsafeBufferPointer(start: list.ids, count: list.count))
-            rn_window_id_list_free(&list)
+        let extra = Array(known)
+        var list = RNWindowInfoList()
+        let status: RNStatus = extra.withUnsafeBufferPointer { buffer in
+            rn_copy_all_window_infos(0, [.minimized, .appHidden, .orderedOut], buffer.baseAddress, buffer.count, &list)
         }
-        guard !ids.isEmpty else { return [:] }
-        let ordered = Array(ids)
-        var infos = [RNWindowInfo](repeating: RNWindowInfo(), count: ordered.count)
-        // No answer is not "no windows": the caller keeps what it knows and looks again.
-        guard rn_copy_window_infos(ordered, ordered.count, &infos) == .success else { return nil }
+        guard status == .success else { return nil }
+        defer { rn_window_info_list_free(&list) }
         var result: [UInt32: ServerFacts] = [:]
-        result.reserveCapacity(ordered.count)
-        for (id, info) in zip(ordered, infos) where info.exists { result[id] = facts(info) }
+        result.reserveCapacity(list.count)
+        for info in UnsafeBufferPointer(start: list.infos, count: list.count) where info.exists {
+            result[info.windowID] = facts(info)
+        }
         return result
     }
 
@@ -183,11 +198,14 @@ final class SkyLightServer: WindowServer {
     }
 
     func windows(of pid: Int32) -> [UInt32: ServerFacts] {
-        var list = RNWindowIDList()
-        guard rn_copy_all_space_windows(pid, [.anyKind], &list) == .success else { return [:] }
-        defer { rn_window_id_list_free(&list) }
+        var list = RNWindowInfoList()
+        guard rn_copy_all_window_infos(pid, [.anyKind], nil, 0, &list) == .success else { return [:] }
+        defer { rn_window_info_list_free(&list) }
         var result: [UInt32: ServerFacts] = [:]
-        for id in UnsafeBufferPointer(start: list.ids, count: list.count) { result[id] = facts(id) }
+        result.reserveCapacity(list.count)
+        for info in UnsafeBufferPointer(start: list.infos, count: list.count) where info.exists {
+            result[info.windowID] = facts(info)
+        }
         return result
     }
 
@@ -220,22 +238,22 @@ final class SkyLightServer: WindowServer {
         if status != .success { Log.debug("focus \(window) of \(pid) failed: status \(status.rawValue)") }
     }
 
-    private var finder: NSRunningApplication? {
-        NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first
+    func desktopPID() -> Int32 {
+        if cachedFinderPID > 0, kill(cachedFinderPID, 0) == 0 {
+            return cachedFinderPID
+        }
+        let pid = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first?.processIdentifier ?? 0
+        if pid != cachedFinderPID {
+            cachedFinderPID = pid
+            cachedDesktops = []
+        }
+        return pid
     }
 
-    func desktopPID() -> Int32 { finder?.processIdentifier ?? 0 }
-
-    /// The Finder draws each screen's desktop in a window of its own, at the desktop icon level. Making that
-    /// window key puts the Finder in front with the desktop focused and none of its windows key (measured on
-    /// macOS 15.7.7: the Finder's focused window is then the desktop's scroll area). Fronting the Finder without
-    /// naming a window is not enough: it makes the Finder's last window key, wherever that window is.
-    func focusDesktop(ofScreen frame: CGRect) {
-        guard let finder else { return }
-        let pid = finder.processIdentifier
+    private func queryDesktopWindows(pid: Int32) -> [(id: UInt32, bounds: CGRect)] {
         let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
         let level = Int(CGWindowLevelForKey(.desktopIconWindow))
-        let desktops = list.compactMap { entry -> (id: UInt32, bounds: CGRect)? in
+        return list.compactMap { entry -> (id: UInt32, bounds: CGRect)? in
             guard (entry[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid,
                   (entry[kCGWindowLayer as String] as? NSNumber)?.intValue == level,
                   let id = (entry[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
@@ -243,9 +261,21 @@ final class SkyLightServer: WindowServer {
                   let bounds = CGRect(dictionaryRepresentation: dictionary as CFDictionary) else { return nil }
             return (id, bounds)
         }
-        // The desktop window of the screen asked for, else any.
+    }
+
+    func focusDesktop(ofScreen frame: CGRect) {
+        let pid = desktopPID()
+        guard pid > 0 else { return }
+        if cachedDesktops.isEmpty {
+            cachedDesktops = queryDesktopWindows(pid: pid)
+        }
         let center = CGPoint(x: frame.midX, y: frame.midY)
-        guard let desktop = desktops.first(where: { $0.bounds.contains(center) }) ?? desktops.first else { return }
+        if let desktop = cachedDesktops.first(where: { $0.bounds.contains(center) }) ?? cachedDesktops.first,
+           rn_focus_window_without_raise(pid, desktop.id, 0) == .success {
+            return
+        }
+        cachedDesktops = queryDesktopWindows(pid: pid)
+        guard let desktop = cachedDesktops.first(where: { $0.bounds.contains(center) }) ?? cachedDesktops.first else { return }
         let status = rn_focus_window_without_raise(pid, desktop.id, 0)
         if status != .success { Log.debug("focusing the desktop failed: status \(status.rawValue)") }
     }

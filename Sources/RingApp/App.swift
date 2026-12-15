@@ -140,12 +140,16 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
     private var signals: [DispatchSourceSignal] = []
     private var pendingSave: ScheduledWork?
     private var tapRetry: ScheduledWork?
-    /// The event tap is off for want of Accessibility, and the log has said so.
     private var tapWaits = false
     private var isShuttingDown = false
-    /// What waits for the windows to be put back on the way out. See `leave`.
     private var leaving: [() -> Void] = []
     private var hasLeft = false
+    private var activity: NSObjectProtocol?
+    private var statusRefreshScheduled = false
+    private let saveQueue = DispatchQueue(label: "ring.state.save", qos: .utility)
+    private var cachedTilerWarning: String?
+    private var tilerCheckedAt: TimeInterval = -.infinity
+    private var tilerCheckInFlight = false
 
     init(configPath: String?, replace: Bool = false) {
         self.configPath = configPath
@@ -174,6 +178,10 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
 
     private func start() {
         guard wm == nil else { return }
+        activity = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
+            reason: "Window management"
+        )
         server = SkyLightServer(scheduler: scheduler)
         accessibility = AXBridge(scheduler: scheduler)
         overlays = OverlayBridge()
@@ -213,7 +221,9 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         wm.start(restored: restoredState())
         keepTap()
         watchTheSystem()
-        applyStartAtLogin(loaded.config.startAtLogin)
+        let startAtLogin = loaded.config.startAtLogin
+        DispatchQueue.global(qos: .utility).async { applyStartAtLogin(startAtLogin) }
+        refreshTilerWarning()
 
         // Taking over is a restart to everything outside: what `exec` started is already running.
         let restarted = ProcessInfo.processInfo.environment[Self.restartMarker] != nil || tookOver
@@ -261,10 +271,11 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
             self.relay.bindingRan(binding)
             _ = self.engine.run(binding.commands)
             Trace.mark("command")
+            self.wm.commitIfNeeded()
         }
         wm.onTreeEvents = { [unowned self] events in self.relay.relay(events) }
         wm.onCommit = { [unowned self] in
-            self.statusItem?.refresh()
+            self.scheduleStatusRefresh()
             self.scheduleSave()
             Trace.mark("menu")
         }
@@ -331,13 +342,11 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
             self.wm.scheduleSync()
         }
         watch(NSWorkspace.didTerminateApplicationNotification) { [unowned self] _ in self.wm.scheduleSync() }
-        watch(NSWorkspace.didActivateApplicationNotification) { [unowned self] _ in self.wm.scheduleFocusCheck() }
+        watch(NSWorkspace.didActivateApplicationNotification) { [unowned self] _ in self.wm.scheduleFocusCheck(appLevel: true) }
         watch(NSWorkspace.didHideApplicationNotification) { [unowned self] _ in self.wm.scheduleSync() }
         watch(NSWorkspace.didUnhideApplicationNotification) { [unowned self] _ in self.wm.scheduleSync() }
         watch(NSWorkspace.activeSpaceDidChangeNotification) { [unowned self] _ in
-            self.wm.refreshSpaces()
-            self.wm.scheduleSync()
-            self.wm.scheduleCommit()
+            self.wm.handleSpacesChanged()
         }
         watch(NSWorkspace.didWakeNotification) { [unowned self] _ in self.wm.displaysChanged() }
     }
@@ -399,18 +408,34 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         }
     }
 
+    private func scheduleStatusRefresh() {
+        guard !statusRefreshScheduled else { return }
+        statusRefreshScheduled = true
+        scheduler.soon { [weak self] in
+            guard let self else { return }
+            self.statusRefreshScheduled = false
+            self.statusItem?.refresh()
+        }
+    }
+
     private func scheduleSave() {
         guard pendingSave == nil, !isShuttingDown else { return }
         pendingSave = scheduler.after(1) { [weak self] in
             self?.pendingSave = nil
-            self?.save()
+            self?.save(synchronous: false)
         }
     }
 
-    private func save() {
+    private func save(synchronous: Bool = true) {
         guard let session = Session.identity(), wm != nil else { return }
-        stateFile.save(SavedState(session: session, tree: RingRender.snapshot(of: wm.tree), stages: wm.stages,
-                                  parked: wm.parked.mapValues(SavedParked.init), hints: wm.suspendHints, mode: input.mode))
+        let state = SavedState(session: session, tree: RingRender.snapshot(of: wm.tree), stages: wm.stages,
+                               parked: wm.parked.mapValues(SavedParked.init), hints: wm.suspendHints, mode: input.mode)
+        if synchronous {
+            saveQueue.sync { _ = self.stateFile.save(state) }
+        } else {
+            let file = stateFile
+            saveQueue.async { _ = file.save(state) }
+        }
     }
 
     // MARK: Reload, restart, exit
@@ -422,7 +447,8 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         relay.cancelWaiting()
         relay.hooks = new.config.eventHooks
         wm.apply(new)
-        applyStartAtLogin(new.config.startAtLogin)
+        let startAtLogin = new.config.startAtLogin
+        DispatchQueue.global(qos: .utility).async { applyStartAtLogin(startAtLogin) }
         statusItem.refresh()
         Log.info("config reloaded: \(new.errors.count) errors, \(new.warnings.count) warnings")
         // As in i3, a config with errors still loads what it could; the errors are shown, not returned.
@@ -532,16 +558,34 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
 
     private var checkedWarnings: (at: TimeInterval, warnings: [String])?
 
-    /// What the menu warns about. Finding out asks the system about every process, and the answer rarely
-    /// changes, so it is looked up again only after a while: the menu bar item is redrawn after every commit.
+    private func refreshTilerWarning() {
+        guard !tilerCheckInFlight else { return }
+        tilerCheckInFlight = true
+        tilerCheckedAt = scheduler.now
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let found = OtherTilers.warning()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.tilerCheckInFlight = false
+                if self.cachedTilerWarning != found {
+                    self.cachedTilerWarning = found
+                    self.checkedWarnings = nil
+                    self.scheduleStatusRefresh()
+                }
+            }
+        }
+    }
+
     private func warnings() -> [String] {
-        if let checked = checkedWarnings, scheduler.now - checked.at < 10 { return checked.warnings }
+        let now = scheduler.now
+        if now - tilerCheckedAt >= 10 { refreshTilerWarning() }
+        if let checked = checkedWarnings, now - checked.at < 10 { return checked.warnings }
         var warnings: [String] = []
         if !accessibility.isTrusted { warnings.append("Accessibility is not granted: ring cannot move windows") }
         if !input.isRunning { warnings.append("Key bindings are off until Accessibility is granted") }
         if input.isSecureInput { warnings.append("A password field has the keyboard: key bindings are off for now") }
-        if let tilers = OtherTilers.warning() { warnings.append(tilers) }
-        checkedWarnings = (scheduler.now, warnings)
+        if let tilers = cachedTilerWarning { warnings.append(tilers) }
+        checkedWarnings = (now, warnings)
         return warnings
     }
 
@@ -570,6 +614,10 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
 
     func flush() {
         wm.commit()
+    }
+
+    func flushIfNeeded() {
+        wm.commitIfNeeded()
     }
 
     func barConfig(id: String) -> [String: Any]? {

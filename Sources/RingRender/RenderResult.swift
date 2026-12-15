@@ -271,9 +271,29 @@ public struct RenderResult: Equatable, Sendable {
     /// What the mouse can hit, front to back, in the order of `stacking`.
     var regions: [HitRegion]
 
+    var placementIndex: [WindowID: Int] = [:]
+
+    public static func == (lhs: RenderResult, rhs: RenderResult) -> Bool {
+        lhs.windows == rhs.windows
+            && lhs.borders == rhs.borders
+            && lhs.stagedBorders == rhs.stagedBorders
+            && lhs.stagedTitleBars == rhs.stagedTitleBars
+            && lhs.titleBars == rhs.titleBars
+            && lhs.focusedWindow == rhs.focusedWindow
+            && lhs.stacking == rhs.stacking
+            && lhs.workspaceStacking == rhs.workspaceStacking
+            && lhs.outputs == rhs.outputs
+            && lhs.regions == rhs.regions
+    }
+
     /// The placement of a window, if the tree manages it.
     public func placement(of window: WindowID) -> WindowPlacement? {
-        windows.first { $0.window == window }
+        if !placementIndex.isEmpty {
+            guard let index = placementIndex[window], index < windows.count else { return nil }
+            let found = windows[index]
+            if found.window == window { return found }
+        }
+        return windows.first { $0.window == window }
     }
 
     /// The border of a window, if it has one and is visible.

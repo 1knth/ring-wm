@@ -2,6 +2,7 @@
 
 #import <os/lock.h>
 #import <pthread.h>
+#import <signal.h>
 
 // Notify procs as JankyBorders src/events.c registers them; Space created/destroyed and Mission Control as yabai.
 // The handler gets (type, data, length, context).
@@ -124,9 +125,20 @@ static void unregister_locked(void)
     registered = false;
 }
 
-RNStatus rn_events_start(RNEventCallback callback, void *context)
+static bool kind_requested(RNEventKind kind, const RNEventKind *kinds, size_t kindCount)
+{
+    if (!kinds) return true;
+    for (size_t i = 0; i < kindCount; i++) {
+        if (kinds[i] == kind) return true;
+    }
+    return false;
+}
+
+RNStatus rn_events_start_filtered(RNEventCallback callback, void *context,
+                                  const RNEventKind *kinds, size_t kindCount)
 {
     if (!callback) return RNStatusInvalidArgument;
+    if (kindCount && !kinds) return RNStatusInvalidArgument;
     const RNFunctions *f = rn_fn();
     if (!f->SLSRegisterNotifyProc) return RNStatusUnavailable;
 
@@ -138,9 +150,9 @@ RNStatus rn_events_start(RNEventCallback callback, void *context)
     pthread_mutex_lock(&registrationLock);
     RNStatus status = RNStatusSuccess;
     if (!registered) {
-        // Each kind on its own: one a later macOS refuses must not cost the others.
         size_t accepted = 0;
         for (size_t i = 0; i < kNotifyKindCount; i++) {
+            if (!kind_requested(kNotifyKinds[i], kinds, kindCount)) continue;
             if (!kindRegistered[i]) {
                 kindRegistered[i] = f->SLSRegisterNotifyProc(notify_handler, kNotifyKinds[i], NULL) == kCGErrorSuccess;
             }
@@ -151,7 +163,8 @@ RNStatus rn_events_start(RNEventCallback callback, void *context)
         } else {
             registered = true;
             int32_t cid = rn_main_connection();
-            if (!connectionRegistered && cid && f->SLSRegisterConnectionNotifyProc
+            if (kind_requested(RNEventKindMissionControlEnter, kinds, kindCount)
+                && !connectionRegistered && cid && f->SLSRegisterConnectionNotifyProc
                 && f->SLSRegisterConnectionNotifyProc(cid, connection_handler, RNEventKindMissionControlEnter, NULL) == kCGErrorSuccess) {
                 connectionRegistered = true;
                 registeredConnection = cid;
@@ -167,6 +180,11 @@ RNStatus rn_events_start(RNEventCallback callback, void *context)
         os_unfair_lock_unlock(&callbackLock);
     }
     return status;
+}
+
+RNStatus rn_events_start(RNEventCallback callback, void *context)
+{
+    return rn_events_start_filtered(callback, context, NULL, 0);
 }
 
 void rn_events_stop(void)
@@ -217,8 +235,81 @@ RNStatus rn_events_watch_windows(const uint32_t *windowIDs, size_t count)
 // The Dock's level for the full-display window it shows behind Mission Control (kCGDockWindowLevel is 20).
 static const int32_t kMissionControlWindowLevel = 18;
 
+static os_unfair_lock dockCacheLock = OS_UNFAIR_LOCK_INIT;
+static pid_t cachedDockPid = 0;
+static int32_t cachedDockConn = 0;
+
+static int32_t dock_connection(bool refresh)
+{
+    os_unfair_lock_lock(&dockCacheLock);
+    pid_t pid = cachedDockPid;
+    int32_t conn = cachedDockConn;
+    os_unfair_lock_unlock(&dockCacheLock);
+
+    if (!refresh && pid > 0 && conn != 0 && kill(pid, 0) == 0) {
+        return conn;
+    }
+
+    @autoreleasepool {
+        NSArray<NSRunningApplication *> *docks = [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.dock"];
+        pid = docks.count ? docks.firstObject.processIdentifier : 0;
+        conn = pid > 0 ? rn_connection_for_pid(pid) : 0;
+    }
+    os_unfair_lock_lock(&dockCacheLock);
+    cachedDockPid = pid;
+    cachedDockConn = conn;
+    os_unfair_lock_unlock(&dockCacheLock);
+    return conn;
+}
+
+static bool mission_control_fast(int32_t cid, int32_t dockConn, const RNOptionalFunctions *opt, bool *ok)
+{
+    *ok = false;
+    int32_t count = 0;
+    if (opt->SLSGetOnScreenWindowCount(cid, dockConn, &count) != kCGErrorSuccess) return false;
+    *ok = true;
+    if (count <= 0) return false;
+    uint32_t stack[128];
+    uint32_t *list = count <= 128 ? stack : malloc((size_t)count * sizeof(uint32_t));
+    if (!list) {
+        *ok = false;
+        return false;
+    }
+    int32_t outCount = 0;
+    bool showing = false;
+    if (opt->SLSGetOnScreenWindowList(cid, dockConn, count, list, &outCount) == kCGErrorSuccess) {
+        for (int32_t i = 0; i < outCount; i++) {
+            int32_t level = 0;
+            if (opt->SLSGetWindowLevel(cid, list[i], &level) == kCGErrorSuccess && level == kMissionControlWindowLevel) {
+                showing = true;
+                break;
+            }
+        }
+    } else {
+        *ok = false;
+    }
+    if (list != stack) free(list);
+    return showing;
+}
+
 bool rn_mission_control_is_showing(void)
 {
+    const RNOptionalFunctions *opt = rn_opt_fn();
+    int32_t cid = rn_main_connection();
+    if (cid && opt->SLSGetOnScreenWindowCount && opt->SLSGetOnScreenWindowList && opt->SLSGetWindowLevel) {
+        int32_t dockConn = dock_connection(false);
+        if (dockConn) {
+            bool ok = false;
+            bool showing = mission_control_fast(cid, dockConn, opt, &ok);
+            if (ok) return showing;
+            dockConn = dock_connection(true);
+            if (dockConn) {
+                showing = mission_control_fast(cid, dockConn, opt, &ok);
+                if (ok) return showing;
+            }
+        }
+    }
+
     @autoreleasepool {
         NSArray<NSRunningApplication *> *docks = [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.dock"];
         if (!docks.count) return false;

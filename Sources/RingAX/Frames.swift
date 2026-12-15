@@ -37,7 +37,9 @@ extension AXApplication {
             return (window, entry)
         }
         guard let (window, entry) = next else {
+            enhancedUICheckedInBurst = false
             restoreEnhancedUI()
+            scheduleHousekeepingIfPending()
             return
         }
         let result = attempt(requestedAt: entry.requestedAt) { try write(entry.target, to: window) }
@@ -52,29 +54,82 @@ extension AXApplication {
         if more {
             queue.async { [self] in drainOne() }
         } else {
+            enhancedUICheckedInBurst = false
             restoreEnhancedUI()
+            scheduleHousekeepingIfPending()
         }
     }
+
+    private static func approx(_ a: CGFloat, _ b: CGFloat) -> Bool { abs(a - b) <= 0.5 }
+    private static func approx(_ a: CGPoint, _ b: CGPoint) -> Bool { approx(a.x, b.x) && approx(a.y, b.y) }
+    private static func approx(_ a: CGSize, _ b: CGSize) -> Bool { approx(a.width, b.width) && approx(a.height, b.height) }
 
     private func write(_ target: WriteTarget, to window: CGWindowID) throws -> AXFrameResult {
         try withElement(window) { element in
             try suspendEnhancedUI()
             lock.withLock { counters.frameWrites += 1 }
             switch target {
-            case .frame(let frame):
-                // The first size lets a window near a screen edge move; the second restores a size the move
-                // clamped. Refusals are not failures: the frame read back says what the window did.
-                let size = AXCalls.value(frame.size)
-                try calls.set(element, kAXSizeAttribute, size)
-                try calls.set(element, kAXPositionAttribute, AXCalls.value(frame.origin))
-                try calls.set(element, kAXSizeAttribute, size)
-                return AXFrameResult(windowID: window, requested: frame, actual: try readFrame(element))
+            case .frame(let frame, let current):
+                let actual = try applyFrame(frame, current: current, to: element)
+                return AXFrameResult(windowID: window, requested: frame, actual: actual)
             case .position(let origin):
                 try calls.set(element, kAXPositionAttribute, AXCalls.value(origin))
                 let actual = try readFrame(element)
                 return AXFrameResult(windowID: window, requested: CGRect(origin: origin, size: actual.size), actual: actual)
             }
         }
+    }
+
+    private func applyFrame(_ frame: CGRect, current: CGRect?, to element: AXUIElement) throws -> CGRect {
+        let sizeVal = AXCalls.value(frame.size)
+        let posVal = AXCalls.value(frame.origin)
+        if let current, current.width > 0, current.height > 0 {
+            let sameSize = Self.approx(current.size, frame.size)
+            let sameOrigin = Self.approx(current.origin, frame.origin)
+            if sameSize && !sameOrigin {
+                try calls.set(element, kAXPositionAttribute, posVal)
+                var actual = try readFrame(element)
+                if !Self.approx(actual.size, frame.size) || !Self.approx(actual.origin, frame.origin) {
+                    if !Self.approx(actual.size, frame.size) { try calls.set(element, kAXSizeAttribute, sizeVal) }
+                    if !Self.approx(actual.origin, frame.origin) {
+                        try calls.set(element, kAXPositionAttribute, posVal)
+                        try calls.set(element, kAXSizeAttribute, sizeVal)
+                    }
+                    actual = try readFrame(element)
+                }
+                return actual
+            }
+            if sameOrigin && !sameSize {
+                try calls.set(element, kAXSizeAttribute, sizeVal)
+                var actual = try readFrame(element)
+                if !Self.approx(actual.origin, frame.origin) {
+                    try calls.set(element, kAXPositionAttribute, posVal)
+                    try calls.set(element, kAXSizeAttribute, sizeVal)
+                    actual = try readFrame(element)
+                }
+                return actual
+            }
+            if frame.width >= current.width - 0.5 && frame.height >= current.height - 0.5 {
+                try calls.set(element, kAXPositionAttribute, posVal)
+                try calls.set(element, kAXSizeAttribute, sizeVal)
+                var actual = try readFrame(element)
+                if !Self.approx(actual.origin, frame.origin) {
+                    try calls.set(element, kAXSizeAttribute, sizeVal)
+                    try calls.set(element, kAXPositionAttribute, posVal)
+                    try calls.set(element, kAXSizeAttribute, sizeVal)
+                    actual = try readFrame(element)
+                }
+                return actual
+            }
+        }
+        try calls.set(element, kAXSizeAttribute, sizeVal)
+        try calls.set(element, kAXPositionAttribute, posVal)
+        var actual = try readFrame(element)
+        if actual.width < frame.width - 0.5 || actual.height < frame.height - 0.5 {
+            try calls.set(element, kAXSizeAttribute, sizeVal)
+            actual = try readFrame(element)
+        }
+        return actual
     }
 
     func readFrame(_ element: AXUIElement) throws -> CGRect {
@@ -87,13 +142,10 @@ extension AXApplication {
 
     // MARK: Enhanced User Interface
 
-    /// Turns Enhanced User Interface off for the writes that follow, when the app has it on and no assistive
-    /// technology needs it. With it on, apps animate frame changes and fight writes that arrive mid-animation.
     private func suspendEnhancedUI() throws {
-        guard !owesEnhancedUI, !assistiveTechnologyIsRunning() else { return }
+        guard !owesEnhancedUI, !enhancedUICheckedInBurst, !assistiveTechnologyIsRunning() else { return }
+        enhancedUICheckedInBurst = true
         guard try calls.value(application, AXAttribute.enhancedUserInterface) as? Bool == true else { return }
-        // AppKit answers this write with `.notImplemented` and applies it all the same, so the answer says
-        // nothing. The attribute was on, so turning it back on afterwards is right whatever the write did.
         try calls.set(application, AXAttribute.enhancedUserInterface, kCFBooleanFalse)
         owesEnhancedUI = true
         lock.withLock { counters.enhancedUISuspensions += 1 }

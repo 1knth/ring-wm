@@ -111,7 +111,13 @@ public final class Tree {
     /// The workspace `workspace back_and_forth` returns to.
     public var previousWorkspaceName: String?
 
+    private struct WeakCon {
+        weak var value: Con?
+    }
+
     private var nextID: ConID = 1
+    private var conByID: [ConID: WeakCon] = [:]
+    private var conByWindow: [WindowID: WeakCon] = [:]
 
     /// An empty tree: the root, the internal output and its scratchpad workspace.
     public init(settings: TreeSettings = TreeSettings()) {
@@ -136,7 +142,12 @@ public final class Tree {
     /// A new container with a fresh id, attached to nothing.
     public func makeCon(_ kind: Con.Kind, layout: Layout = .splith) -> Con {
         defer { nextID += 1 }
-        return Con(id: nextID, kind: kind, layout: layout)
+        let con = Con(id: nextID, kind: kind, layout: layout)
+        if conByID.count > 256 {
+            conByID = conByID.filter { $0.value.value != nil }
+        }
+        conByID[con.id] = WeakCon(value: con)
+        return con
     }
 
     /// Makes sure ids handed out from now on are above `id`. For restoring a saved tree.
@@ -152,15 +163,69 @@ public final class Tree {
     }
 
     /// Every workspace on a real output, in output order then child order.
-    public var workspaces: [Con] { outputs.flatMap { $0.nodes.filter { $0.kind == .workspace } } }
+    public var workspaces: [Con] {
+        var result: [Con] = []
+        for output in root.nodes where output.kind == .output && !output.isInternal {
+            for child in output.nodes where child.kind == .workspace {
+                result.append(child)
+            }
+        }
+        return result
+    }
 
     /// Every container in the tree, the root included.
     public var allCons: [Con] { [root] + root.descendants }
 
-    public func con(id: ConID) -> Con? { allCons.first { $0.id == id } }
+    public func con(id: ConID) -> Con? {
+        if id == root.id { return root }
+        if let entry = conByID[id] {
+            if let hit = entry.value, hit.id == id, hit.isDescendant(of: root) {
+                return hit
+            }
+            conByID.removeValue(forKey: id)
+        }
+        guard let found = findCon(id: id, in: root) else { return nil }
+        conByID[id] = WeakCon(value: found)
+        return found
+    }
 
     /// The leaf holding the window, wherever it is, the scratchpad included.
-    public func con(window: WindowID) -> Con? { allCons.first { $0.window?.id == window } }
+    public func con(window: WindowID) -> Con? {
+        if let entry = conByWindow[window] {
+            if let hit = entry.value, hit.window?.id == window, hit.isDescendant(of: root) {
+                return hit
+            }
+            conByWindow.removeValue(forKey: window)
+        }
+        guard let found = findCon(window: window, in: root) else { return nil }
+        if conByWindow.count > 256 {
+            conByWindow = conByWindow.filter { $0.value.value != nil }
+        }
+        conByWindow[window] = WeakCon(value: found)
+        return found
+    }
+
+    private func findCon(id: ConID, in con: Con) -> Con? {
+        if con.id == id { return con }
+        for child in con.nodes {
+            if let found = findCon(id: id, in: child) { return found }
+        }
+        for child in con.floatingNodes {
+            if let found = findCon(id: id, in: child) { return found }
+        }
+        return nil
+    }
+
+    private func findCon(window: WindowID, in con: Con) -> Con? {
+        if con.window?.id == window { return con }
+        for child in con.nodes {
+            if let found = findCon(window: window, in: child) { return found }
+        }
+        for child in con.floatingNodes {
+            if let found = findCon(window: window, in: child) { return found }
+        }
+        return nil
+    }
 
     /// The visible workspace of an output container: the first workspace in its focus order.
     public func visibleWorkspace(of output: Con) -> Con? { output.focusOrder.first { $0.kind == .workspace } }

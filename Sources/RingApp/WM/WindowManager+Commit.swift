@@ -91,14 +91,15 @@ extension WindowManager {
         for space in plan.moves.keys.sorted() {
             guard let windows = plan.moves[space], server.move(windows, toSpace: space) else { continue }
             Log.debug("Space \(space) gets windows \(windows)")
-            for id in windows { records[id]?.facts.spaceID = space }
+            for id in windows {
+                records[id]?.facts.spaceID = space
+                movedToVerify[id] = space
+            }
             moved = true
         }
         if moved {
-            // The move is carried out by WindowServer after the call returns. Look again shortly: a window that
-            // did not arrive is moved by the next commit.
             verification?.cancel()
-            verification = scheduler.after(0.05) { [weak self] in self?.scheduleSync() }
+            verification = scheduler.after(0.05) { [weak self] in self?.verifyMovedWindows() }
         }
         if usesSpaces { directStages(directions) }
         Trace.mark("stages")
@@ -113,7 +114,7 @@ extension WindowManager {
 
     func write(_ frame: CGRect, to record: WindowRecord) {
         let id = record.id
-        apps.setFrame(id, pid: record.pid, to: frame) { [weak self] actual in
+        apps.setFrame(id, pid: record.pid, to: frame, current: record.facts.frame) { [weak self] actual in
             guard let self else { return }
             if let actual {
                 self.ledger.wrote(id, requested: frame, actual: actual)
@@ -132,39 +133,59 @@ extension WindowManager {
 
     // MARK: Borders and title bars
 
+    private func verifyMovedWindows() {
+        verification = nil
+        guard isRunning, !movedToVerify.isEmpty else { return }
+        let pending = movedToVerify
+        movedToVerify.removeAll()
+        for (id, expected) in pending {
+            guard let record = records[id], record.stage == .managed else { continue }
+            guard let actual = server.facts(id), actual.spaceID == expected else {
+                scheduleSync()
+                return
+            }
+        }
+    }
+
     private func draw(_ result: RenderResult) {
-        let radius: (UInt32) -> CGFloat = { [weak self] window in
-            guard let self, let record = self.records[window] else { return 0 }
-            if let radius = record.cornerRadius { return radius }
-            let radius = self.server.cornerRadius(window)
-            record.cornerRadius = radius
-            return radius
-        }
-        var borders = Drawings.borders(result, theme: theme, radius: radius)
-        var titleBars = Drawings.titleBars(result, theme: theme)
-        // A workspace on a Space of its own keeps its borders and title bars there: they come and go with the
-        // Space, and a switch draws nothing.
+        let hasAnyDecorations = !result.borders.isEmpty || !result.titleBars.isEmpty
+            || (usesStages && (!result.stagedBorders.isEmpty || !result.stagedTitleBars.isEmpty))
         overlays.pinsToSpaces = usesStages
-        if usesStages {
-            var staged: [UInt32: Bool] = [:]
-            for placement in result.windows { staged[placement.window] = placement.workspace.map { stages.stage[$0] != nil } ?? false }
-            borders += Drawings.stagedBorders(result, theme: theme, radius: radius).filter { staged[$0.window] == true }
-            titleBars += Drawings.stagedTitleBars(result, theme: theme).filter { bar in bar.above.map { staged[$0] == true } ?? false }
+        var borders: [BorderDrawing] = []
+        var titleBars: [TitleBarDrawing] = []
+        if hasAnyDecorations {
+            let radius: (UInt32) -> CGFloat = { [weak self] window in
+                guard let self, let record = self.records[window] else { return 0 }
+                if let radius = record.cornerRadius { return radius }
+                let radius = record.facts.cornerRadius ?? self.server.cornerRadius(window)
+                record.cornerRadius = radius
+                return radius
+            }
+            borders = Drawings.borders(result, theme: theme, radius: radius)
+            titleBars = Drawings.titleBars(result, theme: theme)
+            if usesStages, !result.stagedBorders.isEmpty || !result.stagedTitleBars.isEmpty {
+                var staged: [UInt32: Bool] = [:]
+                staged.reserveCapacity(result.windows.count)
+                for placement in result.windows {
+                    staged[placement.window] = placement.workspace.map { stages.stage[$0] != nil } ?? false
+                }
+                if !result.stagedBorders.isEmpty {
+                    borders += Drawings.stagedBorders(result, theme: theme, radius: radius).filter { staged[$0.window] == true }
+                }
+                if !result.stagedTitleBars.isEmpty {
+                    titleBars += Drawings.stagedTitleBars(result, theme: theme).filter { bar in bar.above.map { staged[$0] == true } ?? false }
+                }
+            }
+            for index in borders.indices {
+                if let actual = ledger.settled(borders[index].window) { borders[index].frame = actual }
+            }
+            borders.removeAll { records[$0.window]?.isDragged == true }
+            for index in titleBars.indices where titleBars[index].isOnScreen {
+                guard let window = titleBars[index].window, let placement = result.placement(of: window), placement.isVisible,
+                      let actual = actualFrame(of: window) else { continue }
+                titleBars[index] = titleBars[index].fitted(to: actual, from: placement.frame)
+            }
         }
-        for index in borders.indices {
-            // Around the window as it is: an app that would not take the size asked keeps its own.
-            if let actual = ledger.settled(borders[index].window) { borders[index].frame = actual }
-        }
-        borders.removeAll { records[$0.window]?.isDragged == true }
-        // A window's own title bar is on the window as it is, too: under the user's hand while it is dragged.
-        for index in titleBars.indices where titleBars[index].isOnScreen {
-            guard let window = titleBars[index].window, let placement = result.placement(of: window), placement.isVisible,
-                  let actual = actualFrame(of: window) else { continue }
-            titleBars[index] = titleBars[index].fitted(to: actual, from: placement.frame)
-        }
-        // A border sits next to its window in the stacking order. That is put right again when the order of
-        // a workspace's windows changed since its borders were last drawn; a workspace that only came back on
-        // screen has them where they were.
         var restack = false
         for stacking in result.workspaceStacking where drawnStacking[stacking.workspace] != stacking.windows {
             drawnStacking[stacking.workspace] = stacking.windows
@@ -242,14 +263,26 @@ extension WindowManager {
         }
     }
 
-    /// Takes in where WindowServer has ring's own border and title bar windows. One that came on screen or
-    /// was moved a moment ago is not read yet: see `overlaySettle`.
-    func noteOverlaySpaces(_ decorations: [UInt32], in seen: [UInt32: ServerFacts]) {
+    func noteOverlaySpaces(_ decorations: [UInt32], in seen: [UInt32: ServerFacts]) -> Bool {
+        guard !decorations.isEmpty else { return false }
         let now = scheduler.now
+        var changed = false
         for id in decorations {
             if let readAfter = overlayPlaces[id]?.readAfter, now < readAfter { continue }
-            overlayPlaces[id] = OverlayPlace(space: seen[id]?.spaceID, readAfter: seen[id] == nil ? now + Self.overlaySettle : nil)
+            let next = OverlayPlace(space: seen[id]?.spaceID, readAfter: seen[id] == nil ? now + Self.overlaySettle : nil)
+            if overlayPlaces[id] != next {
+                overlayPlaces[id] = next
+                changed = true
+            }
         }
+        if !changed {
+            for window in overlays.windows {
+                if let wanted = wantedSpaces[window.target], let space = overlayPlaces[window.id]?.space, space != wanted {
+                    return true
+                }
+            }
+        }
+        return changed
     }
 
     // MARK: Frames that changed without ring

@@ -137,12 +137,8 @@ struct WindowDescription: Equatable {
 }
 
 enum AppEvent: Equatable {
-    /// The app's focused or main window changed, or the app was activated: look at who has focus.
-    case focusChanged(pid: Int32)
-    /// A window of the app was created, destroyed, minimized or restored, or the app was hidden, shown or
-    /// quit: look at the windows.
+    case focusChanged(pid: Int32, window: UInt32? = nil, appLevel: Bool = false)
     case windowsChanged(pid: Int32)
-    /// A window was moved or resized: look at its frame.
     case frameChanged(UInt32)
     case titleChanged(UInt32, title: String)
 }
@@ -157,6 +153,8 @@ protocol Accessibility: AnyObject {
 
     /// Nil when the app does not answer or has no such window.
     func describe(_ window: UInt32, pid: Int32, completion: @escaping (WindowDescription?) -> Void)
+    func describe(_ windows: [UInt32], pid: Int32, checkFullscreenButton: Bool,
+                  completion: @escaping ([UInt32: WindowDescription]) -> Void)
     /// Whether the window shows a native tab bar with more than one tab, which makes it one tab of a tab
     /// group. False when the app does not answer.
     func isTabbed(_ window: UInt32, pid: Int32, completion: @escaping (Bool) -> Void)
@@ -166,6 +164,8 @@ protocol Accessibility: AnyObject {
     /// with, or nil when the write failed. A request that a newer one replaced before it was written never
     /// completes.
     func setFrame(_ window: UInt32, pid: Int32, to frame: CGRect, completion: @escaping (CGRect?) -> Void)
+    func setFrame(_ window: UInt32, pid: Int32, to frame: CGRect, current: CGRect?,
+                  completion: @escaping (CGRect?) -> Void)
     func raise(_ window: UInt32, pid: Int32)
     /// Presses the window's close button. False when it has none.
     func close(_ window: UInt32, pid: Int32, completion: @escaping (Bool) -> Void)
@@ -173,6 +173,27 @@ protocol Accessibility: AnyObject {
     func setNativeFullscreen(_ window: UInt32, pid: Int32, _ fullscreen: Bool)
     /// A window is gone: drop what is cached about it.
     func forget(_ window: UInt32, pid: Int32)
+}
+
+extension Accessibility {
+    func describe(_ windows: [UInt32], pid: Int32, checkFullscreenButton: Bool,
+                  completion: @escaping ([UInt32: WindowDescription]) -> Void) {
+        guard !windows.isEmpty else { return completion([:]) }
+        var remaining = windows.count
+        var collected: [UInt32: WindowDescription] = [:]
+        for window in windows {
+            describe(window, pid: pid) { description in
+                if let description { collected[window] = description }
+                remaining -= 1
+                if remaining == 0 { completion(collected) }
+            }
+        }
+    }
+
+    func setFrame(_ window: UInt32, pid: Int32, to frame: CGRect, current: CGRect?,
+                  completion: @escaping (CGRect?) -> Void) {
+        setFrame(window, pid: pid, to: frame, completion: completion)
+    }
 }
 
 // MARK: Overlays

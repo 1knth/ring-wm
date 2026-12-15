@@ -13,9 +13,10 @@ enum Displays {
         CGRect(x: rect.minX, y: primaryHeight - rect.maxY, width: rect.width, height: rect.height)
     }
 
-    /// Whether the Dock is set to hide itself.
+    private static let dockDefaults = UserDefaults(suiteName: "com.apple.dock")
+
     static var dockAutohides: Bool {
-        UserDefaults(suiteName: "com.apple.dock")?.bool(forKey: "autohide") ?? false
+        dockDefaults?.bool(forKey: "autohide") ?? false
     }
 
     /// The part of a display windows may use: its visible area, or when the Dock hides itself everything below

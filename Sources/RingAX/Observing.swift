@@ -79,6 +79,11 @@ extension AXApplication {
 
     /// Registers for the app's notifications, retrying with backoff while the app does not answer.
     func startObserving() {
+        let shouldDefer = lock.withLock { phase == .running && (pendingUrgentWork > 0 || !writes.isEmpty) }
+        if shouldDefer {
+            queue.async { [self] in startObserving() }
+            return
+        }
         guard !isRegisteringObserver, lock.withLock({ phase == .running && observer == nil }) else { return }
         isRegisteringObserver = true
         registerObserver(attempt: 0, deadline: uptimeNanoseconds() + nanoseconds(configuration.observerRetryWindow))
@@ -192,6 +197,89 @@ extension AXApplication {
         }
     }
 
+    func enqueueHousekeepingTracks(_ items: [(CGWindowID, AXUIElement)]) {
+        lock.withLock { pendingTracks.append(contentsOf: items) }
+        scheduleHousekeeping()
+    }
+
+    func enqueueHousekeepingRemoval(_ observer: AXObserver, _ element: AXUIElement) {
+        lock.withLock { pendingRemovals.append((observer, element)) }
+        scheduleHousekeeping()
+    }
+
+    func scheduleHousekeepingIfPending() {
+        let needed = lock.withLock { phase == .running && (!pendingTracks.isEmpty || !pendingRemovals.isEmpty) }
+        if needed { scheduleHousekeeping() }
+    }
+
+    func scheduleHousekeeping() {
+        let shouldSchedule = lock.withLock { () -> Bool in
+            guard phase == .running, !housekeepingScheduled else { return false }
+            housekeepingScheduled = true
+            return true
+        }
+        guard shouldSchedule else { return }
+        queue.async { [self] in drainHousekeeping() }
+    }
+
+    private func drainHousekeeping() {
+        let shouldYield = lock.withLock { () -> Bool in
+            guard phase == .running else {
+                housekeepingScheduled = false
+                return false
+            }
+            if pendingUrgentWork > 0 || !writes.isEmpty {
+                housekeepingScheduled = false
+                return true
+            }
+            return false
+        }
+        if shouldYield { return }
+
+        let nextTrack = lock.withLock { () -> (CGWindowID, AXUIElement)? in
+            guard phase == .running, !pendingTracks.isEmpty else { return nil }
+            return pendingTracks.removeFirst()
+        }
+        if let (window, element) = nextTrack {
+            track(window, element)
+            let more = lock.withLock { () -> Bool in
+                guard phase == .running else {
+                    housekeepingScheduled = false
+                    return false
+                }
+                if pendingUrgentWork > 0 || !writes.isEmpty || (pendingTracks.isEmpty && pendingRemovals.isEmpty) {
+                    housekeepingScheduled = false
+                    return false
+                }
+                return true
+            }
+            if more { queue.async { [self] in drainHousekeeping() } }
+            return
+        }
+
+        let nextRemoval = lock.withLock { () -> (AXObserver, AXUIElement)? in
+            guard phase == .running, !pendingRemovals.isEmpty else {
+                housekeepingScheduled = false
+                return nil
+            }
+            return pendingRemovals.removeFirst()
+        }
+        guard let (observer, element) = nextRemoval else { return }
+        removeWindowNotifications(observer, element)
+        let more = lock.withLock { () -> Bool in
+            guard phase == .running else {
+                housekeepingScheduled = false
+                return false
+            }
+            if pendingUrgentWork > 0 || !writes.isEmpty || (pendingTracks.isEmpty && pendingRemovals.isEmpty) {
+                housekeepingScheduled = false
+                return false
+            }
+            return true
+        }
+        if more { queue.async { [self] in drainHousekeeping() } }
+    }
+
     func removeWindowNotifications(_ observer: AXObserver, _ element: AXUIElement) {
         for notification in windowNotifications {
             if AXObserverRemoveNotification(observer, element, notification.name as CFString) == .cannotComplete {
@@ -287,6 +375,6 @@ extension AXApplication {
             return self.observer
         }
         guard let observer else { return }
-        queue.async { [self] in removeWindowNotifications(observer, element) }
+        enqueueHousekeepingRemoval(observer, element)
     }
 }

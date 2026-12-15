@@ -49,7 +49,7 @@ final class EventRelay {
             }
             let wanted = IPCEventType(name: kind.rawValue)
             if let wanted, ipc.hasSubscribers(for: wanted) {
-                ipc.send(wanted, I3JSON.event(event, in: tree).payload)
+                ipc.send(wanted, data: I3JSON.eventData(event, in: tree))
             }
             runHooks(kind, environment)
         }
