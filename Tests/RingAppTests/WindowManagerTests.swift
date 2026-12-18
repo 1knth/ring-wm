@@ -505,6 +505,60 @@ private let plain = "default_border none\ndefault_floating_border none\n"
     h.expectSound()
 }
 
+@Test func aFloatingWindowMovedTwiceBeforeCommitDoesNotCompoundItsOffset() {
+    let h = Harness(config: "default_border normal 2\ndefault_floating_border normal 2\n")
+    let app = h.desktop.launch("Ghostty")
+    h.desktop.open(app, "a")
+    let d = h.desktop.open(app, "dialog", frame: rect(200, 200, 300, 200)) { $0.subrole = "AXDialog" }
+    h.start()
+    let startFrame = h.desktop.frame(of: d)
+    h.pressMouse(at: CGPoint(x: startFrame.midX, y: startFrame.minY + 10))
+    h.desktop.setFrame(d, rect(460, 300, startFrame.width, startFrame.height))
+    h.settle()
+    h.desktop.isLeftMouseDown = false
+    h.input.onAction?(.leftMouseUp(at: h.desktop.cursor))
+    h.desktop.setFrame(d, rect(500, 350, startFrame.width, startFrame.height))
+    h.wm.frameChanged(d)
+    h.settle()
+    #expect(h.desktop.frame(of: d) == rect(500, 350, startFrame.width, startFrame.height))
+    h.expectSound()
+}
+
+@Test func aModifierDragOfAFloatingWindowIsNotResetByACommitMidDrag() {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Ghostty")
+    h.desktop.open(app, "a")
+    let d = h.desktop.open(app, "dialog", frame: rect(200, 200, 300, 200)) { $0.subrole = "AXDialog" }
+    h.start()
+    h.input.onAction?(.dragBegan(.move, at: CGPoint(x: 350, y: 250)))
+    h.input.onAction?(.dragMoved(.move, to: CGPoint(x: 550, y: 350)))
+    h.settle()
+    #expect(h.desktop.frame(of: d) == rect(400, 300, 300, 200))
+    h.input.onAction?(.dragEnded(.move, at: CGPoint(x: 550, y: 350)))
+    h.settle()
+    #expect(h.con(d).floatingWrapper?.rect == rect(400, 300, 300, 200))
+    #expect(h.desktop.frame(of: d) == rect(400, 300, 300, 200))
+    h.expectSound()
+}
+
+@Test func aFloatingModifierDragIgnoresInFlightFrameEventsAfterRelease() {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Ghostty")
+    h.desktop.open(app, "a")
+    let d = h.desktop.open(app, "dialog", frame: rect(200, 200, 300, 200)) { $0.subrole = "AXDialog" }
+    h.start()
+    h.desktop.accessibility.answerDelay = 0.05
+    h.input.onAction?(.dragBegan(.move, at: CGPoint(x: 350, y: 250)))
+    h.input.onAction?(.dragMoved(.move, to: CGPoint(x: 550, y: 350)))
+    h.input.onAction?(.dragEnded(.move, at: CGPoint(x: 650, y: 400)))
+    h.desktop.setFrame(d, rect(400, 300, 300, 200))
+    h.wm.frameChanged(d)
+    h.wait(0.1)
+    #expect(h.con(d).floatingWrapper?.rect == rect(500, 350, 300, 200))
+    #expect(h.desktop.frame(of: d) == rect(500, 350, 300, 200))
+    h.expectSound()
+}
+
 @Test func aTiledWindowThatAnAppMovesIsPutBackButNotForever() {
     let h = Harness(config: plain)
     let app = h.desktop.launch("Ghostty")
