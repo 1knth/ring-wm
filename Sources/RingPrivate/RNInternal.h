@@ -66,9 +66,6 @@ typedef struct RNFunctions {
     X(SLSWindowIteratorGetBounds, CGRect, (CFTypeRef iterator))                                                        \
     X(SLSWindowIteratorGetOwner, int32_t, (CFTypeRef iterator))                                                        \
     X(SLSWindowIteratorGetPID, pid_t, (CFTypeRef iterator))                                                            \
-    X(SLSWindowIteratorCopySpaces, CFTypeRef, (CFTypeRef iterator))                                                    \
-    X(SLSSpaceIteratorAdvance, bool, (CFTypeRef iterator))                                                             \
-    X(SLSSpaceIteratorGetSpaceID, uint64_t, (CFTypeRef iterator))                                                      \
     X(SLSGetOnScreenWindowCount, CGError, (int32_t cid, int32_t targetCid, int32_t *count))                            \
     X(SLSGetOnScreenWindowList, CGError,                                                                               \
       (int32_t cid, int32_t targetCid, int32_t count, uint32_t *list, int32_t *outCount))                              \

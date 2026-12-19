@@ -53,8 +53,7 @@ static void derive(RNWindowInfo *info)
 
 static bool has_fast_iterator(const RNOptionalFunctions *opt)
 {
-    return opt->SLSWindowIteratorGetBounds && opt->SLSWindowIteratorGetOwner && opt->SLSWindowIteratorGetPID
-        && opt->SLSWindowIteratorCopySpaces && opt->SLSSpaceIteratorAdvance && opt->SLSSpaceIteratorGetSpaceID;
+    return opt->SLSWindowIteratorGetBounds && opt->SLSWindowIteratorGetOwner && opt->SLSWindowIteratorGetPID;
 }
 
 static void fill_from_iterator(CFTypeRef iterator, const RNFunctions *f, const RNOptionalFunctions *opt,
@@ -75,13 +74,7 @@ static void fill_from_iterator(CFTypeRef iterator, const RNFunctions *f, const R
         info->ownerConnection = opt->SLSWindowIteratorGetOwner(iterator);
         pid_t pid = opt->SLSWindowIteratorGetPID(iterator);
         info->pid = pid > 0 ? pid : 0;
-        CFTypeRef spaceIter = opt->SLSWindowIteratorCopySpaces(iterator);
-        if (spaceIter) {
-            if (opt->SLSSpaceIteratorAdvance(spaceIter)) {
-                info->spaceID = opt->SLSSpaceIteratorGetSpaceID(spaceIter);
-            }
-            CFRelease(spaceIter);
-        }
+        info->spaceID = rn_window_space(info->windowID);
         derive(info);
     }
 }
