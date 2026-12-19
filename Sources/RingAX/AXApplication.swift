@@ -246,6 +246,7 @@ public final class AXApplication: @unchecked Sendable {
             let (observed, observer) = lock.withLock { () -> (AXUIElement?, AXObserver?) in
                 elements[window] = nil
                 windowIDs = windowIDs.filter { $0.value != window }
+                pendingTracks.removeAll { $0.0 == window }
                 return (tracked.removeValue(forKey: window), self.observer)
             }
             guard let observed, let observer, lock.withLock({ phase == .running }) else { return }
