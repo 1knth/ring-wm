@@ -12,8 +12,6 @@ final class SkyLightServer: WindowServer {
     /// Full-screen Spaces as of the last look at the displays.
     private var fullscreenSpaces: Set<UInt64> = []
     private var cachedFinderPID: Int32 = 0
-    private var cachedDesktops: [(id: UInt32, bounds: CGRect)] = []
-    private var cachedDisplayKeys: [String] = []
 
     private static let wantedEventKinds: [RNEventKind] = [
         .windowClose, .windowMove, .windowResize, .windowLevel,
@@ -92,11 +90,6 @@ final class SkyLightServer: WindowServer {
                                  shown: display.currentSpaceID, spaces: spaces)
         }
         fullscreenSpaces = Set(displays.flatMap(\.spaces).filter { $0.kind == .fullscreen }.map(\.id))
-        let displayKeys = displays.map(\.uuid)
-        if displayKeys != cachedDisplayKeys {
-            cachedDisplayKeys = displayKeys
-            cachedDesktops = []
-        }
         return displays
     }
 
@@ -243,17 +236,16 @@ final class SkyLightServer: WindowServer {
             return cachedFinderPID
         }
         let pid = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first?.processIdentifier ?? 0
-        if pid != cachedFinderPID {
-            cachedFinderPID = pid
-            cachedDesktops = []
-        }
+        cachedFinderPID = pid
         return pid
     }
 
-    private func queryDesktopWindows(pid: Int32) -> [(id: UInt32, bounds: CGRect)] {
+    func focusDesktop(ofScreen frame: CGRect) {
+        let pid = desktopPID()
+        guard pid > 0 else { return }
         let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
         let level = Int(CGWindowLevelForKey(.desktopIconWindow))
-        return list.compactMap { entry -> (id: UInt32, bounds: CGRect)? in
+        let desktops = list.compactMap { entry -> (id: UInt32, bounds: CGRect)? in
             guard (entry[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid,
                   (entry[kCGWindowLayer as String] as? NSNumber)?.intValue == level,
                   let id = (entry[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
@@ -261,21 +253,8 @@ final class SkyLightServer: WindowServer {
                   let bounds = CGRect(dictionaryRepresentation: dictionary as CFDictionary) else { return nil }
             return (id, bounds)
         }
-    }
-
-    func focusDesktop(ofScreen frame: CGRect) {
-        let pid = desktopPID()
-        guard pid > 0 else { return }
-        if cachedDesktops.isEmpty {
-            cachedDesktops = queryDesktopWindows(pid: pid)
-        }
         let center = CGPoint(x: frame.midX, y: frame.midY)
-        if let desktop = cachedDesktops.first(where: { $0.bounds.contains(center) }) ?? cachedDesktops.first,
-           rn_focus_window_without_raise(pid, desktop.id, 0) == .success {
-            return
-        }
-        cachedDesktops = queryDesktopWindows(pid: pid)
-        guard let desktop = cachedDesktops.first(where: { $0.bounds.contains(center) }) ?? cachedDesktops.first else { return }
+        guard let desktop = desktops.first(where: { $0.bounds.contains(center) }) ?? desktops.first else { return }
         let status = rn_focus_window_without_raise(pid, desktop.id, 0)
         if status != .success { Log.debug("focusing the desktop failed: status \(status.rawValue)") }
     }
