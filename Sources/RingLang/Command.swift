@@ -200,8 +200,8 @@ public enum DebuglogArgument: String, Sendable, Equatable, CaseIterable {
 /// `agent ...`: what an AI agent asks of a window of an app it started. Not i3's. Points are whole points from
 /// the top left of the window's frame, title bar included: the pixels of `agent shot`.
 public enum AgentCommand: Sendable, Equatable {
-    /// `agent launch <name, bundle identifier or path>`
-    case launch(String)
+    /// `agent launch <name, bundle identifier or path> [-- <arguments>]`
+    case launch(String, arguments: [String])
     /// `agent shot [native] <path>`
     case shot(String, native: Bool)
     /// `agent record <path>`, and `agent record stop` with no path
@@ -218,8 +218,8 @@ public enum AgentCommand: Sendable, Equatable {
     case key(String)
     /// `agent scroll <x> <y> up|down <lines>`
     case scroll(x: Int, y: Int, up: Bool, lines: Int)
-    /// `agent windows`
-    case windows
+    /// `agent windows [<pid>]`
+    case windows(pid: Int?)
     /// `agent release`
     case release
 }
@@ -474,7 +474,9 @@ extension Command: CustomStringConvertible {
             return "debuglog \(argument.rawValue)"
         case .agent(let agent):
             switch agent {
-            case .launch(let app): return "agent launch \(CommandSyntax.argument(app))"
+            case .launch(let app, let arguments):
+                let words = arguments.isEmpty ? [app] : [app, "--"] + arguments
+                return "agent launch \(CommandSyntax.argument(words.joined(separator: " ")))"
             case .shot(let path, let native):
                 return "agent shot " + (native ? "native " : "") + CommandSyntax.argument(path, avoiding: ["native"])
             case .record(let path):
@@ -486,7 +488,7 @@ extension Command: CustomStringConvertible {
             case .type(let text): return "agent type \(CommandSyntax.argument(text))"
             case .key(let combo): return "agent key \(CommandSyntax.word(combo))"
             case .scroll(let x, let y, let up, let lines): return "agent scroll \(x) \(y) \(up ? "up" : "down") \(lines)"
-            case .windows: return "agent windows"
+            case .windows(let pid): return "agent windows" + (pid.map { " \($0)" } ?? "")
             case .release: return "agent release"
             }
         }

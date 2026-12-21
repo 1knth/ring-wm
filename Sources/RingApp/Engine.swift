@@ -13,7 +13,7 @@ struct CommandOutcome: Equatable {
     var error: String?
     /// `agent launch` only, and not i3's: the app that was started.
     var pid: Int32?
-    /// `agent windows` only: every window the agents' apps show.
+    /// `agent windows` only: every window the agents' apps show, or the app that was named.
     var windows: [AgentWindow]?
 
     static let ok = CommandOutcome(success: true, error: nil)
@@ -69,9 +69,11 @@ final class Engine {
     var terminate: (Int32) -> Void = { _ in }
     /// `bar mode` and `bar hidden_state`: changes a bar's stored settings. False when there is no such bar.
     var changeBar: (Command) -> Bool = { _ in false }
-    /// `agent launch`: starts a new instance of an app, by name, bundle identifier or path, without bringing
-    /// it to the front. Completes with its pid, or with what went wrong.
-    var launch: (String, @escaping (Int32?, String?) -> Void) -> Void = { _, done in done(nil, "cannot start apps") }
+    /// `agent launch`: starts a new instance of an app, by name, bundle identifier or path, with its command
+    /// line arguments, without bringing it to the front. Completes with its pid, or with what went wrong.
+    var launch: (String, [String], @escaping (Int32?, String?) -> Void) -> Void = { _, _, done in
+        done(nil, "cannot start apps")
+    }
     /// `agent key`: the key a name stands for on the keyboard layout in use.
     var keyCode: (String) -> CGKeyCode? = { _ in nil }
     private var late: LateOutcomes?

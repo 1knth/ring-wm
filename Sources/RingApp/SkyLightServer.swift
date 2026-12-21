@@ -290,6 +290,11 @@ final class SkyLightServer: WindowServer {
                 event.postToPid(pid)
             }
         }
+        func activateUnlessMenuIsOpen() {
+            let menuLevel = Int(CGWindowLevelForKey(.popUpMenuWindow))
+            if windows(of: pid).values.contains(where: { $0.level >= menuLevel }) { return }
+            rn_post_active(pid, window, true)
+        }
         switch input {
         case .active(let active):
             return rn_post_active(pid, window, active) == .success
@@ -324,10 +329,30 @@ final class SkyLightServer: WindowServer {
                                 wheel2: 0, wheel3: 0), at: point)
         case .text(let text):
             // A character at a time, as typing is. The key code says nothing; the text is what the event carries.
+            activateUnlessMenuIsOpen()
             for character in text { key(0, [], typing: String(character)) }
             return true
         case .key(let code, let flags):
+            activateUnlessMenuIsOpen()
+            let modifiers: [(key: CGKeyCode, flag: CGEventFlags)] = [
+                (0x3B, .maskControl), (0x3A, .maskAlternate), (0x38, .maskShift), (0x37, .maskCommand),
+            ].filter { flags.contains($0.flag) }
+            var held = CGEventFlags()
+            func change(_ modifier: CGKeyCode) {
+                guard let event = CGEvent(keyboardEventSource: nil, virtualKey: modifier, keyDown: true) else { return }
+                event.type = .flagsChanged
+                event.flags = held
+                event.postToPid(pid)
+            }
+            for modifier in modifiers {
+                held.insert(modifier.flag)
+                change(modifier.key)
+            }
             key(code, flags)
+            for modifier in modifiers.reversed() {
+                held.remove(modifier.flag)
+                change(modifier.key)
+            }
             return true
         }
     }

@@ -295,15 +295,25 @@ private func popup(_ h: Harness, _ pid: Int32, attachedTo parent: UInt32 = 0) ->
     #expect(h.run("[id=\(p)] agent record /tmp/popup.mov"))
     #expect(h.desktop.recording == [p: "/tmp/popup.mov"])
 
-    // A window that is not in the tree and not an agent's is not named by anything.
+    // A window that is not in the tree and not an agent's is looked at by its number, and not worked.
     let before = h.desktop.posted.count
-    for command in ["agent click 1 2", "agent shot /tmp/own.png"] {
-        #expect(h.reply(to: "[id=\(own)] " + command)[0]["error"] as? String == command + " needs one window, and 0 were named")
-    }
+    let refused = h.reply(to: "[id=\(own)] agent click 1 2")[0]["error"] as? String
+    #expect(refused?.contains("agent launch did not start") == true)
     #expect(h.desktop.posted.count == before)
-    #expect(h.desktop.captured.count == 1)
+    #expect(h.run("[id=\(own)] agent shot /tmp/own.png"))
+    #expect(h.desktop.captured.map(\.window) == [p, own])
+    let theirs = h.reply(to: "agent windows \(h.desktop.windows[t]!.pid)")[0]["windows"] as? [[String: Any]] ?? []
+    #expect(theirs.map { $0["id"] as? Int } == [Int(t), Int(own)])
     #expect(h.tree.focused === h.con(t))
     h.expectSound()
+}
+
+@Test func agentLaunchPassesArgumentsToTheApp() {
+    let h = Harness(config: plain)
+    h.start()
+    #expect(h.run("agent launch Calculator -- --user-data-dir=/tmp/profile --verbose"))
+    #expect(h.launchArguments == ["--user-data-dir=/tmp/profile", "--verbose"])
+    #expect(h.desktop.apps.values.contains { $0.name == "Calculator" })
 }
 
 @Test func agentLaunchSaysWhenThereIsNoSuchApp() {
