@@ -104,7 +104,8 @@ extension WindowManager {
         if usesSpaces { directStages(directions) }
         Trace.mark("stages")
         for target in targets {
-            guard let record = records[target.id], !record.isDragged, let frame = plan.frames[target.id] else { continue }
+            guard let record = records[target.id], !record.isDragged, modifierDrag?.window != target.id,
+                  let frame = plan.frames[target.id] else { continue }
             if ledger.want(target.id, frame) {
                 Log.debug("window \(target.id) (\(record.appName)) to \(frame)")
                 write(frame, to: record)
@@ -358,17 +359,27 @@ extension WindowManager {
         }
     }
 
-    private func floatingWindow(_ con: Con, _ record: WindowRecord, movedTo frame: CGRect) {
+    private func floatingWindow(_ con: Con, _ record: WindowRecord, movedTo frame: CGRect, adopt: Bool = true) {
         guard let wrapper = con.floatingWrapper else { return }
-        // The tree keeps the floating container's rect; the window sits inside it by the border's width.
         let old = con.windowRect
-        var rect = wrapper.rect
-        rect.origin.x += frame.minX - old.minX
-        rect.origin.y += frame.minY - old.minY
-        rect.size.width += frame.width - old.width
-        rect.size.height += frame.height - old.height
+        let leftInset = old.isEmpty ? 0 : old.minX - wrapper.rect.minX
+        let topInset = old.isEmpty ? 0 : old.minY - wrapper.rect.minY
+        let extraWidth = old.isEmpty ? 0 : wrapper.rect.width - old.width
+        let extraHeight = old.isEmpty ? 0 : wrapper.rect.height - old.height
+        let rect = CGRect(
+            x: frame.minX - leftInset,
+            y: frame.minY - topInset,
+            width: frame.width + extraWidth,
+            height: frame.height + extraHeight
+        )
         treeFloatingMoved(wrapper, to: rect)
-        ledger.adopt(record.id, frame)
+        con.windowRect = CGRect(
+            x: wrapper.rect.minX + leftInset,
+            y: wrapper.rect.minY + topInset,
+            width: max(0, wrapper.rect.width - extraWidth),
+            height: max(0, wrapper.rect.height - extraHeight)
+        )
+        if adopt { ledger.adopt(record.id, frame) }
         scheduleCommit()
     }
 
@@ -389,7 +400,8 @@ extension WindowManager {
     /// its share of the split, and one that was moved goes where it was dropped, or back to its place when
     /// it was dropped on nothing or nobody saw where.
     private func released(_ con: Con, _ record: WindowRecord, at point: CGPoint?) {
-        let frame = record.facts.frame
+        let frame = server.facts(record.id)?.frame ?? record.facts.frame
+        record.facts.frame = frame
         if con.isInsideFloating {
             floatingWindow(con, record, movedTo: frame)
             return
@@ -432,7 +444,9 @@ extension WindowManager {
 
     func modifierDragBegan(_ kind: DragKind, at point: CGPoint) {
         guard let placement = managedWindow(at: point), let record = records[placement.window] else { return }
-        modifierDrag = ModifierDrag(window: placement.window, kind: kind, start: point, original: record.facts.frame)
+        let original = server.facts(placement.window)?.frame ?? record.facts.frame
+        record.facts.frame = original
+        modifierDrag = ModifierDrag(window: placement.window, kind: kind, start: point, original: original)
         if let con = tree.con(id: placement.con) {
             treeActivate(con)
             scheduleCommit()
@@ -461,7 +475,8 @@ extension WindowManager {
         modifierDrag = nil
         guard let record = records[drag.window], record.stage == .managed, let con = tree.con(window: drag.window) else { return }
         if con.isInsideFloating {
-            floatingWindow(con, record, movedTo: ledger.requested(drag.window) ?? record.facts.frame)
+            let requested = ledger.requested(drag.window)
+            floatingWindow(con, record, movedTo: requested ?? record.facts.frame, adopt: requested == nil)
         } else {
             drop(con, at: point)
             ledger.invalidate(drag.window)
