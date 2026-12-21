@@ -233,7 +233,8 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
     }
 
     /// `agent launch`: a new instance of an app, started without becoming the front app.
-    private static func launchInBackground(_ app: String, _ done: @escaping (Int32?, String?) -> Void) {
+    private static func launchInBackground(_ app: String, _ arguments: [String],
+                                           _ done: @escaping (Int32?, String?) -> Void) {
         let name = app.hasSuffix(".app") ? app : app + ".app"
         let folders = ["/Applications", "/System/Applications", "/System/Applications/Utilities",
                        NSHomeDirectory() + "/Applications"]
@@ -247,6 +248,7 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         configuration.activates = false
         configuration.createsNewApplicationInstance = true
         configuration.addsToRecentItems = false
+        configuration.arguments = arguments
         NSWorkspace.shared.openApplication(at: found, configuration: configuration) { running, error in
             DispatchQueue.main.async { done(running?.processIdentifier, error?.localizedDescription) }
         }
@@ -296,7 +298,7 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         }
         engine.terminate = { pid in NSRunningApplication(processIdentifier: pid)?.terminate() }
         engine.changeBar = { [unowned self] command in self.changeBar(command) }
-        engine.launch = { app, done in Self.launchInBackground(app, done) }
+        engine.launch = { app, arguments, done in Self.launchInBackground(app, arguments, done) }
         engine.keyCode = { [unowned self] name in self.input.keyCode(named: name) }
     }
 

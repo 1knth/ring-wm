@@ -11,9 +11,9 @@ import Foundation
 extension Engine {
     func agent(_ command: AgentCommand, targets: [Con]?) -> CommandOutcome {
         switch command {
-        case .launch(let app):
+        case .launch(let app, let arguments):
             let done = awaited()
-            launch(app) { [weak self] pid, problem in
+            launch(app, arguments) { [weak self] pid, problem in
                 guard let self, let pid else { return done(.failed(problem ?? "Could not start \(app)")) }
                 self.wm.agentPIDs.insert(pid)
                 // A window that was taken in before the pid was known here went where any new window goes.
@@ -29,8 +29,9 @@ extension Engine {
                 wm.server.post(.active(false), to: record.id, pid: record.pid)
             }
             return .ok
-        case .windows:
-            let windows = wm.agentPIDs.sorted().flatMap { pid in
+        case .windows(let asked):
+            let pids = asked.map { [Int32($0)] } ?? wm.agentPIDs.sorted()
+            let windows = pids.flatMap { pid in
                 wm.server.windows(of: pid).sorted { $0.key < $1.key }.map { id, facts in
                     AgentWindow(id: id, pid: pid, frame: facts.frame, level: facts.level,
                                 title: tree.con(window: id)?.window?.title ?? "")
@@ -42,8 +43,8 @@ extension Engine {
         }
 
         var windows = resolved(targets).compactMap(\.window).map { (id: $0.id, pid: $0.pid) }
-        // A menu or a popup is a window that is not in the tree. `[id=...]` names one of an agent's app.
-        if windows.isEmpty, let named, let pid = wm.server.facts(named)?.pid, wm.agentPIDs.contains(pid) {
+        // A menu, a popup or a panel is a window that is not in the tree. `[id=...]` names one.
+        if windows.isEmpty, let named, let pid = wm.server.facts(named)?.pid {
             windows = [(named, pid)]
         }
         guard windows.count == 1, let window = windows.first else {
@@ -93,7 +94,9 @@ extension Engine {
                 guard let modifier = Modifiers(name: name) else { return .failed("\"\(name)\" in \(combo) is not a modifier") }
                 flags.formUnion(modifier.eventFlags)
             }
-            guard let code = names.last.flatMap(keyCode) else { return .failed("No key named \"\(names.last ?? "")\"") }
+            guard let code = names.last.flatMap(keyCode) else {
+                return .failed("No key named \"\(names.last ?? "")\". Join names with +, as in cmd+shift+slash")
+            }
             input = .key(code, flags)
         case .launch, .shot, .record, .windows, .release:
             return .ok

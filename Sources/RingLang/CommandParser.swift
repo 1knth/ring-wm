@@ -508,7 +508,11 @@ struct CommandReader {
     private mutating func agent() throws(ScanError) -> AgentCommand {
         switch try keyword("launch", "shot", "record", "click", "move", "drag", "type", "key", "scroll", "windows",
                           "release") {
-        case "launch": return .launch(try string())
+        case "launch":
+            let text = try string()
+            guard let dashes = text.range(of: " -- ") else { return .launch(text, arguments: []) }
+            return .launch(String(text[..<dashes.lowerBound]),
+                           arguments: text[dashes.upperBound...].split(separator: " ").map(String.init))
         case "shot":
             // `native` comes before the path, which runs to the end of the command.
             guard case .string(let path) = try next(Token.literals("native") + [.string]) else {
@@ -535,7 +539,9 @@ struct CommandReader {
             let x = try number(), y = try number()
             let up = try keyword("up", "down") == "up"
             return .scroll(x: x, y: y, up: up, lines: try number())
-        case "windows": return .windows
+        case "windows":
+            guard case .number(let pid) = try next(Self.numberOrEndTokens) else { return .windows(pid: nil) }
+            return .windows(pid: pid)
         default: return .release
         }
     }

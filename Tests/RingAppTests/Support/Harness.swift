@@ -18,6 +18,7 @@ final class Harness {
     /// The shell commands `exec` would have started.
     private(set) var executed: [String] = []
     private(set) var reloads = 0
+    private(set) var launchArguments: [String] = []
 
     let scheduler: VirtualScheduler
 
@@ -60,7 +61,8 @@ final class Harness {
             return nil
         }
         engine.terminate = { [unowned desktop] pid in desktop.quit(pid) }
-        engine.launch = { [unowned desktop] name, done in
+        engine.launch = { [unowned self, unowned desktop] name, arguments, done in
+            self.launchArguments = arguments
             // The app is up a moment after it was asked for.
             let pid = name == "Nowhere" ? nil : desktop.launch(name)
             desktop.scheduler.after(0.05) { done(pid, pid == nil ? "No app named \"\(name)\"" : nil) }
