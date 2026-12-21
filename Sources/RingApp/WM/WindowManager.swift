@@ -243,7 +243,10 @@ final class WindowManager {
 
         syncOutputs()
         refreshSpaces()
-        if restored == nil { planImport() }
+        if restored == nil {
+            stages.adoptLeftovers(displaySpaces)
+            planImport()
+        }
         scheduleHeartbeat()
         isStartingUp = true
         // Give the apps a moment to say what their windows are, then go on with those that answered.

@@ -551,7 +551,7 @@ final class FakeDesktop {
         guard capabilities.createSpace, let display = displays.firstIndex(where: { $0.key == key }) else { return nil }
         if let spaceLimit, displays[display].spaces.count >= spaceLimit { return nil }
         nextSpace += 1
-        displays[display].spaces.append(SpaceEntry(id: nextSpace))
+        displays[display].spaces.append(SpaceEntry(id: nextSpace, uuid: "space \(nextSpace)"))
         made.insert(nextSpace)
         record("create space \(nextSpace)")
         emit(.spacesChanged)

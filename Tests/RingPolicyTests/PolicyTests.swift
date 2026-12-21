@@ -368,6 +368,37 @@ private func twoStages() -> Stages {
     #expect(old.assign([StageNeed(workspace: 1, display: "D")], displays: ["D"], staged: true).stages.count == 1)
 }
 
+@Test func spacesOfAnEarlierLoginAreAdoptedExceptTheOneTheDisplayIsOn() throws {
+    var earlier = Stages()
+    earlier.adopt(created: 41, on: "D", asStageOf: 1)
+    earlier.adopt(created: 42, on: "D", asStageOf: 2)
+    earlier.update([DisplaySpaces(display: "D", shown: 5, spaces: [
+        SpaceEntry(id: 5), SpaceEntry(id: 6, uuid: "user's"), SpaceEntry(id: 41, uuid: "one"), SpaceEntry(id: 42, uuid: "two"),
+    ])])
+    let saved = try JSONDecoder().decode(Stages.self, from: JSONEncoder().encode(earlier))
+    #expect(saved.createdUUIDs == ["one", "two"])
+
+    var stages = Stages(createdUUIDs: saved.createdUUIDs)
+    let afterLogin = [DisplaySpaces(display: "D", shown: 3, spaces: [
+        SpaceEntry(id: 1), SpaceEntry(id: 2, uuid: "user's"), SpaceEntry(id: 3, uuid: "one"), SpaceEntry(id: 4, uuid: "two"),
+    ])]
+    stages.update(afterLogin)
+    stages.adoptLeftovers(afterLogin)
+    #expect(stages.home["D"] == 3)
+    #expect(stages.idle == [4])
+    #expect(stages.createdUUIDs == ["one", "two"])
+
+    stages.forget(space: 4)
+    stages.update([DisplaySpaces(display: "D", shown: 3, spaces: Array(afterLogin[0].spaces.dropLast()))])
+    #expect(stages.createdUUIDs == ["one"])
+}
+
+@Test func stagesSavedWithoutUUIDsStillDecode() throws {
+    var saved = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(twoStages())) as? [String: Any])
+    saved["createdUUIDs"] = nil
+    #expect(try JSONDecoder().decode(Stages.self, from: JSONSerialization.data(withJSONObject: saved)) == twoStages())
+}
+
 @Test func aSlidSpacesFramesAreReadAsTheWindowsOwn() {
     let frame = CGRect(x: 8, y: 40, width: 700, height: 900)
     #expect(StageGeometry.actual(frame) == frame)

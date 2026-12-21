@@ -97,6 +97,12 @@ static uint64_t space_id_from_dict(NSDictionary *space)
     return sid;
 }
 
+static NSString *space_uuid_from_dict(NSDictionary *space)
+{
+    id uuid = space[@"uuid"];
+    return [uuid isKindOfClass:NSString.class] ? uuid : @"";
+}
+
 static NSArray<NSNumber *> *space_ids_of_entry(NSDictionary *entry)
 {
     NSArray *spaces = entry[kSpacesKey];
@@ -258,7 +264,9 @@ RNStatus rn_copy_displays(RNDisplayList *out)
             size_t count = 0;
             if ([rawSpaces isKindOfClass:NSArray.class]) {
                 for (id item in rawSpaces) {
-                    if ([item isKindOfClass:NSDictionary.class] && space_id_from_dict((NSDictionary *)item)) count++;
+                    if (![item isKindOfClass:NSDictionary.class] || !space_id_from_dict((NSDictionary *)item)) continue;
+                    count++;
+                    stringBytes += strlen(space_uuid_from_dict((NSDictionary *)item).UTF8String) + 1;
                 }
             }
             spaceCounts[i] = count;
@@ -307,6 +315,11 @@ RNStatus rn_copy_displays(RNDisplayList *out)
                     if (!sid) continue;
                     spaces->spaceID = sid;
                     spaces->type = space_type_from_dict(spaceDict, cid, sid);
+                    const char *spaceUUID = space_uuid_from_dict(spaceDict).UTF8String;
+                    length = strlen(spaceUUID) + 1;
+                    memcpy(strings, spaceUUID, length);
+                    spaces->uuid = strings;
+                    strings += length;
                     spaces++;
                 }
             }

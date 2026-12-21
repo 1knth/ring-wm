@@ -23,6 +23,7 @@ typedef CF_ENUM(int32_t, RNSpaceType) {
 typedef struct RNSpace {
     uint64_t spaceID;
     RNSpaceType type;
+    const char *uuid;
 } RNSpace;
 
 typedef struct RNDisplay {

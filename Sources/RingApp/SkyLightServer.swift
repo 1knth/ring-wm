@@ -84,7 +84,7 @@ final class SkyLightServer: WindowServer {
         let displays = UnsafeBufferPointer(start: list.displays, count: list.count).map { display -> DisplaySpaces in
             let spaces = UnsafeBufferPointer(start: display.spaces, count: display.spaceCount).map { space -> SpaceEntry in
                 let kind: SpaceKind = space.type == .user ? .user : space.type == .fullscreen ? .fullscreen : .system
-                return SpaceEntry(id: space.spaceID, kind: kind)
+                return SpaceEntry(id: space.spaceID, kind: kind, uuid: String(cString: space.uuid))
             }
             return DisplaySpaces(display: String(cString: display.identifier), uuid: String(cString: display.uuid),
                                  shown: display.currentSpaceID, spaces: spaces)

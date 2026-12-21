@@ -382,6 +382,7 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
 
     private func restoredState() -> RestoredDesktop? {
         guard let saved = stateFile.load() else { return nil }
+        wm.stages = Stages(createdUUIDs: saved.stages.createdUUIDs)
         guard let session = Session.identity(), saved.session == session else {
             Log.info("saved state is from another login session; starting fresh")
             stateFile.remove()

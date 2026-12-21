@@ -908,6 +908,37 @@ private let plain = "default_border none\ndefault_floating_border none\n"
     third.expectSound()
 }
 
+@Test func spacesLeftFromBeforeALoginAreRemovedAndTheirWindowsKept() {
+    let earlier = Harness(config: plain)
+    let earlierApp = earlier.desktop.launch("Ghostty")
+    earlier.desktop.open(earlierApp, "a")
+    earlier.start()
+    earlier.show("2")
+    earlier.desktop.open(earlierApp, "b")
+    earlier.wait(2)
+    let leftovers = earlier.desktop.displays[0].spaces.filter { !$0.uuid.isEmpty }
+    #expect(leftovers.count > 3)
+
+    let renumbered = leftovers.enumerated().map { SpaceEntry(id: UInt64($0.offset) + 10, uuid: $0.element.uuid) }
+    let users = SpaceEntry(id: 2, uuid: "user's")
+    let h = Harness(config: plain, displays: [
+        FakeDesktop.Display(key: "A", frame: rect(0, 0, 1440, 900), spaces: [SpaceEntry(id: 1), users] + renumbered, shown: 1),
+    ])
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    let b = h.desktop.open(app, "b") { $0.space = renumbered[0].id }
+    h.wm.stages = Stages(createdUUIDs: earlier.wm.stages.createdUUIDs)
+    h.start()
+    h.wait(5)
+
+    let remaining = h.desktop.displays[0].spaces.map(\.id)
+    #expect(remaining.contains(1) && remaining.contains(2))
+    #expect(renumbered.allSatisfy { !remaining.contains($0.id) })
+    #expect(h.tree.con(window: a)?.workspace?.name == "1")
+    #expect(h.tree.con(window: b)?.workspace?.name == "3")
+    h.expectSound()
+}
+
 // MARK: Dragging
 
 @Test func aTiledWindowResizedByItsEdgeChangesItsShareOfTheSplit() {
