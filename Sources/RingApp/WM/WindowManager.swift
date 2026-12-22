@@ -22,6 +22,7 @@ struct RestoredDesktop {
     var stages: Stages
     var parked: [UInt32: Parked] = [:]
     var hints: [UInt32: PlacementHint] = [:]
+    var agents: [Int32: TimeInterval] = [:]
 }
 
 /// What the window manager asks WindowServer for.
@@ -42,6 +43,7 @@ final class WindowManager {
     var displays: () -> [OutputInfo]
     /// An app's name and bundle identifier.
     var appIdentity: (Int32) -> (name: String, bundleID: String)
+    var processStart: (Int32) -> TimeInterval?
     /// For developing on a desktop that is in use: when set, only windows of apps with one of these names or
     /// bundle identifiers are looked at; every other window is left alone as if ring were not running.
     /// Set from `RING_ONLY` (comma separated).
@@ -60,10 +62,7 @@ final class WindowManager {
     var records: [UInt32: WindowRecord] = [:]
     /// The apps `agent launch` started. Their windows open on the workspace `agent`, never take focus as they
     /// open, and are the only ones `agent click`, `type`, `key` and `scroll` reach.
-    var agentPIDs: Set<Int32> = []
-    /// The Space each of them was last told to open its windows on. See `agentHome`.
-    var agentHomes: [Int32: UInt64] = [:]
-    static let agentWorkspace = "agent"
+    var agents: [Int32: AgentApp] = [:]
     /// Which Space every workspace lives on. See WindowManager+Stages.swift.
     var stages = Stages()
     /// Each display's Spaces as of the last look.
@@ -203,6 +202,7 @@ final class WindowManager {
     init(server: WindowServer, apps: Accessibility, overlays: Overlays, input: Input, scheduler: Scheduler,
          config: LoadedConfig, displays: @escaping () -> [OutputInfo],
          appIdentity: @escaping (Int32) -> (name: String, bundleID: String),
+         processStart: @escaping (Int32) -> TimeInterval?,
          ownPID: Int32 = ProcessInfo.processInfo.processIdentifier) {
         self.server = server
         self.apps = apps
@@ -213,6 +213,7 @@ final class WindowManager {
         self.theme = config.theme
         self.displays = displays
         self.appIdentity = appIdentity
+        self.processStart = processStart
         self.ownPID = ownPID
         self.tree = Tree(settings: ConfigLoader.treeSettings(config.config, outputs: displays()))
     }
@@ -230,6 +231,7 @@ final class WindowManager {
             stages = restored.stages
             parked = restored.parked
             suspendHints = restored.hints
+            agents = restored.agents.mapValues { AgentApp(startedAt: $0) }
         }
         server.onEvent = { [weak self] event in self?.handle(event) }
         apps.onEvent = { [weak self] event in self?.handle(event) }
@@ -280,9 +282,10 @@ final class WindowManager {
         settleTimer?.cancel()
         retry?.cancel()
         missionControlCheck?.cancel()
-        // The ring that comes next does not know which apps are agents'.
-        for pid in agentHomes.keys { server.assign(pid, toSpace: 0) }
-        agentHomes = [:]
+        for (pid, app) in agents where app.assignedSpace != nil {
+            server.assign(pid, toSpace: 0)
+            agents[pid]?.assignedSpace = nil
+        }
         overlays.show(borders: [], titleBars: [], font: theme.font, fontSize: theme.fontSize, restack: false)
         server.onEvent = nil
         apps.onEvent = nil
@@ -417,7 +420,7 @@ final class WindowManager {
         case .windowsChanged:
             scheduleSync()
         case .windowAppeared(let window, let pid):
-            bringHome(window, pid: pid)
+            hideNewAgentWindow(window, pid: pid)
             scheduleSync()
         case .frameChanged(let window):
             frameChanged(window)

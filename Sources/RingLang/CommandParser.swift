@@ -516,29 +516,31 @@ struct CommandReader {
         case "shot":
             // `native` comes before the path, which runs to the end of the command.
             guard case .string(let path) = try next(Token.literals("native") + [.string]) else {
-                return .shot(try string(), native: true)
+                return .look(.shot(try string(), native: true))
             }
-            return .shot(path, native: false)
+            return .look(.shot(path, native: false))
         case "record":
-            guard case .string(let path) = try next(Token.literals("stop") + [.string]) else { return .record(nil) }
-            return .record(path)
+            guard case .string(let path) = try next(Token.literals("stop") + [.string]) else {
+                return .look(.stopRecording)
+            }
+            return .look(.record(path))
         case "click":
             let x = try number(), y = try number()
             var right = false, double = false
             while let option = try keyword(["right", "double"], orEnd: true) {
                 if option == "right" { right = true } else { double = true }
             }
-            return .click(x: x, y: y, right: right, double: double)
-        case "move": return .move(x: try number(), y: try number())
-        case "drag": return .drag(x1: try number(), y1: try number(), x2: try number(), y2: try number())
-        case "type": return .type(try string())
+            return .act(.click(x: x, y: y, right: right, double: double))
+        case "move": return .act(.move(x: try number(), y: try number()))
+        case "drag": return .act(.drag(x1: try number(), y1: try number(), x2: try number(), y2: try number()))
+        case "type": return .act(.type(try string()))
         case "key":
-            guard case .word(let combo) = try next(.word) else { return .key("") }
-            return .key(combo)
+            guard case .word(let combo) = try next(.word) else { return .act(.key("")) }
+            return .act(.key(combo))
         case "scroll":
             let x = try number(), y = try number()
             let up = try keyword("up", "down") == "up"
-            return .scroll(x: x, y: y, up: up, lines: try number())
+            return .act(.scroll(x: x, y: y, up: up, lines: try number()))
         case "windows":
             guard case .number(let pid) = try next(Self.numberOrEndTokens) else { return .windows(pid: nil) }
             return .windows(pid: pid)

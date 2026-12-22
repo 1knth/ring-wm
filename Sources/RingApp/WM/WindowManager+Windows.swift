@@ -13,6 +13,7 @@ extension WindowManager {
     func sync() {
         syncScheduled = false
         guard isRunning else { return }
+        forgetEndedAgents()
         movedToVerify.removeAll()
         let decorations = usesStages ? overlays.windows.map(\.id) : []
         guard let seen = server.windows(known: Set(records.keys).union(decorations)) else {
@@ -59,6 +60,7 @@ extension WindowManager {
         } else if commitScheduled && !isStartingUp {
             commit()
         }
+        hideStrayAgentWindows()
     }
 
     @discardableResult
@@ -158,15 +160,9 @@ extension WindowManager {
         dragged.remove(record.id)
         apps.forget(record.id, pid: record.pid)
         records[record.id] = nil
-        if !records.values.contains(where: { $0.pid == record.pid }), !isAlive(record.pid) {
+        if !records.values.contains(where: { $0.pid == record.pid }), processStart(record.pid) == nil {
             apps.untrack(pid: record.pid)
-            agentPIDs.remove(record.pid)
-            agentHomes[record.pid] = nil
         }
-    }
-
-    private func isAlive(_ pid: Int32) -> Bool {
-        kill(pid, 0) == 0 || errno == EPERM
     }
 
     // MARK: Asking the app
@@ -211,8 +207,9 @@ extension WindowManager {
               record.generation == generation else { return }
         guard let description else {
             record.describeAttempts = bringOnScreenIfStranded(record) ? 0 : record.describeAttempts + 1
-            if record.describeAttempts == 6 {
+            if record.describeAttempts == WindowRecord.patience {
                 Log.warn("\(record.appName) does not describe its window \(id) yet; asking again from time to time")
+                if agents[record.pid] != nil { scheduleSync() }
             }
             let delay = min(0.1 * Double(1 << min(record.describeAttempts, 10)), 30)
             scheduler.after(delay) { [weak self] in
@@ -229,7 +226,7 @@ extension WindowManager {
 
     private func bringOnScreenIfStranded(_ record: WindowRecord) -> Bool {
         let space = record.facts.spaceID
-        guard usesSpaces, stages.owns(space), !agentPIDs.contains(record.pid), let key = stages.display[space],
+        guard usesSpaces, stages.owns(space), agents[record.pid] == nil, let key = stages.display[space],
               let shown = displaySpaces.first(where: { $0.display == key })?.shown, shown != space,
               server.move([record.id], toSpace: shown) else { return false }
         Log.info("\(record.appName) opened window \(record.id) on Space \(space), which ring keeps out of sight; moved it to Space \(shown)")
@@ -290,6 +287,7 @@ extension WindowManager {
         switch WindowClassifier.disposition(server: record.facts, ax: description.facts, bundleID: record.bundleID) {
         case .ignore:
             record.stage = .ignored
+            if agents[record.pid] != nil { scheduleSync() }
             // Some apps give a window its role a moment after showing it: ask once more.
             if record.generation < 2 {
                 let id = record.id
@@ -373,7 +371,7 @@ extension WindowManager {
         let candidate = MatchCandidate(conID: 0, window: info, floating: record.floats ? .autoOn : .autoOff)
         var workspace: String?
         var output: String?
-        let isAgents = agentPIDs.contains(record.pid)
+        let isAgents = agents[record.pid] != nil
         if hint == nil, isAgents {
             workspace = Self.agentWorkspace
         } else if hint == nil {
@@ -410,42 +408,6 @@ extension WindowManager {
             let matched = Candidates.candidate(con)
             for commands in config.forWindowCommands(for: matched, focused: focused) { run?(commands, con) }
         }
-    }
-
-    // MARK: Agents' menus and popups
-
-    // A menu, a popup or a tooltip is a window of its own that never enters the tree. AppKit attaches its
-    // menus to the window they belong to, and they are on its Space. A window that is not attached, as every
-    // popup of a Java app, comes up on the Space the display shows: in front of the user, while the window it
-    // belongs to is on a workspace that is not shown (measured on macOS 15.7.7). So an
-    // agent's app is told to open its windows on the Space of its window, and one that comes up somewhere
-    // else all the same is moved there.
-
-    /// The Space the windows of an agent's app belong on: the one its window in the tree is wanted on, the
-    /// first one's when it has several. Nil for every other app, and until a window of it is in the tree.
-    func agentHome(_ pid: Int32) -> UInt64? {
-        guard agentPIDs.contains(pid) else { return nil }
-        let windows = records.values.filter { $0.pid == pid && $0.stage == .managed }.map(\.id).sorted()
-        return windows.lazy.compactMap { self.wantedSpaces[$0] }.first
-    }
-
-    /// Has each agent's app open its windows where its window is. With every commit: the Space changes when
-    /// the user goes to the workspace, or moves the window to another.
-    func directAgents() {
-        for pid in agentPIDs {
-            guard let home = agentHome(pid), agentHomes[pid] != home else { continue }
-            agentHomes[pid] = home
-            server.assign(pid, toSpace: home)
-        }
-    }
-
-    /// A window that came up: one of an agent's app that is neither in the tree nor attached to a window goes
-    /// to its app's Space. It is not taken into the tree and not focused.
-    func bringHome(_ window: UInt32, pid: Int32) {
-        guard isRunning, let home = agentHome(pid), records[window]?.stage != .managed,
-              let facts = server.facts(window), facts.parentID == 0, facts.isVisible, facts.spaceID != home,
-              server.move([window], toSpace: home) else { return }
-        Log.debug("Space \(home) gets window \(window), which \(pid) opened on Space \(facts.spaceID)")
     }
 
     // MARK: Out of the tree
