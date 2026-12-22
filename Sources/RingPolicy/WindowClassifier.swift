@@ -65,7 +65,6 @@ public enum SuspendReason: String, Equatable, Sendable, Codable {
 
 /// What the Accessibility API says about a window, asked of its app once when the window is first seen.
 public struct AccessibilityFacts: Equatable, Sendable {
-    /// `AXWindow` for anything manageable.
     public var role: String
     /// `AXStandardWindow`, `AXDialog`, `AXSystemDialog`, `AXFloatingWindow`, `AXSystemFloatingWindow`, `AXUnknown`...
     public var subrole: String
@@ -129,9 +128,13 @@ public enum WindowClassifier {
         return .present
     }
 
+    public static func isWindow(role: String, subrole: String) -> Bool {
+        role == "AXWindow" || subrole == "AXStandardWindow"
+    }
+
     /// i3's window type for the window.
     public static func kind(_ ax: AccessibilityFacts) -> WindowKind {
-        guard ax.role == "AXWindow" else { return .unknown }
+        guard isWindow(role: ax.role, subrole: ax.subrole) else { return .unknown }
         switch ax.subrole {
         case "AXStandardWindow": return .normal
         case "AXDialog", "AXSystemDialog", "AXSheet": return .dialog
@@ -157,8 +160,8 @@ public enum WindowClassifier {
     ///   progress, Calculator): it floats, unless its app is known to hide those buttons.
     /// - A window with no title bar buttons at all and an unknown subrole is a popup: ignored.
     public static func disposition(server: ServerFacts, ax: AccessibilityFacts, bundleID: String) -> Disposition {
-        guard ax.role == "AXWindow" else { return .ignore }
         let kind = kind(ax)
+        if kind == .unknown { return .ignore }
         if kind == .popup {
             // A borderless window an app draws itself (a launcher bar, a tooltip, a picture-in-picture panel).
             let hasChrome = ax.hasCloseButton || ax.hasMinimizeButton || ax.hasZoomButton

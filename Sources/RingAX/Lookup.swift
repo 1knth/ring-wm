@@ -1,4 +1,5 @@
 import ApplicationServices
+import RingPolicy
 
 // Finding and describing window elements. Everything here runs on the app's worker.
 extension AXApplication {
@@ -104,13 +105,14 @@ extension AXApplication {
         lock.withLock { counters.remoteTokenSweeps += 1 }
         var found: [CGWindowID: AXUIElement] = [:]
         var missing = wanted
+        let attributes = [kAXRoleAttribute, kAXSubroleAttribute] as CFArray
         for elementID in 0..<configuration.remoteTokenLimit {
             if elementID % 1024 == 1023, lock.withLock({ phase != .running }) { return found }
             guard let element = RemoteToken.element(pid: pid, elementID: elementID) else { continue }
             calls.prepare(element)
-            var role: CFTypeRef?
+            var values: CFArray?
             let startedAt = uptimeNanoseconds()
-            switch AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role) {
+            switch AXUIElementCopyMultipleAttributeValues(element, attributes, [], &values) {
             case .success:
                 break
             case .apiDisabled:
@@ -124,7 +126,8 @@ extension AXApplication {
             default:
                 continue
             }
-            guard role as? String == kAXWindowRole else { continue }
+            let names = (values as? [Any])?.map { $0 as? String ?? "" } ?? []
+            guard names.count == 2, WindowClassifier.isWindow(role: names[0], subrole: names[1]) else { continue }
             var window: CGWindowID = 0
             guard _AXUIElementGetWindow(element, &window) == .success, window != 0, found[window] == nil else {
                 continue

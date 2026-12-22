@@ -67,7 +67,8 @@ private func disposition(_ ax: AccessibilityFacts, level: Int = 0, bundle: Strin
     let bare = AccessibilityFacts(subrole: "AXUnknown", hasCloseButton: false, hasMinimizeButton: false, hasZoomButton: false,
                                   hasFullscreenButton: false)
     #expect(disposition(bare) == .ignore)
-    #expect(disposition(AccessibilityFacts(role: "AXSheet")) == .ignore)
+    #expect(disposition(AccessibilityFacts(role: "AXSheet", subrole: "")) == .ignore)
+    #expect(disposition(AccessibilityFacts(role: "AXScrollArea", subrole: "")) == .ignore)
     #expect(disposition(AccessibilityFacts(isMovable: false)) == .ignore)
     // An unknown subrole with a close button is a real, if odd, window.
     #expect(disposition(AccessibilityFacts(subrole: "AXUnknown")) == .float)
@@ -78,7 +79,15 @@ private func disposition(_ ax: AccessibilityFacts, level: Int = 0, bundle: Strin
     #expect(WindowClassifier.kind(AccessibilityFacts(subrole: "AXDialog")) == .dialog)
     #expect(WindowClassifier.kind(AccessibilityFacts(subrole: "AXFloatingWindow")) == .utility)
     #expect(WindowClassifier.kind(AccessibilityFacts(subrole: "AXUnknown")) == .popup)
-    #expect(WindowClassifier.kind(AccessibilityFacts(role: "AXGroup")) == .unknown)
+    #expect(WindowClassifier.kind(AccessibilityFacts(role: "AXGroup", subrole: "")) == .unknown)
+}
+
+@Test func aStandardWindowIsOneWhateverRoleItsAppGivesIt() {
+    let emacs = AccessibilityFacts(role: "AXTextField", subrole: "AXStandardWindow")
+    #expect(WindowClassifier.kind(emacs) == .normal)
+    #expect(disposition(emacs, bundle: "org.gnu.Emacs") == .tile)
+    #expect(!WindowClassifier.isWindow(role: "AXTextField", subrole: ""))
+    #expect(!WindowClassifier.isWindow(role: "AXTextField", subrole: "AXSearchField"))
 }
 
 // MARK: Focus
