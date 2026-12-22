@@ -47,6 +47,7 @@ final class FakeDesktop {
         var orderedIn = true
         var minimized = false
         var role = "AXWindow"
+        var canBecomeKey = true
         var subrole = "AXStandardWindow"
         var resizable = true
         var movable = true
@@ -318,7 +319,7 @@ final class FakeDesktop {
         configure(&window)
         windows[window.id] = window
         order.insert(window.id, at: 0)
-        if window.orderedIn { apps[pid]?.keyWindow = window.id }
+        if window.orderedIn, window.canBecomeKey { apps[pid]?.keyWindow = window.id }
         if !inBackground { activate(pid) }
         if window.orderedIn, announcesNewWindows { emit(.windowAppeared(window.id, pid: pid)) }
         windowsChanged(pid)

@@ -401,6 +401,27 @@ private func listed(_ h: Harness, _ window: UInt32) -> (workspace: String?, visi
     h.expectSound()
 }
 
+@Test func theKeyboardIsTakenBackFromAnAgentsAppWithNoKeyWindow() {
+    let (h, t, pid) = agentDesktop()
+    h.desktop.switchTo(pid)
+    h.wait(0.5)
+    expectUndisturbed(h, t)
+
+    let bare = h.desktop.open(pid) {
+        $0.movable = false
+        $0.canBecomeKey = false
+    }
+    h.wait(1)
+    #expect(h.desktop.space(of: bare) == h.backstage())
+    expectUndisturbed(h, t)
+
+    h.input.userActedRecently = true
+    h.desktop.switchTo(pid)
+    h.wait(0.5)
+    expectUndisturbed(h, t)
+    h.expectSound()
+}
+
 @Test func anAgentsWindowWhoseAppNeverAnswersIsHidden() {
     let (h, t, pid) = agentDesktop()
     h.desktop.setHung(pid, true)

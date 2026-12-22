@@ -29,6 +29,7 @@ public enum ObservedFocus: Equatable, Sendable {
     case desktop
     /// A managed window that is on screen.
     case visible(UInt32)
+    /// A managed window that is not: on a hidden workspace, behind a tab, or in the scratchpad.
     case hidden(UInt32)
 }
 
