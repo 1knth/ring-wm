@@ -138,7 +138,10 @@ extension WindowManager {
 
     private func classify(front: Int32, window: UInt32?) -> ObservedFocus {
         guard let window, window != 0 else { return front == server.desktopPID() ? .desktop : .unmanaged }
-        guard let record = records[window], record.stage == .managed else { return .unmanaged }
+        guard let record = records[window], record.stage == .managed else {
+            guard agents[front] != nil, let facts = server.facts(window), !isInSight(window, facts) else { return .unmanaged }
+            return .hidden(window)
+        }
         return lastRender?.placement(of: window)?.isVisible == true ? .visible(window) : .hidden(window)
     }
 
@@ -189,7 +192,7 @@ extension WindowManager {
         // An agent's app made itself the front app while its window is out of sight. Nobody at the keyboard
         // asked for that, whatever they were pressing at the time: no workspace switch and no urgency mark,
         // the keyboard goes back where the tree has it.
-        if case .hidden(let window) = focus, let record = records[window], agentPIDs.contains(record.pid) {
+        if case .hidden = focus, agents[server.frontPID()] != nil {
             if requestInFlight {
                 recheckFocus(after: FocusPolicy.grace - pendingAge)
             } else {

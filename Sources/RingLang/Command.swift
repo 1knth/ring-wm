@@ -202,10 +202,22 @@ public enum DebuglogArgument: String, Sendable, Equatable, CaseIterable {
 public enum AgentCommand: Sendable, Equatable {
     /// `agent launch <name, bundle identifier or path> [-- <arguments>]`
     case launch(String, arguments: [String])
+    /// `agent windows [<pid>]`
+    case windows(pid: Int?)
+    /// `agent release`
+    case release
+    case look(AgentLook)
+    case act(AgentAction)
+}
+
+public enum AgentLook: Sendable, Equatable {
     /// `agent shot [native] <path>`
     case shot(String, native: Bool)
-    /// `agent record <path>`, and `agent record stop` with no path
-    case record(String?)
+    case record(String)
+    case stopRecording
+}
+
+public enum AgentAction: Sendable, Equatable {
     /// `agent click <x> <y> [right] [double]`
     case click(x: Int, y: Int, right: Bool, double: Bool)
     /// `agent move <x> <y>`
@@ -218,10 +230,6 @@ public enum AgentCommand: Sendable, Equatable {
     case key(String)
     /// `agent scroll <x> <y> up|down <lines>`
     case scroll(x: Int, y: Int, up: Bool, lines: Int)
-    /// `agent windows [<pid>]`
-    case windows(pid: Int?)
-    /// `agent release`
-    case release
 }
 
 /// One i3 command, with every option resolved.
@@ -477,19 +485,20 @@ extension Command: CustomStringConvertible {
             case .launch(let app, let arguments):
                 let words = arguments.isEmpty ? [app] : [app, "--"] + arguments
                 return "agent launch \(CommandSyntax.argument(words.joined(separator: " ")))"
-            case .shot(let path, let native):
-                return "agent shot " + (native ? "native " : "") + CommandSyntax.argument(path, avoiding: ["native"])
-            case .record(let path):
-                return "agent record " + (path.map { CommandSyntax.argument($0, avoiding: ["stop"]) } ?? "stop")
-            case .click(let x, let y, let right, let double):
-                return "agent click \(x) \(y)" + (right ? " right" : "") + (double ? " double" : "")
-            case .move(let x, let y): return "agent move \(x) \(y)"
-            case .drag(let x1, let y1, let x2, let y2): return "agent drag \(x1) \(y1) \(x2) \(y2)"
-            case .type(let text): return "agent type \(CommandSyntax.argument(text))"
-            case .key(let combo): return "agent key \(CommandSyntax.word(combo))"
-            case .scroll(let x, let y, let up, let lines): return "agent scroll \(x) \(y) \(up ? "up" : "down") \(lines)"
             case .windows(let pid): return "agent windows" + (pid.map { " \($0)" } ?? "")
             case .release: return "agent release"
+            case .look(.shot(let path, let native)):
+                return "agent shot " + (native ? "native " : "") + CommandSyntax.argument(path, avoiding: ["native"])
+            case .look(.record(let path)): return "agent record \(CommandSyntax.argument(path, avoiding: ["stop"]))"
+            case .look(.stopRecording): return "agent record stop"
+            case .act(.click(let x, let y, let right, let double)):
+                return "agent click \(x) \(y)" + (right ? " right" : "") + (double ? " double" : "")
+            case .act(.move(let x, let y)): return "agent move \(x) \(y)"
+            case .act(.drag(let x1, let y1, let x2, let y2)): return "agent drag \(x1) \(y1) \(x2) \(y2)"
+            case .act(.type(let text)): return "agent type \(CommandSyntax.argument(text))"
+            case .act(.key(let combo)): return "agent key \(CommandSyntax.word(combo))"
+            case .act(.scroll(let x, let y, let up, let lines)):
+                return "agent scroll \(x) \(y) \(up ? "up" : "down") \(lines)"
             }
         }
     }

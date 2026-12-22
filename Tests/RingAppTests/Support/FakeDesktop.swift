@@ -28,6 +28,7 @@ final class FakeDesktop {
         var pid: Int32
         var name: String
         var bundleID: String
+        var startedAt: TimeInterval = 0
         var hidden = false
         /// The app does not answer Accessibility calls.
         var hung = false
@@ -45,6 +46,7 @@ final class FakeDesktop {
         var isDocument = true
         var orderedIn = true
         var minimized = false
+        var role = "AXWindow"
         var subrole = "AXStandardWindow"
         var resizable = true
         var movable = true
@@ -131,6 +133,7 @@ final class FakeDesktop {
     fileprivate(set) var assigned: [Int32: UInt64] = [:]
     /// This macOS has no way to tell an app that: every window opens on the Space its display shows.
     var ignoresAssignments = false
+    var announcesNewWindows = true
 
     func clearLog() { log.removeAll() }
     fileprivate func record(_ entry: String) { log.append(entry) }
@@ -238,8 +241,14 @@ final class FakeDesktop {
 
     @discardableResult func launch(_ name: String, bundle: String? = nil) -> Int32 {
         nextPID += 1
-        apps[nextPID] = App(pid: nextPID, name: name, bundleID: bundle ?? "com.example.\(name.lowercased())")
+        apps[nextPID] = App(pid: nextPID, name: name, bundleID: bundle ?? "com.example.\(name.lowercased())",
+                            startedAt: scheduler.now)
         return nextPID
+    }
+
+    func reusePID(_ pid: Int32, for name: String) {
+        quit(pid)
+        apps[pid] = App(pid: pid, name: name, bundleID: "com.example.\(name.lowercased())", startedAt: scheduler.now + 1)
     }
 
     func setHung(_ pid: Int32, _ hung: Bool) { apps[pid]?.hung = hung }
@@ -311,7 +320,7 @@ final class FakeDesktop {
         order.insert(window.id, at: 0)
         if window.orderedIn { apps[pid]?.keyWindow = window.id }
         if !inBackground { activate(pid) }
-        if window.orderedIn { emit(.windowAppeared(window.id, pid: pid)) }
+        if window.orderedIn, announcesNewWindows { emit(.windowAppeared(window.id, pid: pid)) }
         windowsChanged(pid)
         if !inBackground { focusChanged(pid) }
         return window.id
@@ -812,8 +821,9 @@ final class FakeAccessibility: Accessibility {
         ask(pid, completion) { [desktop] in
             guard let found = desktop.windows[window], found.pid == pid,
                   desktop.accessibilityFinds(window) else { return nil }
-            let facts = AccessibilityFacts(subrole: found.subrole, title: found.title, isResizable: found.resizable,
-                                           isMovable: found.movable, hasCloseButton: found.hasCloseButton,
+            let facts = AccessibilityFacts(role: found.role, subrole: found.subrole, title: found.title,
+                                           isResizable: found.resizable, isMovable: found.movable,
+                                           hasCloseButton: found.hasCloseButton,
                                            hasFullscreenButton: found.hasFullscreenButton, isModal: found.modal)
             return WindowDescription(facts: facts, frame: found.frame)
         }

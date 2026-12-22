@@ -29,6 +29,15 @@ enum Session {
         }
         return nil
     }
+
+    static func processStart(_ pid: Int32) -> TimeInterval? {
+        var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        var process = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        guard sysctl(&name, UInt32(name.count), &process, &size, nil, 0) == 0, size > 0 else { return nil }
+        let started = process.kp_proc.p_starttime
+        return TimeInterval(started.tv_sec) + TimeInterval(started.tv_usec) / 1_000_000
+    }
 }
 
 /// A Codable value kept in a file under Application Support, written atomically.

@@ -28,22 +28,6 @@ struct CommandOutcome: Equatable {
     }
 }
 
-/// A window of an app an agent started, in the tree or not (a menu, a popup), as `agent windows` lists it.
-struct AgentWindow: Equatable {
-    var id: UInt32
-    var pid: Int32
-    var frame: CGRect
-    /// 0 for an ordinary window; a menu or a popup is far above.
-    var level: Int
-    /// Of a window in the tree; a window that is not has none here.
-    var title: String
-
-    var json: [String: Any] {
-        ["id": Int(id), "pid": Int(pid), "level": level, "title": title,
-         "rect": ["x": Int(frame.minX), "y": Int(frame.minY), "width": Int(frame.width), "height": Int(frame.height)]]
-    }
-}
-
 /// The outcomes of one command string that are not known when its commands have run: `agent launch` waits
 /// for the app to start, `agent shot` for the picture and `agent record` for the file. The reply is held back until they are in.
 private final class LateOutcomes {
