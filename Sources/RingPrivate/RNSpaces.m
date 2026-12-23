@@ -771,3 +771,119 @@ RNStatus rn_process_assign_to_space(pid_t pid, uint64_t spaceID)
     if (!cid || !f->SLSProcessAssignToSpace) return RNStatusUnavailable;
     return f->SLSProcessAssignToSpace(cid, pid, spaceID) == kCGErrorSuccess ? RNStatusSuccess : RNStatusFailed;
 }
+
+static size_t append_corner_slivers(CGRect *rects, size_t capacity, CGRect frame, double radius,
+                                    double borderH, double borderV, bool isLeft, bool isTop)
+{
+    double limit = fmin(frame.size.width, frame.size.height) * 0.5;
+    double r = fmin(radius, limit);
+    if (!isfinite(r) || r <= 0.0) return 0;
+    double rx = r + fmax(borderV, 0.0) * 0.5;
+    double ry = r + fmax(borderH, 0.0) * 0.5;
+    int rows = (int)ceil(r);
+    double minX = floor(frame.origin.x + 0.5);
+    double maxX = floor(CGRectGetMaxX(frame) + 0.5);
+    double minY = floor(frame.origin.y + 0.5);
+    double maxY = floor(CGRectGetMaxY(frame) + 0.5);
+    size_t count = 0;
+    for (int y = 0; y < rows && count < capacity; y++) {
+        double dy = r - (y + 0.5);
+        double ratio = ry > 0.0 ? dy / ry : 1.0;
+        double dx = ratio < 1.0 ? rx * sqrt(fmax(0.0, 1.0 - ratio * ratio)) : 0.0;
+        double w = floor(r - dx + 0.5);
+        if (w < 1.0) continue;
+        double x0 = isLeft ? minX : maxX - w;
+        double y0 = isTop ? minY + y : maxY - 1.0 - y;
+        rects[count++] = CGRectMake(x0, y0, w, 1.0);
+    }
+    return count;
+}
+
+static RNStatus dispatch_space_shape(Class cls, uint64_t spaceID, RNCGSRegionRef _Nullable shape)
+{
+    @autoreleasepool {
+        id<RNBridgedSpaceSetShapeOperation> operation =
+            [(id<RNBridgedSpaceSetShapeOperation>)[cls alloc] initWithSpaceID:spaceID shape:shape];
+        if (!operation) return RNStatusFailed;
+        [operation performWithWMBridgeDelegate];
+        return RNStatusSuccess;
+    }
+}
+
+RNStatus rn_space_set_rounded_clip(uint64_t spaceID,
+                                   const RNRoundedClip *_Nullable clips, size_t clipCount,
+                                   const RNSpaceWindowRect *_Nullable windows, size_t windowCount)
+{
+    if (!spaceID) return RNStatusInvalidArgument;
+    if (!rn_capabilities().spaceShape) return RNStatusUnavailable;
+    if (!NSApp) return RNStatusNeedsAppKit;
+    Class cls = rn_set_shape_operation_class();
+    const RNOptionalFunctions *opt = rn_opt_fn();
+    if (!clips || clipCount == 0) return dispatch_space_shape(cls, spaceID, NULL);
+
+    RNCGSRegionRef totalCutout = NULL;
+    for (size_t i = 0; i < clipCount; i++) {
+        const RNRoundedClip *clip = &clips[i];
+        if (clip->frame.size.width < 1.0 || clip->frame.size.height < 1.0) continue;
+        double maxR = fmax(fmax(clip->topLeft, clip->topRight), fmax(clip->bottomRight, clip->bottomLeft));
+        double limit = fmin(clip->frame.size.width, clip->frame.size.height) * 0.5;
+        maxR = fmin(maxR, limit);
+        if (!isfinite(maxR) || maxR <= 0.0) continue;
+
+        size_t cap = (size_t)ceil(maxR) * 4 + 4;
+        CGRect stackRects[256];
+        CGRect *rects = cap <= 256 ? stackRects : malloc(cap * sizeof(CGRect));
+        if (!rects) {
+            if (totalCutout) opt->CGSReleaseRegion(totalCutout);
+            return RNStatusNoMemory;
+        }
+        size_t n = 0;
+        n += append_corner_slivers(rects + n, cap - n, clip->frame, clip->topLeft, clip->borderTop, clip->borderLeft, true, true);
+        n += append_corner_slivers(rects + n, cap - n, clip->frame, clip->topRight, clip->borderTop, clip->borderRight, false, true);
+        n += append_corner_slivers(rects + n, cap - n, clip->frame, clip->bottomRight, clip->borderBottom, clip->borderRight, false, false);
+        n += append_corner_slivers(rects + n, cap - n, clip->frame, clip->bottomLeft, clip->borderBottom, clip->borderLeft, true, false);
+
+        RNCGSRegionRef clipCutout = NULL;
+        if (n > 0) opt->CGSNewRegionWithRectList(rects, (int32_t)n, &clipCutout);
+        if (rects != stackRects) free(rects);
+        if (!clipCutout) continue;
+
+        for (size_t j = 0; j < windowCount && clipCutout; j++) {
+            if (windows[j].windowID == clip->windowID) continue;
+            if (!CGRectIntersectsRect(windows[j].frame, clip->frame)) continue;
+            RNCGSRegionRef other = NULL;
+            if (opt->CGSNewRegionWithRect(&windows[j].frame, &other) == kCGErrorSuccess && other) {
+                RNCGSRegionRef reduced = opt->CGRegionCreateDifferenceWithRegion(clipCutout, other);
+                opt->CGSReleaseRegion(other);
+                opt->CGSReleaseRegion(clipCutout);
+                clipCutout = reduced;
+            }
+        }
+        if (!clipCutout) continue;
+
+        if (!totalCutout) {
+            totalCutout = clipCutout;
+        } else {
+            RNCGSRegionRef merged = opt->CGRegionCreateUnionWithRegion(totalCutout, clipCutout);
+            opt->CGSReleaseRegion(totalCutout);
+            opt->CGSReleaseRegion(clipCutout);
+            totalCutout = merged;
+        }
+    }
+
+    if (!totalCutout) return dispatch_space_shape(cls, spaceID, NULL);
+
+    CGRect universe = CGRectMake(-500000.0, -500000.0, 1000000.0, 1000000.0);
+    RNCGSRegionRef full = NULL;
+    RNStatus status = RNStatusFailed;
+    if (opt->CGSNewRegionWithRect(&universe, &full) == kCGErrorSuccess && full) {
+        RNCGSRegionRef shape = opt->CGRegionCreateDifferenceWithRegion(full, totalCutout);
+        opt->CGSReleaseRegion(full);
+        if (shape) {
+            status = dispatch_space_shape(cls, spaceID, shape);
+            opt->CGSReleaseRegion(shape);
+        }
+    }
+    opt->CGSReleaseRegion(totalCutout);
+    return status;
+}

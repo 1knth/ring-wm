@@ -11,6 +11,7 @@
 
 typedef void (*RNNotifyProc)(uint32_t type, void *data, size_t length, void *context);
 typedef void (*RNConnectionNotifyProc)(uint32_t type, void *data, size_t length, void *context, int32_t connection);
+typedef void *RNCGSRegionRef;
 
 // X(name, return type, parameters). The symbol is looked up with dlsym under exactly this name.
 #define DK_PRIVATE_FUNCTIONS(X)                                                                                  \
@@ -69,7 +70,12 @@ typedef struct RNFunctions {
     X(SLSGetOnScreenWindowCount, CGError, (int32_t cid, int32_t targetCid, int32_t *count))                            \
     X(SLSGetOnScreenWindowList, CGError,                                                                               \
       (int32_t cid, int32_t targetCid, int32_t count, uint32_t *list, int32_t *outCount))                              \
-    X(SLSGetWindowLevel, CGError, (int32_t cid, uint32_t wid, int32_t *level))
+    X(SLSGetWindowLevel, CGError, (int32_t cid, uint32_t wid, int32_t *level))                                         \
+    X(CGSNewRegionWithRect, CGError, (const CGRect *rect, RNCGSRegionRef *outRegion))                                  \
+    X(CGSNewRegionWithRectList, CGError, (const CGRect *rects, int32_t count, RNCGSRegionRef *outRegion))              \
+    X(CGSReleaseRegion, CGError, (RNCGSRegionRef region))                                                              \
+    X(CGRegionCreateDifferenceWithRegion, RNCGSRegionRef, (RNCGSRegionRef a, RNCGSRegionRef b))                        \
+    X(CGRegionCreateUnionWithRegion, RNCGSRegionRef, (RNCGSRegionRef a, RNCGSRegionRef b))
 
 typedef struct RNOptionalFunctions {
 #define DK_FIELD(name, ret, params) ret (*name) params;
@@ -96,6 +102,7 @@ DK_HIDDEN Class rn_show_operation_class(void);
 DK_HIDDEN Class rn_hide_operation_class(void);
 DK_HIDDEN Class rn_set_current_operation_class(void);
 DK_HIDDEN Class rn_set_front_operation_class(void);
+DK_HIDDEN Class rn_set_shape_operation_class(void);
 
 /// Arrays in the number types WindowServer expects: window ids as SInt32, Space ids as SInt64.
 DK_HIDDEN CFArrayRef rn_create_window_array(const uint32_t *windowIDs, size_t count);
@@ -152,6 +159,11 @@ DK_HIDDEN double rn_now(void);
 // initWithSpaceID:psn: @32@0:8Q16{CPSProcessSerNum=II}24
 @protocol RNBridgedSpaceSetFrontOperation <NSObject>
 - (instancetype)initWithSpaceID:(uint64_t)spaceID psn:(ProcessSerialNumber)psn;
+- (void)performWithWMBridgeDelegate;
+@end
+
+@protocol RNBridgedSpaceSetShapeOperation <NSObject>
+- (instancetype)initWithSpaceID:(uint64_t)spaceID shape:(RNCGSRegionRef)shape;
 - (void)performWithWMBridgeDelegate;
 @end
 

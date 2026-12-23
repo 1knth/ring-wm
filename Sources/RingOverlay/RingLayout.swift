@@ -120,27 +120,6 @@ struct RingLayout: Equatable {
             radius: drawnRadius(at: corner)
         )
     }
-
-    func patch(_ corner: RingCorner) -> CornerPatch? {
-        guard drawnRadius(at: corner) > radius else { return nil }
-        return CornerPatch(
-            corner: corner,
-            windowRadius: radius,
-            roundedRadius: roundedRadius,
-            horizontalWidth: widths[corner.horizontalEdge],
-            verticalWidth: widths[corner.verticalEdge],
-            scale: scale
-        )
-    }
-
-    func rect(of patch: CornerPatch) -> CGRect {
-        CGRect(
-            x: patch.corner.verticalEdge == .left ? inner.minX - patch.margin : inner.maxX + patch.margin - patch.side,
-            y: patch.corner.horizontalEdge == .top ? inner.minY - patch.margin : inner.maxY + patch.margin - patch.side,
-            width: patch.side,
-            height: patch.side
-        )
-    }
 }
 
 /// Where a ring's panel goes and what it shows.
@@ -149,13 +128,13 @@ struct RingGeometry: Equatable {
     let panelFrame: CGRect
     let layout: RingLayout
 
-    static func isDrawable(frame: CGRect, widths: EdgeWidths, roundsCorners: Bool) -> Bool {
-        frame.isPlaceable && (roundsCorners || RingEdge.allCases.contains { widths[$0].isFinite && widths[$0] > 0 })
+    static func isDrawable(frame: CGRect, widths: EdgeWidths) -> Bool {
+        frame.isPlaceable && RingEdge.allCases.contains { widths[$0].isFinite && widths[$0] > 0 }
     }
 
     /// Nil when there is nothing to show.
     init?(frame: CGRect, widths: EdgeWidths, cornerRadius: CGFloat, roundedRadius: CGFloat = 0, scale: CGFloat) {
-        guard Self.isDrawable(frame: frame, widths: widths, roundsCorners: roundedRadius > cornerRadius) else { return nil }
+        guard Self.isDrawable(frame: frame, widths: widths) else { return nil }
         let scale = PixelGrid.sanitized(scale)
         let pixel = 1 / scale
         var target = PixelGrid.snap(frame, scale: scale)
@@ -176,8 +155,7 @@ struct RingGeometry: Equatable {
         let limit = min(target.width, target.height) / 2
         let radius = cornerRadius.isNaN ? 0 : min(max(cornerRadius, 0), limit)
         let rounded = min(max(roundedRadius, radius), limit)
-        let margin = rounded > radius ? CornerPatch.margin(roundedRadius: rounded) : 0
-        let panel = PixelGrid.integralOutward(outer.insetBy(dx: -margin, dy: -margin))
+        let panel = PixelGrid.integralOutward(outer)
         // Snapping again after the subtraction makes the local rect depend only on where the
         // ring sits within the panel, never on how far the panel is from the origin.
         let local = PixelGrid.snap(outer.offsetBy(dx: -panel.minX, dy: -panel.minY), scale: scale)

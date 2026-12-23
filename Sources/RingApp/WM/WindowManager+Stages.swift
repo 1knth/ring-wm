@@ -38,6 +38,8 @@ extension WindowManager {
         stageAway = stageAway.filter { stages.display[$0.key] != nil }
         shownStages = shownStages.filter { stages.display[$0] != nil }
         drawnLast = drawnLast.filter { stages.display[$0.value] != nil }
+        let knownSpaces = Set(displaySpaces.flatMap(\.spaces).map(\.id))
+        appliedSpaceShapes = appliedSpaceShapes.filter { knownSpaces.contains($0.key) }
 
         var unexpectedChange = previous.isEmpty || previous.count != listed.count
         if !unexpectedChange {
@@ -98,6 +100,7 @@ extension WindowManager {
         shownStages.removeAll()
         drawnLast.removeAll()
         drawnStacking.removeAll()
+        appliedSpaceShapes.removeAll()
     }
 
     /// How long a request to change a display's current Space is given before it is taken for lost.
@@ -319,6 +322,7 @@ extension WindowManager {
                 stages.forget(space: space)
                 stageAway[space] = nil
                 shownStages.remove(space)
+                appliedSpaceShapes.removeValue(forKey: space)
                 Log.debug("removed Space \(space)")
             }
         }

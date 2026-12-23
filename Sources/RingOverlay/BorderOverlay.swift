@@ -46,8 +46,6 @@ public final class BorderOverlay {
     public private(set) var isHidden = false
     public private(set) var statistics = Statistics()
 
-    public static var canRoundCorners: Bool { CornerPatchView.isSupported }
-
     /// A border overlay on the live window system.
     public convenience init() {
         self.init(server: LiveWindowServer())
