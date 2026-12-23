@@ -188,6 +188,35 @@ private func geometry(
     #expect(underBar.layout.feather(.bottomRight) != nil)
 }
 
+@Test func aRoundedBorderCoversTheOutlineMacOSDrawsInsideTheWindow() throws {
+    let frame = CGRect(x: 100, y: 200, width: 300, height: 150)
+    let border = EdgeWidths(all: 6)
+    let ring = try #require(RingGeometry(frame: frame, widths: border, cornerRadius: 12, roundedRadius: 18, scale: 2))
+    #expect(ring.panelFrame == frame.insetBy(dx: -6, dy: -6))
+    #expect(ring.layout.inner == CGRect(x: 7, y: 7, width: 298, height: 148))
+    #expect(ring.layout.outer == CGRect(x: 0, y: 0, width: 312, height: 162))
+    for corner in RingCorner.allCases {
+        let piece = ring.layout.piece(corner, colors: EdgeColors(all: TestColors.red), ring.layout.partition)
+        #expect(piece.radius == 17)
+        #expect(piece.radius + piece.verticalWidth == 18 + border.left)
+    }
+
+    let square = try #require(RingGeometry(frame: frame, widths: border, cornerRadius: 12, scale: 2))
+    #expect(square.layout.inner == CGRect(x: 6, y: 6, width: 300, height: 150))
+    let thin = try #require(RingGeometry(frame: frame, widths: EdgeWidths(all: 1), cornerRadius: 12, roundedRadius: 18, scale: 2))
+    #expect(thin.layout.inner == CGRect(x: 1, y: 1, width: 300, height: 150))
+}
+
+@Test func aRoundedBorderLeavesTheEdgesItDoesNotDrawAlone() throws {
+    let ring = try #require(RingGeometry(frame: CGRect(x: 100, y: 200, width: 300, height: 150),
+                                         widths: EdgeWidths(top: 0, right: 6, bottom: 6, left: 0),
+                                         cornerRadius: 12, roundedRadius: 18, scale: 2))
+    #expect(ring.layout.inner == CGRect(x: 0, y: 0, width: 299, height: 149))
+    #expect(ring.layout.feather(.topLeft)?.radius == 18)
+    #expect(ring.layout.drawnRadius(at: .bottomRight) == 17)
+    #expect(ring.layout.drawnRadius(at: .topRight) == 12)
+}
+
 @Test func borderlessGeometryRequiresLargerRoundedRadius() {
     let frame = CGRect(x: 100, y: 200, width: 300, height: 150)
     #expect(RingGeometry(frame: frame, widths: .zero, cornerRadius: 12, roundedRadius: 12, scale: 2) == nil)

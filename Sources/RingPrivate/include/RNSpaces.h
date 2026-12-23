@@ -139,7 +139,7 @@ RNStatus rn_destroy_space(uint64_t spaceID);
 RNStatus rn_space_set_offset(uint64_t spaceID, double dx, double dy);
 
 /// Has a display draw Spaces besides its current one (SLSBridgedShowSpacesOperation): the windows on them
-/// come on screen, below the current Space's, and stay until the Spaces are hidden again. The Dock's idea of
+/// come on screen, and stay until the Spaces are hidden again. The Dock's idea of
 /// the current Space does not change. Asynchronous. Needs AppKit set up in this process.
 RNStatus rn_show_spaces(const uint64_t *spaceIDs, size_t count);
 RNStatus rn_hide_spaces(const uint64_t *spaceIDs, size_t count);

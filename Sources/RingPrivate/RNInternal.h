@@ -177,6 +177,7 @@ static const uint64_t RNAttributeShown = 0x2;
 static const uint64_t RNTagShownAlternate = 0x0400000000000000ULL;  // yabai counts it as shown too
 static const uint64_t RNTagMinimized = 0x1000000000000000ULL;
 static const uint64_t RNTagAppHidden = 0x0000008000000000ULL;
+static const uint64_t RNTagChangingFullscreen = 1ULL << 62;
 static const uint64_t RNTagDocument = 1ULL << 0;
 static const uint64_t RNTagFloating = 1ULL << 1;
 static const uint64_t RNTagAttached = 1ULL << 7;

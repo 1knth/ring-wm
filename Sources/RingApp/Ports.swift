@@ -53,6 +53,7 @@ enum ServerEvent: Equatable {
     /// A window came up on a Space: opened, shown again, or moved there.
     case windowAppeared(UInt32, pid: Int32)
     case frameChanged(UInt32)
+    case windowReordered(UInt32)
     /// A display shows another Space, or a Space was added or removed.
     case spacesChanged
     case frontAppChanged
@@ -232,7 +233,7 @@ struct RGBA: Equatable {
 /// A border ring around one window. Widths and colours run top, right, bottom, left.
 struct BorderDrawing: Equatable {
     var window: UInt32
-    /// The window's own frame; the ring is drawn outside it.
+    /// The window's own frame.
     var frame: CGRect
     var widths: [CGFloat]
     var colors: [RGBA]
@@ -303,6 +304,7 @@ struct OverlayWindow: Equatable {
     var id: UInt32
     /// The window it is stacked against.
     var target: UInt32
+    var isBorder: Bool
 }
 
 /// Where one of ring's own windows is, as far as ring knows.
@@ -316,8 +318,7 @@ struct OverlayPlace: Equatable {
 
 protocol Overlays: AnyObject {
     var onTitleBar: ((TitleBarEvent) -> Void)? { get set }
-    var pinsBordersToSpaces: Bool { get set }
-    var pinsTitleBarsToSpaces: Bool { get set }
+    var pinsToSpaces: Bool { get set }
     /// The borders and title bars that are up.
     var windows: [OverlayWindow] { get }
     /// Those that were put on screen since the last call: each is on the Space that was current then,
@@ -332,6 +333,7 @@ protocol Overlays: AnyObject {
     func follow(_ bar: TitleBarDrawing)
     /// A window was raised: put its border back next to it.
     func restack(_ window: UInt32)
+    func holdAbove(_ window: UInt32?)
     func setHidden(_ hidden: Bool)
 }
 

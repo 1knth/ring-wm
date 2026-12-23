@@ -215,8 +215,7 @@ public final class TitleBarOverlay {
     /// window was raised.
     public func restack(_ windowNumber: CGWindowID) {
         assertMainThread()
-        guard !isHidden else { return }
-        stack(entries.values.filter { $0.slot.target == windowNumber }.map(\.slot))
+        stack(entries.values.filter { $0.slot.target == windowNumber && $0.slot.isShown }.map(\.slot))
     }
 
     /// Takes down every bar and closes all panels, for when the overlay is disabled. A drag in

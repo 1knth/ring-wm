@@ -36,6 +36,7 @@ typedef struct RNWindowInfo {
     bool isMinimized;
     /// Its app is hidden (Cmd-H).
     bool isAppHidden;
+    bool isChangingFullscreen;
     /// Not shown, not minimized, not hidden, but still on a Space: its app ordered it out.
     bool isOrderedOut;
     /// A document window not shown and on no Space: an unselected tab of a native macOS tab group. Selecting it

@@ -137,8 +137,7 @@ private let plain = "default_border none\ndefault_floating_border none\n"
     h.wait(0.5)
     // macOS takes a window into full screen from the Dock's Space only. The focused window is there.
     #expect(h.desktop.space(of: b) == h.home() && h.desktop.space(of: a) == h.stage("1"))
-    #expect(h.desktop.enterNativeFullscreen(a) == false)
-    #expect(h.desktop.enterNativeFullscreen(b))
+    h.desktop.enterNativeFullscreen(b)
     h.wait(0.5)
     #expect(h.dump == "A{>1:H[a*]}")
     h.desktop.exitNativeFullscreen(b, restoredFrame: rect(100, 100, 600, 400))
@@ -737,8 +736,7 @@ private let plain = "default_border none\ndefault_floating_border none\n"
     h.run("workspace 2")
     let c = h.desktop.open(app, "c")
     h.wait(1)
-    #expect(h.overlays.pinsBordersToSpaces)
-    #expect(h.overlays.pinsTitleBarsToSpaces)
+    #expect(h.overlays.pinsToSpaces)
     // The hidden workspace's borders are kept, marked as not on screen; the shown one's are on screen.
     #expect(Set(h.overlays.borders.filter(\.isOnScreen).map(\.window)) == [c])
     #expect(Set(h.overlays.borders.filter { !$0.isOnScreen }.map(\.window)) == [a, b])
@@ -766,7 +764,7 @@ private let plain = "default_border none\ndefault_floating_border none\n"
     h.start()
     h.wait(0.5)
     let stage = h.stage("1")!
-    #expect(h.desktop.enterNativeFullscreen(b))
+    h.desktop.enterNativeFullscreen(b)
     h.wait(0.5)
     // The display is on the full-screen Space. The workspace is slid away and nothing is made current.
     #expect(h.desktop.away.contains(stage))
@@ -1642,6 +1640,207 @@ private let bordered = "default_border pixel 2\n"
     h.expectSound()
 }
 
+@Test(arguments: ["none", "pixel 6"])
+func aRoundedBorderIsOnTheAnchorWhileItsWorkspaceIsShown(style: String) throws {
+    let h = Harness(config: "default_border \(style)\ncorner_radius 20\n")
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    h.start()
+    h.wait(0.5)
+    let anchor = try #require(h.wm.stages.anchor["A"])
+    #expect(h.desktop.panels == [border(a): anchor])
+
+    h.run("workspace 2")
+    let b = h.desktop.open(app, "b")
+    h.wait(0.5)
+    #expect(h.desktop.panels == [border(b): anchor])
+
+    h.run("workspace 1")
+    h.wait(0.5)
+    #expect(h.desktop.panels == [border(a): anchor])
+    h.expectSound()
+}
+
+@Test func aRoundedBorderIsOnTheAnchorOfItsOwnDisplay() throws {
+    let h = Harness(config: "default_border none\ncorner_radius 20\n", displays: [
+        FakeDesktop.Display(key: "A", frame: rect(0, 0, 1440, 900), spaces: [SpaceEntry(id: 1)], shown: 1),
+        FakeDesktop.Display(key: "B", frame: rect(1440, 0, 1440, 900), spaces: [SpaceEntry(id: 2)], shown: 2),
+    ])
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    let b = h.desktop.open(app, "b", display: 1)
+    h.start()
+    h.wait(0.5)
+    let anchors = h.wm.stages.anchor
+    #expect(h.desktop.panels == [border(a): try #require(anchors["A"]), border(b): try #require(anchors["B"])])
+    h.expectSound()
+}
+
+@Test func aRoundedBorderLeavesWithItsWorkspaceForAFullscreenApp() throws {
+    let h = Harness(config: "default_border none\ncorner_radius 20\n")
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    h.start()
+    h.wait(0.5)
+    let home = try #require(h.home())
+    h.desktop.show(space: h.desktop.addSpace(kind: .fullscreen))
+    h.wait(0.5)
+    #expect(h.desktop.panels == [border(a): try #require(h.stage("1"))])
+    #expect(!h.desktop.isShown(try #require(h.stage("1"))))
+
+    h.desktop.show(space: home)
+    h.wait(0.5)
+    #expect(h.desktop.panels == [border(a): try #require(h.wm.stages.anchor["A"])])
+    h.expectSound()
+}
+
+private struct Video {
+    let h: Harness
+    let window: UInt32
+    let stage: UInt64
+    let frame: CGRect
+    let layout: String
+
+    init(border: String = "pixel 6", displays: [FakeDesktop.Display]? = nil, display: Int = 0) throws {
+        h = Harness(config: "default_border \(border)\ncorner_radius 20\n", displays: displays)
+        h.desktop.open(h.desktop.launch("Ghostty"), "other", display: display)
+        window = h.desktop.open(h.desktop.launch("Zen"), "video", frame: rect(100, 100, 600, 400), display: display)
+        h.start()
+        h.run("layout tabbed")
+        h.wait(0.5)
+        stage = h.desktop.space(of: window)
+        frame = h.desktop.frame(of: window)
+        layout = h.dump
+        #expect(h.wm.stages.workspace(onStage: stage) != nil)
+        #expect(h.tree.focused.window?.id == window)
+        h.desktop.clearLog()
+    }
+
+    var isFullscreen: Bool {
+        h.desktop.displays.contains { $0.shown == h.desktop.space(of: window) } && h.desktop.facts(window)?.isOnFullscreenSpace == true
+    }
+    var hasBorder: Bool { h.overlays.borders.contains { $0.window == window && $0.isOnScreen } }
+
+    func expectNoChangeOfFocus(sourceLocation: Testing.SourceLocation = #_sourceLocation) {
+        #expect(h.desktop.keyWindow == window, sourceLocation: sourceLocation)
+        #expect(!h.desktop.log.contains { $0.hasPrefix("focus") }, "\(h.desktop.log)", sourceLocation: sourceLocation)
+        h.expectSound(sourceLocation: sourceLocation)
+    }
+}
+
+@Test(arguments: ["none", "pixel 6"])
+func aTabGoesIntoMacOSFullScreenAndBackToItsPlace(border: String) throws {
+    let video = try Video(border: border), h = video.h
+    h.desktop.enterNativeFullscreen(video.window)
+    h.wait(0.2)
+    #expect(h.dump == video.layout)
+    #expect(!video.hasBorder)
+    h.wait(0.5)
+    #expect(video.isFullscreen)
+    #expect(h.desktop.frame(of: video.window) == h.desktop.displays[0].frame)
+    video.expectNoChangeOfFocus()
+
+    h.desktop.exitNativeFullscreen(video.window, restoredFrame: rect(100, 100, 600, 400))
+    h.wait(0.2)
+    #expect(h.dump == video.layout)
+    #expect(!video.hasBorder)
+    h.wait(0.5)
+    #expect(h.dump == video.layout)
+    #expect(h.desktop.onScreen() == [video.window])
+    #expect(h.desktop.space(of: video.window) == video.stage)
+    #expect(h.desktop.frame(of: video.window) == video.frame)
+    #expect(video.hasBorder)
+    video.expectNoChangeOfFocus()
+}
+
+@Test func aWindowMacOSDoesNotTakeIntoFullScreenStaysWhereItWas() throws {
+    let video = try Video(), h = video.h
+    h.desktop.refusesFullscreen = true
+    h.desktop.enterNativeFullscreen(video.window)
+    h.wait(0.5)
+    #expect(h.dump == video.layout)
+    #expect(h.desktop.space(of: video.window) == video.stage)
+    #expect(h.desktop.frame(of: video.window) == video.frame)
+    #expect(video.hasBorder)
+    video.expectNoChangeOfFocus()
+}
+
+@Test func macOSFullScreenWorksOnADisplayOfItsOwn() throws {
+    let video = try Video(displays: [
+        FakeDesktop.Display(key: "A", frame: rect(0, 0, 1440, 900), spaces: [SpaceEntry(id: 1)], shown: 1),
+        FakeDesktop.Display(key: "B", frame: rect(1440, 0, 1440, 900), spaces: [SpaceEntry(id: 2)], shown: 2),
+    ], display: 1)
+    video.h.desktop.enterNativeFullscreen(video.window)
+    video.h.wait(0.5)
+    #expect(video.isFullscreen)
+    #expect(video.h.desktop.displays.map(\.shown) == [1, video.h.desktop.space(of: video.window)])
+    video.expectNoChangeOfFocus()
+}
+
+@Test func theOnlyWindowOfAWorkspaceGoesIntoMacOSFullScreen() throws {
+    let video = try Video(), h = video.h
+    h.run("move container to workspace 3; workspace 3")
+    h.wait(0.5)
+    h.desktop.clearLog()
+    h.desktop.enterNativeFullscreen(video.window)
+    h.wait(0.5)
+    #expect(video.isFullscreen)
+    video.expectNoChangeOfFocus()
+}
+
+@Test func aWindowOutOfSightDoesNotTakeTheDisplayIntoMacOSFullScreen() throws {
+    let video = try Video(), h = video.h
+    h.run("workspace 2")
+    h.wait(0.5)
+    h.desktop.enterNativeFullscreen(video.window)
+    h.wait(0.5)
+    #expect(h.desktop.log.contains("fullscreen refused \(video.window)"))
+    #expect(h.desktop.space(of: video.window) == video.stage)
+    #expect(h.desktop.onScreen().isEmpty)
+    h.expectSound()
+}
+
+@Test func aWindowFloatedAfterMacOSFullScreenHasTheSizeItOpenedWith() throws {
+    let video = try Video(border: "none"), h = video.h
+    h.desktop.enterNativeFullscreen(video.window)
+    h.wait(0.5)
+    h.desktop.exitNativeFullscreen(video.window, restoredFrame: video.frame)
+    h.wait(0.5)
+    h.run("border none; floating enable")
+    h.wait(0.5)
+    #expect(h.desktop.frame(of: video.window).size == CGSize(width: 600, height: 400))
+    h.expectSound()
+}
+
+@Test func pressingAWindowHoldsItsBorderAboveItUntilTheRelease() {
+    let h = Harness(config: "default_border pixel 6\ncorner_radius 20\n")
+    let app = h.desktop.launch("Ghostty")
+    h.desktop.open(app, "tiled")
+    let floating = h.desktop.open(app, "floating")
+    h.start()
+    h.run("floating enable")
+    h.wait(0.5)
+    let frame = h.desktop.frame(of: floating)
+    h.pressMouse(at: CGPoint(x: frame.midX, y: frame.midY))
+    #expect(h.overlays.heldAbove == floating)
+    h.releaseMouse()
+    #expect(h.overlays.heldAbove == nil)
+    h.expectSound()
+}
+
+@Test func aBorderGoesBackNextToAWindowMacOSRaised() {
+    let h = Harness(config: "default_border pixel 6\ncorner_radius 20\n")
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    h.start()
+    h.wait(0.5)
+    #expect(h.overlays.restacked.isEmpty)
+    h.desktop.click(a)
+    h.settle()
+    #expect(h.overlays.restacked == [a])
+    h.expectSound()
+}
+
 @Test func cornerRadiusClipsEveryManagedWindowViaSpaceShapeButNotFullscreen() throws {
     let h = Harness(config: "default_border pixel 2\ndefault_floating_border none\ncorner_radius 20\n")
     let app = h.desktop.launch("Ghostty")
@@ -1651,7 +1850,6 @@ private let bordered = "default_border pixel 2\n"
     h.run("floating enable")
     h.wait(0.5)
 
-    #expect(!h.overlays.pinsBordersToSpaces)
     #expect(Set(h.overlays.borders.map(\.window)) == [tiled, floating])
     #expect(h.overlays.borders.allSatisfy { $0.roundedRadius == 20 })
     #expect(h.overlays.borders.first { $0.window == floating }?.widths == [0, 0, 0, 0])
@@ -1729,7 +1927,7 @@ private let bordered = "default_border pixel 2\n"
     h.wm.apply(ConfigLoader.parse("default_border pixel 2\ncorner_radius 0\n", path: "/config", fileSystem: .inMemory([:])))
     h.wait(0.2)
     #expect(h.desktop.spaceShapes.isEmpty)
-    #expect(h.overlays.pinsBordersToSpaces)
+    #expect(h.overlays.pinsToSpaces)
 }
 
 @Test func cornerRadiusDegradesCleanlyWithoutSpaceShapeCapability() {
@@ -1740,7 +1938,7 @@ private let bordered = "default_border pixel 2\n"
     h.start()
     h.wait(0.5)
     #expect(h.desktop.spaceShapes.isEmpty)
-    #expect(h.overlays.pinsBordersToSpaces)
+    #expect(h.overlays.pinsToSpaces)
     #expect(h.overlays.borders.first { $0.window == a }?.roundedRadius == 0)
     h.expectSound()
 }

@@ -431,6 +431,8 @@ final class WindowManager {
             scheduleSync()
         case .frameChanged(let window):
             frameChanged(window)
+        case .windowReordered(let window):
+            overlays.restack(window)
         case .spacesChanged:
             handleSpacesChanged()
         case .frontAppChanged:
