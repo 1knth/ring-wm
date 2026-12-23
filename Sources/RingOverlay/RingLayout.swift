@@ -33,7 +33,14 @@ struct RingLayout: Equatable {
     let widths: EdgeWidths
     /// The radius of the target's outline, limited to half its shorter side.
     let radius: CGFloat
+    let roundedRadius: CGFloat
     let scale: CGFloat
+
+    func drawnRadius(at corner: RingCorner) -> CGFloat {
+        let hasHorizontalEdge = widths[corner.horizontalEdge] > 0
+        let hasVerticalEdge = widths[corner.verticalEdge] > 0
+        return hasHorizontalEdge == hasVerticalEdge ? roundedRadius : radius
+    }
 
     /// The target frame, which is the hole in the ring.
     var inner: CGRect {
@@ -62,7 +69,7 @@ struct RingLayout: Equatable {
     /// target too small for that, opposite tiles meet in the middle.
     var partition: Partition {
         let inner = self.inner
-        let reach = PixelGrid.snapUp(radius, scale: scale)
+        let reach = PixelGrid.snapUp(roundedRadius, scale: scale)
         let middleX = inner.minX + PixelGrid.snapDown(inner.width / 2, scale: scale)
         let middleY = inner.minY + PixelGrid.snapDown(inner.height / 2, scale: scale)
         return Partition(
@@ -110,7 +117,24 @@ struct RingLayout: Equatable {
             verticalWidth: widths[corner.verticalEdge],
             horizontalColor: colors[corner.horizontalEdge],
             verticalColor: colors[corner.verticalEdge],
-            radius: radius
+            radius: drawnRadius(at: corner)
+        )
+    }
+
+    func feather(_ corner: RingCorner) -> CornerFeather? {
+        let target = drawnRadius(at: corner)
+        guard target > radius, min(widths[corner.horizontalEdge], widths[corner.verticalEdge]) < 1.5 else { return nil }
+        let side = min(target.rounded(.up) + 4, min(inner.width, inner.height))
+        guard side >= target else { return nil }
+        return CornerFeather(corner: corner, radius: target, side: side, scale: scale)
+    }
+
+    func rect(of feather: CornerFeather) -> CGRect {
+        CGRect(
+            x: feather.corner.verticalEdge == .left ? inner.minX : inner.maxX - feather.side,
+            y: feather.corner.horizontalEdge == .top ? inner.minY : inner.maxY - feather.side,
+            width: feather.side,
+            height: feather.side
         )
     }
 }
@@ -121,19 +145,31 @@ struct RingGeometry: Equatable {
     let panelFrame: CGRect
     let layout: RingLayout
 
-    /// Whether there is anything to show: a usable target frame and at least one edge with width.
-    static func isDrawable(frame: CGRect, widths: EdgeWidths) -> Bool {
-        frame.isPlaceable && RingEdge.allCases.contains { widths[$0].isFinite && widths[$0] > 0 }
-    }
-
     /// Nil when there is nothing to show.
-    init?(frame: CGRect, widths: EdgeWidths, cornerRadius: CGFloat, scale: CGFloat) {
-        guard Self.isDrawable(frame: frame, widths: widths) else { return nil }
+    init?(frame: CGRect, widths: EdgeWidths, cornerRadius: CGFloat, roundedRadius: CGFloat = 0, scale: CGFloat) {
+        guard frame.isPlaceable else { return nil }
+        let hasEdge = RingEdge.allCases.contains { widths[$0].isFinite && widths[$0] > 0 }
+        guard hasEdge || (CornerFeatherView.isSupported && roundedRadius > cornerRadius) else { return nil }
         let scale = PixelGrid.sanitized(scale)
         let pixel = 1 / scale
-        var target = PixelGrid.snap(frame, scale: scale)
-        target.size.width = max(target.width, pixel)
-        target.size.height = max(target.height, pixel)
+        var target: CGRect
+        if hasEdge {
+            target = PixelGrid.snap(frame, scale: scale)
+            target.size.width = max(target.width, pixel)
+            target.size.height = max(target.height, pixel)
+        } else {
+            let minX = (frame.minX + 0.5).rounded(.down)
+            let maxX = (frame.maxX + 0.5).rounded(.down)
+            let minY = (frame.minY + 0.5).rounded(.down)
+            let maxY = (frame.maxY + 0.5).rounded(.down)
+            let trim: CGFloat = (maxX - minX) > 6 && (maxY - minY) > 6 ? 2 : 0
+            target = CGRect(
+                x: minX + trim,
+                y: minY + trim,
+                width: max(maxX - minX - 2 * trim, pixel),
+                height: max(maxY - minY - 2 * trim, pixel)
+            )
+        }
         let snapped = EdgeWidths(
             top: PixelGrid.snapLength(widths.top, scale: scale),
             right: PixelGrid.snapLength(widths.right, scale: scale),
@@ -146,27 +182,29 @@ struct RingGeometry: Equatable {
             width: target.width + snapped.left + snapped.right,
             height: target.height + snapped.top + snapped.bottom
         )
-        let panel = PixelGrid.integralOutward(outer)
         let limit = min(target.width, target.height) / 2
         let radius = cornerRadius.isNaN ? 0 : min(max(cornerRadius, 0), limit)
+        let rounded = min(max(roundedRadius, radius), limit)
+        guard hasEdge || rounded > radius else { return nil }
+        let panel = PixelGrid.integralOutward(outer)
         // Snapping again after the subtraction makes the local rect depend only on where the
         // ring sits within the panel, never on how far the panel is from the origin.
         let local = PixelGrid.snap(outer.offsetBy(dx: -panel.minX, dy: -panel.minY), scale: scale)
         self.panelFrame = panel
-        self.layout = RingLayout(panelSize: panel.size, outer: local, widths: snapped, radius: radius, scale: scale)
+        self.layout = RingLayout(panelSize: panel.size, outer: local, widths: snapped, radius: radius,
+                                 roundedRadius: rounded, scale: scale)
     }
 
     init?(spec: BorderSpec, scale: CGFloat) {
-        self.init(frame: spec.frame, widths: spec.widths, cornerRadius: spec.cornerRadius, scale: scale)
+        self.init(frame: spec.frame, widths: spec.widths, cornerRadius: spec.cornerRadius,
+                  roundedRadius: spec.roundedRadius, scale: scale)
     }
 }
 
 /// The drawing in one corner tile of a ring: the curve between the horizontal edge (top or
 /// bottom) and the vertical edge (left or right) meeting there.
 ///
-/// The ring's outer outline is rounded by the target's radius plus the border width, measured
-/// separately along each axis, so it is concentric with the target's own rounded outline; with a
-/// radius of zero both are square. Where the two edges have different colours, the corner is
+/// Where the two edges have different colours, the corner is
 /// divided along the line from its outer to its inner corner point, as CSS borders are.
 ///
 /// A piece depends only on these values, not on the size of the ring, so resizing a ring keeps
@@ -179,7 +217,6 @@ struct CornerPiece: Equatable {
     let verticalWidth: CGFloat
     let horizontalColor: OverlayColor
     let verticalColor: OverlayColor
-    /// The radius of the target's outline.
     let radius: CGFloat
 
     var isVisible: Bool {
@@ -247,8 +284,6 @@ struct CornerPiece: Equatable {
         max(size.width, size.height, radius + verticalWidth, radius + horizontalWidth) + 1
     }
 
-    /// The ring in the top-left orientation, filled with the even-odd rule: a square with its
-    /// corner rounded on the outer outline, holed by a square rounded on the target's outline.
     func ringPath() -> CGPath {
         let path = CGMutablePath()
         let far = self.far

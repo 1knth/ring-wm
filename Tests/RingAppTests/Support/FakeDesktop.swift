@@ -591,6 +591,17 @@ final class FakeDesktop {
 
     /// The app WindowServer has in front on each Space.
     private(set) var spaceFront: [UInt64: Int32] = [:]
+    private(set) var spaceShapes: [UInt64: SpaceShapeSpec] = [:]
+
+    fileprivate func setSpaceShape(_ space: UInt64, shape: SpaceShapeSpec?) {
+        guard capabilities.spaceShape else { return violation("set a Space's shape on a macOS that cannot") }
+        guard displayIndex(ofSpace: space) != nil else { return violation("set shape on a Space that does not exist: \(space)") }
+        if let shape, !shape.clips.isEmpty {
+            spaceShapes[space] = shape
+        } else {
+            spaceShapes.removeValue(forKey: space)
+        }
+    }
 
     fileprivate func setFront(_ pid: Int32, space: UInt64) {
         guard capabilities.stages else { return violation("set a Space's front app on a macOS that cannot") }
@@ -748,6 +759,7 @@ final class FakeWindowServer: WindowServer {
     func hide(_ spaces: [UInt64]) { desktop.undraw(spaces) }
     func setCurrentSpace(_ space: UInt64, forDisplay key: String) { desktop.setCurrent(space, display: key) }
     func setFrontApp(_ pid: Int32, ofSpace space: UInt64) { desktop.setFront(pid, space: space) }
+    func setSpaceShape(_ space: UInt64, shape: SpaceShapeSpec?) { desktop.setSpaceShape(space, shape: shape) }
     func frontPID() -> Int32 { desktop.frontPID }
     func focus(_ window: UInt32, pid: Int32, raise: Bool, previous: UInt32?) { desktop.focus(window, pid: pid, raise: raise) }
     func focusDesktop(ofScreen frame: CGRect) { desktop.focusDesktop() }
@@ -866,13 +878,15 @@ final class FakeOverlays: Overlays {
     private(set) var titleBars: [TitleBarDrawing] = []
     private(set) var isHidden = false
     private(set) var followed: [UInt32: CGRect] = [:]
-    var pinsToSpaces = false
+    var pinsBordersToSpaces = false
+    var pinsTitleBarsToSpaces = false
     /// Where the border windows are windows like any other.
     weak var desktop: FakeDesktop?
     /// A border's own window has the number of the window it surrounds plus this.
     static let borderOffset: UInt32 = 10_000
     var windows: [OverlayWindow] {
-        borders.filter { $0.isOnScreen || up.contains($0.window) }
+        guard pinsBordersToSpaces else { return [] }
+        return borders.filter { $0.isOnScreen || up.contains($0.window) }
             .map { OverlayWindow(id: $0.window + Self.borderOffset, target: $0.window) }
     }
     /// The windows whose border has been on screen.
@@ -880,6 +894,7 @@ final class FakeOverlays: Overlays {
     private var fresh: [UInt32] = []
     func takeFreshWindows() -> [UInt32] {
         defer { fresh = [] }
+        guard pinsBordersToSpaces else { return [] }
         return fresh.map { $0 + Self.borderOffset }
     }
 

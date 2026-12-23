@@ -86,8 +86,7 @@ public struct WindowPlacement: Equatable, Sendable {
     }
 }
 
-/// The border of a visible window. Windows whose border is `none`, hidden by `hide_edge_borders` or the
-/// smart rules on every edge, or fullscreen, have no entry.
+/// The border of a visible window.
 public struct WindowBorder: Equatable, Sendable {
     public var con: ConID
     public var window: WindowID
