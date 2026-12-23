@@ -139,6 +139,7 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
     private var ipc: IPCService!
     private var relay: EventRelay!
     private var statusItem: StatusItem!
+    private var borderCustomizer: BorderCustomizer?
     private var displayMonitor: DisplayMonitor?
     private var observers: [NSObjectProtocol] = []
     private var signals: [DispatchSourceSignal] = []
@@ -221,7 +222,11 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         relay.hooks = loaded.config.eventHooks
         wire()
 
-        statusItem = StatusItem(snapshot: { [unowned self] in self.snapshot() }, run: { [unowned self] in self.engine.run($0) { _ in } })
+        statusItem = StatusItem(
+            snapshot: { [unowned self] in self.snapshot() },
+            run: { [unowned self] in self.engine.run($0) { _ in } },
+            openBorders: { [unowned self] anchor in self.openBorderCustomizer(from: anchor) }
+        )
         if !server.start() { Log.warn("WindowServer notifications are not available; windows are found by looking only") }
         wm.start(restored: restoredState())
         keepTap()
@@ -456,6 +461,7 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         relay.cancelWaiting()
         relay.hooks = new.config.eventHooks
         wm.apply(new)
+        borderCustomizer?.configReloaded(new, containerBorders: wm.captureContainerBorders())
         let startAtLogin = new.config.startAtLogin
         DispatchQueue.global(qos: .utility).async { applyStartAtLogin(startAtLogin) }
         statusItem.refresh()
@@ -468,6 +474,7 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
     private func beginShutDown(_ change: String) -> Bool {
         guard !isShuttingDown, wm != nil else { return false }
         isShuttingDown = true
+        borderCustomizer?.flushAndClose()
         pendingSave?.cancel()
         tapRetry?.cancel()
         relay.shuttingDown(change)
@@ -543,6 +550,31 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
     }
 
     // MARK: The menu bar item
+
+    private func openBorderCustomizer(from anchor: NSStatusBarButton?) {
+        if borderCustomizer == nil {
+            borderCustomizer = BorderCustomizer(
+                onApply: { [weak self] updated, previous, updatedLoaded, restoreBorders in
+                    guard let self, self.wm != nil else { return }
+                    self.loaded = updatedLoaded
+                    self.wm.applyBorders(updated, previous: previous, loaded: updatedLoaded, restoreBorders: restoreBorders)
+                },
+                onWrite: { path, text in
+                    do {
+                        try text.write(toFile: path, atomically: true, encoding: .utf8)
+                        return true
+                    } catch {
+                        Log.error("could not write config \(path): \(error.localizedDescription)")
+                        return false
+                    }
+                }
+            )
+        }
+        borderCustomizer?.present(
+            snapshot: BorderCustomizer.Snapshot(loaded: loaded, containerBorders: wm.captureContainerBorders()),
+            anchor: anchor
+        )
+    }
 
     private func snapshot() -> StatusSnapshot {
         var snapshot = StatusSnapshot()
