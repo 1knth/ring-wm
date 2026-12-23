@@ -319,10 +319,7 @@ public struct Stages: Codable, Equatable, Sendable {
         return backstage[key]
     }
 
-    /// What the stages should be doing when the workspaces in `visible` are the ones on screen. With several
-    /// visible workspaces on one set of Spaces (displays that share their Spaces), the first one's stage is
-    /// the current Space.
-    public func directions(visible: [Int], displays: [DisplaySpaces]) -> StageDirections {
+    public func directions(visible: [Int], displays: [DisplaySpaces], currentOnHome: Bool = false) -> StageDirections {
         var directions = StageDirections()
         let fullscreen = Set(displays.filter(\.showsFullscreen).map(\.display))
         let visibleStages = visible.compactMap { stage[$0] }.filter { space in
@@ -331,10 +328,9 @@ public struct Stages: Codable, Equatable, Sendable {
         directions.on = Set(visibleStages)
         directions.away = Set(stage.values).union(spare.values).subtracting(directions.on)
         for entry in displays where !fullscreen.contains(entry.display) {
-            if let front = visibleStages.first(where: { display[$0] == entry.display }) {
+            if !currentOnHome, let front = visibleStages.first(where: { display[$0] == entry.display }) {
                 directions.current[entry.display] = front
             } else if owns(entry.shown), let home = home[entry.display] {
-                // Nothing of ring's is to be current here: the display goes back to the Dock's Space.
                 directions.current[entry.display] = home
             }
         }
