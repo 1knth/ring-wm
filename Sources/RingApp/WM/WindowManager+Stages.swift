@@ -220,9 +220,8 @@ extension WindowManager {
     }
 
     /// Has each display's anchor be the Space it drew last again, after another one was drawn. Asking for a
-    /// Space that is drawn already changes nothing, so the anchor is taken down and drawn anew; with nothing
-    /// on it that costs next to nothing. It is taken down even when ring believes it is not drawn: after
-    /// `forgetStageState` that belief may be wrong.
+    /// Space that is drawn already changes nothing, so the anchor is taken down and drawn anew. It is taken
+    /// down even when ring believes it is not drawn: after `forgetStageState` that belief may be wrong.
     private func raiseAnchors() {
         for (key, anchor) in stages.anchor.sorted(by: { $0.key < $1.key }) where drawnLast[key] != anchor {
             if stageAway[anchor] != false {

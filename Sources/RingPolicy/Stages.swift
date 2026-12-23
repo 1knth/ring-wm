@@ -12,7 +12,7 @@ import Foundation
 //              unselected tabs of a tabbed container, what a fullscreen container covers, the scratchpad.
 //   stages     one per workspace, made when the workspace first needs one and removed after it is gone.
 //   a spare    one empty stage kept ready, so a new workspace does not wait for a Space to be made.
-//   anchor     a Space that nothing is ever put on, never slid, and drawn after every other. WindowServer
+//   anchor     a Space that is never slid, and drawn after every other. WindowServer
 //              draws a window that is on every Space (a launcher's panel, the desktop's icons, Notification
 //              Center's) with the Space it was last asked to draw, wherever that Space is (measured on macOS
 //              15.7.7). Without the anchor that is a stage slid away, and those windows go off screen with it.

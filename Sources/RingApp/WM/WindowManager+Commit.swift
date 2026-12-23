@@ -249,12 +249,11 @@ extension WindowManager {
 
     private func draw(_ result: RenderResult) {
         let clipCorners = roundsCorners
-        let pinBorders = usesStages && !clipCorners
+        let drawsStagedBorders = usesStages && !clipCorners
         let hasAnyDecorations = !result.borders.isEmpty || !result.titleBars.isEmpty
-            || (pinBorders && !result.stagedBorders.isEmpty)
+            || (drawsStagedBorders && !result.stagedBorders.isEmpty)
             || (usesStages && !result.stagedTitleBars.isEmpty)
-        overlays.pinsBordersToSpaces = pinBorders
-        overlays.pinsTitleBarsToSpaces = usesStages
+        overlays.pinsToSpaces = usesStages
         var borders: [BorderDrawing] = []
         var titleBars: [TitleBarDrawing] = []
         if hasAnyDecorations {
@@ -263,13 +262,13 @@ extension WindowManager {
             }
             borders = Drawings.borders(result, theme: theme, radius: radius)
             titleBars = Drawings.titleBars(result, theme: theme)
-            if (pinBorders && !result.stagedBorders.isEmpty) || (usesStages && !result.stagedTitleBars.isEmpty) {
+            if (drawsStagedBorders && !result.stagedBorders.isEmpty) || (usesStages && !result.stagedTitleBars.isEmpty) {
                 var staged: [UInt32: Bool] = [:]
                 staged.reserveCapacity(result.windows.count)
                 for placement in result.windows {
                     staged[placement.window] = placement.workspace.map { stages.stage[$0] != nil } ?? false
                 }
-                if pinBorders, !result.stagedBorders.isEmpty {
+                if drawsStagedBorders, !result.stagedBorders.isEmpty {
                     borders += Drawings.stagedBorders(result, theme: theme, radius: radius).filter { staged[$0.window] == true }
                 }
                 if usesStages, !result.stagedTitleBars.isEmpty {
@@ -324,11 +323,20 @@ extension WindowManager {
     /// How many looks in a row follow borders that are not in place before the heartbeat takes over.
     static let overlayCheckLimit = 6
 
-    /// Keeps every border and title bar on the Space of the window it goes with. Where each one is, is read
-    /// from WindowServer with every sync, like the windows themselves, and one that is somewhere else is
-    /// moved: a request that did not arrive, a window AppKit put back on the current Space, and one that came
-    /// down with a Space that was removed are all put right by the next look. A border left on the Dock's
-    /// Space would show on every workspace that has no window to cover it.
+    func wantedSpace(of overlay: OverlayWindow) -> UInt64? {
+        guard let space = wantedSpaces[overlay.target] else { return nil }
+        if overlay.isBorder, roundsCorners, stageAway[space] == false,
+           let display = stages.display[space], let anchor = stages.anchor[display] {
+            return anchor
+        }
+        return space
+    }
+
+    /// Where every border and title bar is, is read from WindowServer with every sync, like the windows
+    /// themselves, and one that is somewhere else is moved: a request that did not arrive, a window AppKit put
+    /// back on the current Space, and one that came down with a Space that was removed are all put right by
+    /// the next look. A border left on the Dock's Space would show on every workspace that has no window to
+    /// cover it.
     private func placeOverlays() {
         let windows = overlays.windows
         let up = Set(windows.map(\.id))
@@ -338,7 +346,7 @@ extension WindowManager {
         var moves: [UInt64: [UInt32]] = [:]
         var look: TimeInterval?
         for window in windows {
-            guard let wanted = wantedSpaces[window.target] else { continue }
+            guard let wanted = wantedSpace(of: window) else { continue }
             var place = overlayPlaces[window.id] ?? OverlayPlace(space: nil, readAfter: now)
             if let space = place.space, space != wanted {
                 moves[wanted, default: []].append(window.id)
@@ -379,7 +387,7 @@ extension WindowManager {
         }
         if !changed {
             for window in overlays.windows {
-                if let wanted = wantedSpaces[window.target], let space = overlayPlaces[window.id]?.space, space != wanted {
+                if let wanted = wantedSpace(of: window), let space = overlayPlaces[window.id]?.space, space != wanted {
                     return true
                 }
             }
@@ -437,6 +445,7 @@ extension WindowManager {
         guard server.isLeftMouseDown else {
             let wasHeld = held != nil
             held = nil
+            overlays.holdAbove(nil)
             if wasHeld || !dragged.isEmpty { finishDrags(at: release) }
             return
         }
@@ -444,6 +453,7 @@ extension WindowManager {
             // A new press. What an earlier one was dragging was let go without a word.
             if !dragged.isEmpty { finishDrags(at: nil) }
             held = grabbable(at: press)
+            overlays.holdAbove(managedWindow(at: press)?.window)
         } else if held == nil {
             held = grabbable(at: server.cursor)
         }

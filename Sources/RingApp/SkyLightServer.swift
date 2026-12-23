@@ -14,7 +14,7 @@ final class SkyLightServer: WindowServer {
     private var cachedFinderPID: Int32 = 0
 
     private static let wantedEventKinds: [RNEventKind] = [
-        .windowClose, .windowMove, .windowResize, .windowLevel,
+        .windowClose, .windowMove, .windowResize, .windowReorder, .windowLevel,
         .windowUnhide, .windowHide, .windowCreate, .windowDestroy,
         .spaceCreated, .spaceDestroyed, .spaceChange, .frontAppChange,
         .missionControlEnter,
@@ -58,6 +58,8 @@ final class SkyLightServer: WindowServer {
             onEvent?(.windowsChanged)
         case .windowMove, .windowResize:
             onEvent?(.frameChanged(event.windowID))
+        case .windowReorder:
+            onEvent?(.windowReordered(event.windowID))
         case .spaceCreated, .spaceDestroyed:
             // Mission Control makes a Space of its own for as long as it is open, and there is no other word
             // from WindowServer that it opened or closed.

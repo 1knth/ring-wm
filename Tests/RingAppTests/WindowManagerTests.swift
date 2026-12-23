@@ -737,8 +737,7 @@ private let plain = "default_border none\ndefault_floating_border none\n"
     h.run("workspace 2")
     let c = h.desktop.open(app, "c")
     h.wait(1)
-    #expect(h.overlays.pinsBordersToSpaces)
-    #expect(h.overlays.pinsTitleBarsToSpaces)
+    #expect(h.overlays.pinsToSpaces)
     // The hidden workspace's borders are kept, marked as not on screen; the shown one's are on screen.
     #expect(Set(h.overlays.borders.filter(\.isOnScreen).map(\.window)) == [c])
     #expect(Set(h.overlays.borders.filter { !$0.isOnScreen }.map(\.window)) == [a, b])
@@ -1642,6 +1641,89 @@ private let bordered = "default_border pixel 2\n"
     h.expectSound()
 }
 
+@Test(arguments: ["none", "pixel 6"])
+func aRoundedBorderIsOnTheAnchorWhileItsWorkspaceIsShown(style: String) throws {
+    let h = Harness(config: "default_border \(style)\ncorner_radius 20\n")
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    h.start()
+    h.wait(0.5)
+    let anchor = try #require(h.wm.stages.anchor["A"])
+    #expect(h.desktop.panels == [border(a): anchor])
+
+    h.run("workspace 2")
+    let b = h.desktop.open(app, "b")
+    h.wait(0.5)
+    #expect(h.desktop.panels == [border(b): anchor])
+
+    h.run("workspace 1")
+    h.wait(0.5)
+    #expect(h.desktop.panels == [border(a): anchor])
+    h.expectSound()
+}
+
+@Test func aRoundedBorderIsOnTheAnchorOfItsOwnDisplay() throws {
+    let h = Harness(config: "default_border none\ncorner_radius 20\n", displays: [
+        FakeDesktop.Display(key: "A", frame: rect(0, 0, 1440, 900), spaces: [SpaceEntry(id: 1)], shown: 1),
+        FakeDesktop.Display(key: "B", frame: rect(1440, 0, 1440, 900), spaces: [SpaceEntry(id: 2)], shown: 2),
+    ])
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    let b = h.desktop.open(app, "b", display: 1)
+    h.start()
+    h.wait(0.5)
+    let anchors = h.wm.stages.anchor
+    #expect(h.desktop.panels == [border(a): try #require(anchors["A"]), border(b): try #require(anchors["B"])])
+    h.expectSound()
+}
+
+@Test func aRoundedBorderLeavesWithItsWorkspaceForAFullscreenApp() throws {
+    let h = Harness(config: "default_border none\ncorner_radius 20\n")
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    h.start()
+    h.wait(0.5)
+    let home = try #require(h.home())
+    h.desktop.show(space: h.desktop.addSpace(kind: .fullscreen))
+    h.wait(0.5)
+    #expect(h.desktop.panels == [border(a): try #require(h.stage("1"))])
+    #expect(!h.desktop.isShown(try #require(h.stage("1"))))
+
+    h.desktop.show(space: home)
+    h.wait(0.5)
+    #expect(h.desktop.panels == [border(a): try #require(h.wm.stages.anchor["A"])])
+    h.expectSound()
+}
+
+@Test func pressingAWindowHoldsItsBorderAboveItUntilTheRelease() {
+    let h = Harness(config: "default_border pixel 6\ncorner_radius 20\n")
+    let app = h.desktop.launch("Ghostty")
+    h.desktop.open(app, "tiled")
+    let floating = h.desktop.open(app, "floating")
+    h.start()
+    h.run("floating enable")
+    h.wait(0.5)
+    let frame = h.desktop.frame(of: floating)
+    h.pressMouse(at: CGPoint(x: frame.midX, y: frame.midY))
+    #expect(h.overlays.heldAbove == floating)
+    h.releaseMouse()
+    #expect(h.overlays.heldAbove == nil)
+    h.expectSound()
+}
+
+@Test func aBorderGoesBackNextToAWindowMacOSRaised() {
+    let h = Harness(config: "default_border pixel 6\ncorner_radius 20\n")
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    h.start()
+    h.wait(0.5)
+    #expect(h.overlays.restacked.isEmpty)
+    h.desktop.click(a)
+    h.settle()
+    #expect(h.overlays.restacked == [a])
+    h.expectSound()
+}
+
 @Test func cornerRadiusClipsEveryManagedWindowViaSpaceShapeButNotFullscreen() throws {
     let h = Harness(config: "default_border pixel 2\ndefault_floating_border none\ncorner_radius 20\n")
     let app = h.desktop.launch("Ghostty")
@@ -1651,7 +1733,6 @@ private let bordered = "default_border pixel 2\n"
     h.run("floating enable")
     h.wait(0.5)
 
-    #expect(!h.overlays.pinsBordersToSpaces)
     #expect(Set(h.overlays.borders.map(\.window)) == [tiled, floating])
     #expect(h.overlays.borders.allSatisfy { $0.roundedRadius == 20 })
     #expect(h.overlays.borders.first { $0.window == floating }?.widths == [0, 0, 0, 0])
@@ -1729,7 +1810,7 @@ private let bordered = "default_border pixel 2\n"
     h.wm.apply(ConfigLoader.parse("default_border pixel 2\ncorner_radius 0\n", path: "/config", fileSystem: .inMemory([:])))
     h.wait(0.2)
     #expect(h.desktop.spaceShapes.isEmpty)
-    #expect(h.overlays.pinsBordersToSpaces)
+    #expect(h.overlays.pinsToSpaces)
 }
 
 @Test func cornerRadiusDegradesCleanlyWithoutSpaceShapeCapability() {
@@ -1740,7 +1821,7 @@ private let bordered = "default_border pixel 2\n"
     h.start()
     h.wait(0.5)
     #expect(h.desktop.spaceShapes.isEmpty)
-    #expect(h.overlays.pinsBordersToSpaces)
+    #expect(h.overlays.pinsToSpaces)
     #expect(h.overlays.borders.first { $0.window == a }?.roundedRadius == 0)
     h.expectSound()
 }

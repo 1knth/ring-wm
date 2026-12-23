@@ -9,7 +9,7 @@ import AppKit
 /// without any redrawing or reordering.
 ///
 /// Every panel is transparent inside the ring, ignores the mouse so clicks reach the window
-/// underneath, and is stacked directly below (or above) its target at the target's window level.
+/// underneath, and is stacked directly below (or above) its target.
 ///
 /// All methods must be called on the main thread.
 @MainActor
@@ -40,6 +40,7 @@ public final class BorderOverlay {
 
     private let panels: OverlayPanels<RingView>
     private var entries: [CGWindowID: Entry] = [:]
+    private var heldAbove: CGWindowID?
 
     /// Whether `hideAll()` hid the rings. Updates while hidden keep the rings current without
     /// showing them; `showAll()` puts them back.
@@ -162,8 +163,16 @@ public final class BorderOverlay {
     /// Orders a window's ring directly below or above it again, for when the window was raised.
     public func restack(_ windowNumber: CGWindowID) {
         assertMainThread()
-        guard !isHidden, let entry = entries[windowNumber] else { return }
-        stack([entry.slot])
+        guard let slot = entries[windowNumber]?.slot, slot.isShown else { return }
+        stack([slot])
+    }
+
+    public func holdAbove(_ windowNumber: CGWindowID?) {
+        assertMainThread()
+        if let heldAbove { restack(heldAbove) }
+        heldAbove = windowNumber
+        guard let windowNumber, let slot = entries[windowNumber]?.slot, slot.stacking == .above else { return }
+        slot.panel.level = NSWindow.Level(rawValue: slot.panel.level.rawValue + 1)
     }
 
     /// Takes down every ring and closes all panels, for when the overlay is disabled.

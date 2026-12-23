@@ -398,6 +398,7 @@ final class FakeDesktop {
         activate(window.pid)
         order.removeAll { $0 == id }
         order.insert(id, at: 0)
+        emit(.windowReordered(id))
         focusChanged(window.pid)
     }
 
@@ -878,23 +879,22 @@ final class FakeOverlays: Overlays {
     private(set) var titleBars: [TitleBarDrawing] = []
     private(set) var isHidden = false
     private(set) var followed: [UInt32: CGRect] = [:]
-    var pinsBordersToSpaces = false
-    var pinsTitleBarsToSpaces = false
+    var pinsToSpaces = false
     /// Where the border windows are windows like any other.
     weak var desktop: FakeDesktop?
     /// A border's own window has the number of the window it surrounds plus this.
     static let borderOffset: UInt32 = 10_000
     var windows: [OverlayWindow] {
-        guard pinsBordersToSpaces else { return [] }
+        guard pinsToSpaces else { return [] }
         return borders.filter { $0.isOnScreen || up.contains($0.window) }
-            .map { OverlayWindow(id: $0.window + Self.borderOffset, target: $0.window) }
+            .map { OverlayWindow(id: $0.window + Self.borderOffset, target: $0.window, isBorder: true) }
     }
     /// The windows whose border has been on screen.
     private var up: Set<UInt32> = []
     private var fresh: [UInt32] = []
     func takeFreshWindows() -> [UInt32] {
         defer { fresh = [] }
-        guard pinsBordersToSpaces else { return [] }
+        guard pinsToSpaces else { return [] }
         return fresh.map { $0 + Self.borderOffset }
     }
 
@@ -918,7 +918,10 @@ final class FakeOverlays: Overlays {
         guard let index = titleBars.firstIndex(where: { $0.con == bar.con }) else { return }
         titleBars[index] = bar
     }
-    func restack(_ window: UInt32) {}
+    private(set) var restacked: [UInt32] = []
+    private(set) var heldAbove: UInt32?
+    func restack(_ window: UInt32) { restacked.append(window) }
+    func holdAbove(_ window: UInt32?) { heldAbove = window }
     func setHidden(_ hidden: Bool) { isHidden = hidden }
 }
 

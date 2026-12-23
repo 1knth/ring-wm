@@ -43,21 +43,12 @@ final class OverlayBridge: Overlays {
         }
     }
 
-    var pinsBordersToSpaces: Bool {
+    var pinsToSpaces: Bool {
         get { MainActor.assumeIsolated { borders.pinsToSpaces } }
         set {
             MainActor.assumeIsolated {
                 guard newValue != borders.pinsToSpaces else { return }
                 borders.pinsToSpaces = newValue
-            }
-        }
-    }
-
-    var pinsTitleBarsToSpaces: Bool {
-        get { MainActor.assumeIsolated { titleBars.pinsToSpaces } }
-        set {
-            MainActor.assumeIsolated {
-                guard newValue != titleBars.pinsToSpaces else { return }
                 titleBars.pinsToSpaces = newValue
             }
         }
@@ -65,22 +56,13 @@ final class OverlayBridge: Overlays {
 
     var windows: [OverlayWindow] {
         MainActor.assumeIsolated {
-            let borderWindows = borders.pinsToSpaces
-                ? borders.panelNumbers.map { OverlayWindow(id: $0.value, target: $0.key) }
-                : []
-            let barWindows = titleBars.pinsToSpaces
-                ? titleBars.panelNumbers.map { OverlayWindow(id: $0.panel, target: $0.target) }
-                : []
-            return borderWindows + barWindows
+            borders.panelNumbers.map { OverlayWindow(id: $0.value, target: $0.key, isBorder: true) }
+                + titleBars.panelNumbers.map { OverlayWindow(id: $0.panel, target: $0.target, isBorder: false) }
         }
     }
 
     func takeFreshWindows() -> [UInt32] {
-        MainActor.assumeIsolated {
-            let freshBorders = borders.takeFreshPanels()
-            let freshBars = titleBars.takeFreshPanels()
-            return (borders.pinsToSpaces ? freshBorders : []) + (titleBars.pinsToSpaces ? freshBars : [])
-        }
+        MainActor.assumeIsolated { borders.takeFreshPanels() + titleBars.takeFreshPanels() }
     }
 
     func show(borders drawings: [BorderDrawing], titleBars bars: [TitleBarDrawing], font family: String, fontSize: CGFloat,
@@ -135,6 +117,10 @@ final class OverlayBridge: Overlays {
             borders.restack(window)
             titleBars.restack(window)
         }
+    }
+
+    func holdAbove(_ window: UInt32?) {
+        MainActor.assumeIsolated { borders.holdAbove(window) }
     }
 
     func setHidden(_ hidden: Bool) {

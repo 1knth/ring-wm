@@ -159,7 +159,7 @@ final class Harness {
     var strayBorders: [UInt32: UInt64] {
         var strays: [UInt32: UInt64] = [:]
         for border in overlays.windows {
-            guard let wanted = wm.wantedSpaces[border.target], let space = desktop.panels[border.id], space != wanted else { continue }
+            guard let wanted = wm.wantedSpace(of: border), let space = desktop.panels[border.id], space != wanted else { continue }
             strays[border.target] = space
         }
         return strays
