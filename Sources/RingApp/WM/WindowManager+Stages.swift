@@ -38,6 +38,8 @@ extension WindowManager {
         stageAway = stageAway.filter { stages.display[$0.key] != nil }
         shownStages = shownStages.filter { stages.display[$0] != nil }
         drawnLast = drawnLast.filter { stages.display[$0.value] != nil }
+        let knownSpaces = Set(displaySpaces.flatMap(\.spaces).map(\.id))
+        appliedSpaceShapes = appliedSpaceShapes.filter { knownSpaces.contains($0.key) }
 
         var unexpectedChange = previous.isEmpty || previous.count != listed.count
         if !unexpectedChange {
@@ -98,6 +100,7 @@ extension WindowManager {
         shownStages.removeAll()
         drawnLast.removeAll()
         drawnStacking.removeAll()
+        appliedSpaceShapes.removeAll()
     }
 
     /// How long a request to change a display's current Space is given before it is taken for lost.
@@ -137,8 +140,8 @@ extension WindowManager {
         // And not where the Dock itself is on the workspace's Space (a macOS on which it knows the Spaces ring
         // made, and the user walked into one): that Space is then the one full screen works from.
         let dockIsThere = key.map(dockStages.contains) ?? false
-        if claiming || dockIsThere { homed = nil }
-        guard usesStages, !claiming, !dockIsThere, let focused, focused != homed else {
+        if claiming || dockIsThere || roundsCorners { homed = nil }
+        guard usesStages, !roundsCorners, !claiming, !dockIsThere, let focused, focused != homed else {
             settling = nil
             return
         }
@@ -319,6 +322,7 @@ extension WindowManager {
                 stages.forget(space: space)
                 stageAway[space] = nil
                 shownStages.remove(space)
+                appliedSpaceShapes.removeValue(forKey: space)
                 Log.debug("removed Space \(space)")
             }
         }

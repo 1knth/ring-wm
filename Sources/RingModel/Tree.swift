@@ -70,6 +70,7 @@ public struct TreeSettings: Sendable, Equatable {
     /// children are laid out in the whole container and drawn with a border on all four sides, and an
     /// external bar can show the tabs from the IPC tree.
     public var tabBars = true
+    public var cornerRadius = 0
     public var showMarks = true
 
     public init() {}

@@ -67,7 +67,8 @@ private func disposition(_ ax: AccessibilityFacts, level: Int = 0, bundle: Strin
     let bare = AccessibilityFacts(subrole: "AXUnknown", hasCloseButton: false, hasMinimizeButton: false, hasZoomButton: false,
                                   hasFullscreenButton: false)
     #expect(disposition(bare) == .ignore)
-    #expect(disposition(AccessibilityFacts(role: "AXSheet")) == .ignore)
+    #expect(disposition(AccessibilityFacts(role: "AXSheet", subrole: "")) == .ignore)
+    #expect(disposition(AccessibilityFacts(role: "AXScrollArea", subrole: "")) == .ignore)
     #expect(disposition(AccessibilityFacts(isMovable: false)) == .ignore)
     // An unknown subrole with a close button is a real, if odd, window.
     #expect(disposition(AccessibilityFacts(subrole: "AXUnknown")) == .float)
@@ -78,7 +79,15 @@ private func disposition(_ ax: AccessibilityFacts, level: Int = 0, bundle: Strin
     #expect(WindowClassifier.kind(AccessibilityFacts(subrole: "AXDialog")) == .dialog)
     #expect(WindowClassifier.kind(AccessibilityFacts(subrole: "AXFloatingWindow")) == .utility)
     #expect(WindowClassifier.kind(AccessibilityFacts(subrole: "AXUnknown")) == .popup)
-    #expect(WindowClassifier.kind(AccessibilityFacts(role: "AXGroup")) == .unknown)
+    #expect(WindowClassifier.kind(AccessibilityFacts(role: "AXGroup", subrole: "")) == .unknown)
+}
+
+@Test func aStandardWindowIsOneWhateverRoleItsAppGivesIt() {
+    let emacs = AccessibilityFacts(role: "AXTextField", subrole: "AXStandardWindow")
+    #expect(WindowClassifier.kind(emacs) == .normal)
+    #expect(disposition(emacs, bundle: "org.gnu.Emacs") == .tile)
+    #expect(!WindowClassifier.isWindow(role: "AXTextField", subrole: ""))
+    #expect(!WindowClassifier.isWindow(role: "AXTextField", subrole: "AXSearchField"))
 }
 
 // MARK: Focus
@@ -366,6 +375,37 @@ private func twoStages() -> Stages {
     old.update([display(5, [3, 5, 40])])
     #expect(old.backstage == ["D": 40] && old.home == ["D": 5] && old.removable == [40])
     #expect(old.assign([StageNeed(workspace: 1, display: "D")], displays: ["D"], staged: true).stages.count == 1)
+}
+
+@Test func spacesOfAnEarlierLoginAreAdoptedExceptTheOneTheDisplayIsOn() throws {
+    var earlier = Stages()
+    earlier.adopt(created: 41, on: "D", asStageOf: 1)
+    earlier.adopt(created: 42, on: "D", asStageOf: 2)
+    earlier.update([DisplaySpaces(display: "D", shown: 5, spaces: [
+        SpaceEntry(id: 5), SpaceEntry(id: 6, uuid: "user's"), SpaceEntry(id: 41, uuid: "one"), SpaceEntry(id: 42, uuid: "two"),
+    ])])
+    let saved = try JSONDecoder().decode(Stages.self, from: JSONEncoder().encode(earlier))
+    #expect(saved.createdUUIDs == ["one", "two"])
+
+    var stages = Stages(createdUUIDs: saved.createdUUIDs)
+    let afterLogin = [DisplaySpaces(display: "D", shown: 3, spaces: [
+        SpaceEntry(id: 1), SpaceEntry(id: 2, uuid: "user's"), SpaceEntry(id: 3, uuid: "one"), SpaceEntry(id: 4, uuid: "two"),
+    ])]
+    stages.update(afterLogin)
+    stages.adoptLeftovers(afterLogin)
+    #expect(stages.home["D"] == 3)
+    #expect(stages.idle == [4])
+    #expect(stages.createdUUIDs == ["one", "two"])
+
+    stages.forget(space: 4)
+    stages.update([DisplaySpaces(display: "D", shown: 3, spaces: Array(afterLogin[0].spaces.dropLast()))])
+    #expect(stages.createdUUIDs == ["one"])
+}
+
+@Test func stagesSavedWithoutUUIDsStillDecode() throws {
+    var saved = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(twoStages())) as? [String: Any])
+    saved["createdUUIDs"] = nil
+    #expect(try JSONDecoder().decode(Stages.self, from: JSONSerialization.data(withJSONObject: saved)) == twoStages())
 }
 
 @Test func aSlidSpacesFramesAreReadAsTheWindowsOwn() {

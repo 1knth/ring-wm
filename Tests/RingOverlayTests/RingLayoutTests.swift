@@ -149,3 +149,49 @@ private func geometry(
     #expect(here.layout != there.layout)
     #expect(there.layout.outer.minX == 0.5)
 }
+
+@Test func borderlessRoundedCornersTrimOutlineAndUseInteriorFeathers() throws {
+    let frame = CGRect(x: 100, y: 200, width: 300, height: 150)
+    let ring = try #require(RingGeometry(frame: frame, widths: .zero, cornerRadius: 12, roundedRadius: 20, scale: 2))
+    #expect(ring.panelFrame == frame.insetBy(dx: 2, dy: 2))
+    #expect(ring.layout.inner == CGRect(origin: .zero, size: frame.insetBy(dx: 2, dy: 2).size))
+    for corner in RingCorner.allCases {
+        let feather = try #require(ring.layout.feather(corner))
+        #expect(feather.radius == 20)
+        #expect(ring.layout.inner.contains(ring.layout.rect(of: feather)))
+        #expect(feather.meshTransform != nil)
+    }
+
+    let fractional = try #require(RingGeometry(frame: CGRect(x: 100.5, y: 200.5, width: 300, height: 150),
+                                               widths: .zero, cornerRadius: 12, roundedRadius: 20, scale: 2))
+    #expect(fractional.panelFrame == CGRect(x: 103, y: 203, width: 296, height: 146))
+}
+
+@Test func cornerFeathersSkipWideBordersAndTitleBarCorners() throws {
+    let frame = CGRect(x: 100, y: 200, width: 300, height: 150)
+    let wide = try #require(RingGeometry(frame: frame, widths: EdgeWidths(all: 2), cornerRadius: 12, roundedRadius: 20, scale: 2))
+    for corner in RingCorner.allCases {
+        #expect(wide.layout.feather(corner) == nil)
+    }
+
+    let thin = try #require(RingGeometry(frame: frame, widths: EdgeWidths(all: 1), cornerRadius: 12, roundedRadius: 20, scale: 2))
+    for corner in RingCorner.allCases {
+        let feather = try #require(thin.layout.feather(corner))
+        #expect(thin.layout.inner.contains(thin.layout.rect(of: feather)))
+    }
+
+    let underBar = try #require(RingGeometry(frame: frame, widths: EdgeWidths(top: 0, right: 1, bottom: 1, left: 1),
+                                             cornerRadius: 12, roundedRadius: 20, scale: 2))
+    #expect(underBar.layout.feather(.topLeft) == nil)
+    #expect(underBar.layout.feather(.topRight) == nil)
+    #expect(underBar.layout.feather(.bottomLeft) != nil)
+    #expect(underBar.layout.feather(.bottomRight) != nil)
+}
+
+@Test func borderlessGeometryRequiresLargerRoundedRadius() {
+    let frame = CGRect(x: 100, y: 200, width: 300, height: 150)
+    #expect(RingGeometry(frame: frame, widths: .zero, cornerRadius: 12, roundedRadius: 12, scale: 2) == nil)
+    #expect(RingGeometry(frame: frame, widths: .zero, cornerRadius: 12, roundedRadius: 8, scale: 2) == nil)
+    #expect(RingGeometry(frame: CGRect(x: 0, y: 0, width: 10, height: 10), widths: .zero,
+                         cornerRadius: 12, roundedRadius: 20, scale: 2) == nil)
+}

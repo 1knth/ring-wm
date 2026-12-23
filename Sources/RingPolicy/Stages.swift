@@ -30,9 +30,11 @@ public enum SpaceKind: String, Codable, Sendable {
 public struct SpaceEntry: Equatable, Sendable {
     public var id: UInt64
     public var kind: SpaceKind
-    public init(id: UInt64, kind: SpaceKind = .user) {
+    public var uuid: String
+    public init(id: UInt64, kind: SpaceKind = .user, uuid: String = "") {
         self.id = id
         self.kind = kind
+        self.uuid = uuid
     }
 }
 
@@ -115,12 +117,17 @@ public struct Stages: Codable, Equatable, Sendable {
     public private(set) var display: [UInt64: String] = [:]
     /// Spaces ring made itself. They are removed when ring quits.
     public private(set) var created: Set<UInt64> = []
+    public private(set) var createdUUIDs: Set<String> = []
 
     private enum CodingKeys: String, CodingKey {
-        case home, backstage, stage, spare, anchor, display, created
+        case home, backstage, stage, spare, anchor, display, created, createdUUIDs
     }
 
     public init() {}
+
+    public init(createdUUIDs: Set<String>) {
+        self.createdUUIDs = createdUUIDs
+    }
 
     /// What a ring from before anchors saved has none: one is made on the first commit.
     public init(from decoder: Decoder) throws {
@@ -132,6 +139,7 @@ public struct Stages: Codable, Equatable, Sendable {
         anchor = try container.decodeIfPresent([String: UInt64].self, forKey: .anchor) ?? [:]
         display = try container.decode([UInt64: String].self, forKey: .display)
         created = try container.decode(Set<UInt64>.self, forKey: .created)
+        createdUUIDs = try container.decodeIfPresent(Set<String>.self, forKey: .createdUUIDs) ?? []
     }
 
     /// From what a ring without stages kept: each display's home and its one hidden Space.
@@ -183,6 +191,19 @@ public struct Stages: Codable, Equatable, Sendable {
                 home[entry.display] = entry.shown
             } else if home[entry.display].map(own.contains) != true {
                 home[entry.display] = own.first
+            }
+        }
+
+        let identified = displays.flatMap(\.spaces).filter { !$0.uuid.isEmpty }
+        createdUUIDs.formUnion(identified.filter { created.contains($0.id) }.map(\.uuid))
+        if unlisted.isEmpty { createdUUIDs.formIntersection(identified.map(\.uuid)) }
+    }
+
+    public mutating func adoptLeftovers(_ displays: [DisplaySpaces]) {
+        for entry in displays {
+            for space in entry.spaces where createdUUIDs.contains(space.uuid) && space.id != home[entry.display] {
+                created.insert(space.id)
+                display[space.id] = entry.display
             }
         }
     }

@@ -23,6 +23,7 @@ typedef CF_ENUM(int32_t, RNSpaceType) {
 typedef struct RNSpace {
     uint64_t spaceID;
     RNSpaceType type;
+    const char *uuid;
 } RNSpace;
 
 typedef struct RNDisplay {
@@ -162,6 +163,28 @@ RNStatus rn_space_set_front_process(uint64_t spaceID, pid_t pid);
 /// to its app's window: it came up on the assigned Space with no moment on the current one, and on the
 /// current one again after the assignment was ended.
 RNStatus rn_process_assign_to_space(pid_t pid, uint64_t spaceID);
+
+typedef struct RNRoundedClip {
+    uint32_t windowID;
+    CGRect frame;
+    double topLeft;
+    double topRight;
+    double bottomRight;
+    double bottomLeft;
+    double borderTop;
+    double borderRight;
+    double borderBottom;
+    double borderLeft;
+} RNRoundedClip;
+
+typedef struct RNSpaceWindowRect {
+    uint32_t windowID;
+    CGRect frame;
+} RNSpaceWindowRect;
+
+RNStatus rn_space_set_rounded_clip(uint64_t spaceID,
+                                   const RNRoundedClip *_Nullable clips, size_t clipCount,
+                                   const RNSpaceWindowRect *_Nullable windows, size_t windowCount);
 
 CF_ASSUME_NONNULL_END
 CF_EXTERN_C_END

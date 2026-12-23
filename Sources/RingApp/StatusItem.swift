@@ -28,13 +28,18 @@ final class StatusItem: NSObject, NSMenuDelegate {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let snapshot: () -> StatusSnapshot
     private let run: (String) -> Void
+    private let openBorders: (NSStatusBarButton?) -> Void
     /// What the title was last drawn from.
     private var drawn: StatusSnapshot?
 
-    /// `snapshot` is read whenever the item redraws; `run` executes an i3 command string.
-    init(snapshot: @escaping () -> StatusSnapshot, run: @escaping (String) -> Void) {
+    init(
+        snapshot: @escaping () -> StatusSnapshot,
+        run: @escaping (String) -> Void,
+        openBorders: @escaping (NSStatusBarButton?) -> Void
+    ) {
         self.snapshot = snapshot
         self.run = run
+        self.openBorders = openBorders
         super.init()
         let menu = NSMenu()
         menu.delegate = self
@@ -109,6 +114,7 @@ final class StatusItem: NSObject, NSMenuDelegate {
         }
         menu.addItem(.separator())
 
+        menu.addItem(action("Customize Borders…", #selector(customizeBorders)))
         menu.addItem(action("Open Config", #selector(openConfig)))
         menu.addItem(command("Reload Config", "reload"))
         menu.addItem(command("Restart ring", "restart"))
@@ -158,6 +164,10 @@ final class StatusItem: NSObject, NSMenuDelegate {
     @objc private func runCommand(_ sender: NSMenuItem) {
         guard let command = sender.representedObject as? String else { return }
         run(command)
+    }
+
+    @objc private func customizeBorders() {
+        openBorders(item.button)
     }
 
     @objc private func openConfig() {

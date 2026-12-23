@@ -547,11 +547,12 @@ private struct RenderPass {
                                        isFullscreen: insideFullscreen, workspace: context.workspace.id,
                                        isShownInWorkspace: staged))
         guard let leaf = leaves[ObjectIdentifier(con)] else { return }
+        let hasBorder = !leaf.widths.isZero || (settings.cornerRadius > 0 && !insideFullscreen)
         guard shown else {
-            if staged, !leaf.widths.isZero || leaf.hasOwnTitleBar {
+            if staged, hasBorder || leaf.hasOwnTitleBar {
                 let target = stagedFocus ?? tree.focused
                 let isInside = (target === focusTarget) ? insideFocus : con.isDescendant(of: target)
-                if !leaf.widths.isZero {
+                if hasBorder {
                     stagedBorders.append(WindowBorder(con: con.id, window: window.id, rect: leaf.area.cgRect,
                                                       widths: leaf.widths,
                                                       colorClass: colorClass(of: con, focused: target, insideFocus: isInside),
@@ -568,10 +569,10 @@ private struct RenderPass {
         self.shown.insert(ObjectIdentifier(con))
 
         regions.append(HitRegion(rect: leaf.area.cgRect, target: .window(con: con.id, window: window.id)))
-        if !leaf.widths.isZero || leaf.hasOwnTitleBar {
+        if hasBorder || leaf.hasOwnTitleBar {
             let target = tree.focused
             let isInside = (target === focusTarget) ? insideFocus : con.isDescendant(of: target)
-            if !leaf.widths.isZero {
+            if hasBorder {
                 borders.append(WindowBorder(con: con.id, window: window.id, rect: leaf.area.cgRect, widths: leaf.widths,
                                             colorClass: colorClass(of: con, focused: target, insideFocus: isInside),
                                             indicator: indicatorEdge(of: con, widths: leaf.widths)))

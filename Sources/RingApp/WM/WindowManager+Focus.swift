@@ -189,7 +189,7 @@ extension WindowManager {
         // An agent's app made itself the front app while its window is out of sight. Nobody at the keyboard
         // asked for that, whatever they were pressing at the time: no workspace switch and no urgency mark,
         // the keyboard goes back where the tree has it.
-        if case .hidden(let window) = focus, let record = records[window], agentPIDs.contains(record.pid) {
+        if isAgentInFrontOutOfSight(focus) {
             if requestInFlight {
                 recheckFocus(after: FocusPolicy.grace - pendingAge)
             } else {
@@ -241,6 +241,16 @@ extension WindowManager {
         case .markUrgent(let window, _):
             if let con = tree.con(window: window) { treeSetUrgent(con, true) }
             reassert()
+        }
+    }
+
+    private func isAgentInFrontOutOfSight(_ focus: ObservedFocus) -> Bool {
+        let front = server.frontPID()
+        guard agents[front] != nil else { return false }
+        switch focus {
+        case .visible, .desktop: return false
+        case .hidden: return true
+        case .unmanaged: return !server.windows(of: front).contains { isInSight($0.key, $0.value) }
         }
     }
 

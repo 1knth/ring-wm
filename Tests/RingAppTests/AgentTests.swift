@@ -27,7 +27,7 @@ private func expectUndisturbed(_ h: Harness, _ t: UInt32, sourceLocation: Source
 
 @Test func anAgentsWindowsOpenOnTheAgentWorkspaceAndTakeNoFocus() {
     let (h, t, pid) = agentDesktop()
-    #expect(h.wm.agentPIDs == [pid])
+    #expect(h.wm.agents.keys.sorted() == [pid])
     let w = h.desktop.open(pid, "calc", inBackground: true)
     h.wait(0.5)
     #expect(h.con(w).workspace?.name == "agent")
@@ -56,7 +56,7 @@ private func expectUndisturbed(_ h: Harness, _ t: UInt32, sourceLocation: Source
 
     h.desktop.quit(pid)
     h.wait(0.5)
-    #expect(h.wm.agentPIDs.isEmpty)
+    #expect(h.wm.agents.isEmpty)
     h.expectSound()
 }
 
@@ -322,7 +322,7 @@ private func popup(_ h: Harness, _ pid: Int32, attachedTo parent: UInt32 = 0) ->
     let reply = h.reply(to: "agent launch Nowhere")
     #expect(reply[0]["success"] as? Bool == false)
     #expect(reply[0]["error"] as? String == "No app named \"Nowhere\"")
-    #expect(h.wm.agentPIDs.isEmpty)
+    #expect(h.wm.agents.isEmpty)
 }
 
 @Test func anAgentsWindowThatAccessibilityCannotFindStaysOutOfSight() {
@@ -339,6 +339,189 @@ private func popup(_ h: Harness, _ pid: Int32, attachedTo parent: UInt32 = 0) ->
     #expect(!h.desktop.log.contains("move \(unseen) > \(shown)"))
     #expect(h.desktop.space(of: unseen) == agentStage)
     #expect(h.desktop.space(of: w) == agentStage)
+    expectUndisturbed(h, t)
+    h.expectSound()
+}
+
+private func openUnmanageable(_ h: Harness, _ pid: Int32, inBackground: Bool = true) -> UInt32 {
+    h.desktop.open(pid, "panel", inBackground: inBackground) { $0.movable = false }
+}
+
+private func listed(_ h: Harness, _ window: UInt32) -> (workspace: String?, visible: Bool?) {
+    let windows = h.reply(to: "agent windows")[0]["windows"] as? [[String: Any]] ?? []
+    let entry = windows.first { $0["id"] as? Int == Int(window) }
+    return (entry?["workspace"] as? String, entry?["visible"] as? Bool)
+}
+
+@Test func aStandardWindowWithAnotherRoleIsTiledOnTheAgentWorkspace() {
+    let (h, t, pid) = agentDesktop()
+    let emacs = h.desktop.open(pid, "*scratch*", inBackground: true) { $0.role = "AXTextField" }
+    h.wait(1)
+    #expect(h.con(emacs).workspace?.name == "agent")
+    #expect(!h.con(emacs).isInsideFloating)
+    #expect(listed(h, emacs) == ("agent", false))
+    expectUndisturbed(h, t)
+    h.expectSound()
+}
+
+@Test func anAgentsWindowThatIsNotManagedIsHiddenAllTheSame() {
+    let (h, t, pid) = agentDesktop()
+    let panel = openUnmanageable(h, pid)
+    h.wait(1)
+    #expect(h.tree.con(window: panel) == nil)
+    #expect(h.desktop.space(of: panel) == h.backstage())
+    #expect(listed(h, panel) == (nil, false))
+    #expect(h.run("[id=\(panel)] agent click 5 6"))
+    expectUndisturbed(h, t)
+
+    let p = popup(h, pid)
+    h.wait(0.5)
+    #expect(h.desktop.space(of: p) == h.backstage())
+    expectUndisturbed(h, t)
+
+    let main = h.desktop.open(pid, "main", inBackground: true)
+    h.wait(1)
+    #expect(h.con(main).workspace?.name == "agent")
+    #expect(Set([main, panel, p].map(h.desktop.space)) == [h.stage("agent")!])
+    expectUndisturbed(h, t)
+    h.expectSound()
+}
+
+@Test func theKeyboardIsTakenBackFromAnAgentsWindowThatIsNotManaged() {
+    let (h, t, pid) = agentDesktop()
+    let panel = openUnmanageable(h, pid, inBackground: false)
+    #expect(h.desktop.keyWindow == panel)
+    h.wait(1)
+    expectUndisturbed(h, t)
+
+    h.input.userActedRecently = true
+    h.desktop.activatesItself(pid, window: panel)
+    h.wait(0.5)
+    expectUndisturbed(h, t)
+    h.expectSound()
+}
+
+@Test func theKeyboardIsTakenBackFromAnAgentsAppWithNoKeyWindow() {
+    let (h, t, pid) = agentDesktop()
+    h.desktop.switchTo(pid)
+    h.wait(0.5)
+    expectUndisturbed(h, t)
+
+    let bare = h.desktop.open(pid) {
+        $0.movable = false
+        $0.canBecomeKey = false
+    }
+    h.wait(1)
+    #expect(h.desktop.space(of: bare) == h.backstage())
+    expectUndisturbed(h, t)
+
+    h.input.userActedRecently = true
+    h.desktop.switchTo(pid)
+    h.wait(0.5)
+    expectUndisturbed(h, t)
+    h.expectSound()
+}
+
+@Test func anAgentsWindowWhoseAppNeverAnswersIsHidden() {
+    let (h, t, pid) = agentDesktop()
+    h.desktop.setHung(pid, true)
+    let w = h.desktop.open(pid, "slow", inBackground: true)
+    h.wait(1)
+    #expect(listed(h, w) == (nil, true))
+    h.wait(15)
+    #expect(listed(h, w) == (nil, false))
+    expectUndisturbed(h, t)
+
+    h.desktop.setHung(pid, false)
+    h.wait(40)
+    #expect(h.con(w).workspace?.name == "agent")
+    expectUndisturbed(h, t)
+    h.expectSound()
+}
+
+@Test func anAgentsPopupNobodyAnnouncedIsHiddenAtTheNextLook() {
+    let (h, t, pid) = agentDesktop()
+    h.desktop.open(pid, "calc", inBackground: true)
+    h.wait(0.5)
+    h.desktop.ignoresAssignments = true
+    h.desktop.announcesNewWindows = false
+    let p = popup(h, pid)
+    #expect(h.desktop.onScreen() == [p, t])
+    h.wait(6)
+    #expect(h.desktop.space(of: p) == h.stage("agent"))
+    expectUndisturbed(h, t)
+    h.expectSound()
+}
+
+@Test func agentWindowsSaysWhichWindowsTheUserSees() {
+    let (h, t, pid) = agentDesktop()
+    let w = h.desktop.open(pid, "calc", inBackground: true)
+    h.wait(0.5)
+    #expect(listed(h, w) == ("agent", false))
+    #expect(h.run("workspace agent"))
+    h.wait(1)
+    #expect(listed(h, w) == ("agent", true))
+    let users = h.reply(to: "agent windows \(h.desktop.windows[t]!.pid)")[0]["windows"] as? [[String: Any]] ?? []
+    #expect(users.first?["workspace"] as? String == "1")
+    #expect(users.first?["visible"] as? Bool == false)
+    #expect(h.run("[id=\(w)] move container to workspace 1; workspace 1"))
+    h.wait(1)
+    #expect(listed(h, w) == ("1", true))
+    h.expectSound()
+}
+
+@Test func anAgentsAppIsStillItsAfterARestart() throws {
+    let (h, t, pid) = agentDesktop()
+    let w = h.desktop.open(pid, "calc", inBackground: true)
+    h.wait(1)
+    let ended = Int32(try #require(h.reply(to: "agent launch Notes")[0]["pid"] as? Int))
+    let saved = try h.saved()
+    h.wm.stop()
+    h.desktop.reusePID(ended, for: "Mail")
+    let mail = h.desktop.open(ended, "inbox", inBackground: true)
+
+    let next = Harness(continuing: h, config: plain)
+    next.wm.start(restored: try next.restored(saved))
+    next.wait(1)
+    #expect(next.wm.agents.keys.sorted() == [pid])
+    #expect(next.run("[id=\(w)] agent type hello"))
+    #expect(!next.run("[id=\(mail)] agent type hello"))
+    #expect(next.con(w).workspace?.name == "agent")
+    let panel = openUnmanageable(next, pid)
+    next.wait(1)
+    #expect(next.desktop.space(of: panel) == next.stage("agent"))
+    #expect(next.desktop.onScreen().contains(t))
+    next.expectSound()
+}
+
+@Test func anAppThatQuitsWithoutAWindowIsForgotten() {
+    let (h, _, pid) = agentDesktop()
+    h.desktop.quit(pid)
+    h.wait(0.5)
+    #expect(h.wm.agents.isEmpty)
+
+    h.engine.launch = { _, _, done in done(9999, nil) }
+    let reply = h.reply(to: "agent launch Crasher")
+    #expect(reply[0]["success"] as? Bool == false)
+    #expect(reply[0]["error"] as? String == "Crasher quit as soon as it started")
+}
+
+@Test func aProcessIsKnownByWhenItStarted() throws {
+    let started = try #require(Session.processStart(getpid()))
+    #expect(started == Session.processStart(getpid()))
+    #expect(started < Date().timeIntervalSince1970)
+    #expect(Session.processStart(Int32.max) == nil)
+}
+
+@Test func aWindowAfterAHiddenSplashScreenIsManagedBeforeItIsMoved() {
+    let (h, t, pid) = agentDesktop()
+    let splash = openUnmanageable(h, pid)
+    h.wait(1)
+    #expect(h.desktop.space(of: splash) == h.backstage())
+    h.desktop.accessibility.answerDelay = 0.3
+    let main = h.desktop.open(pid, "main", inBackground: true) { $0.askedAboutByAccessibility = false }
+    h.wait(2)
+    #expect(h.tree.con(window: main)?.workspace?.name == "agent")
     expectUndisturbed(h, t)
     h.expectSound()
 }

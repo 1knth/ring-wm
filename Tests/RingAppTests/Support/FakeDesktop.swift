@@ -28,6 +28,7 @@ final class FakeDesktop {
         var pid: Int32
         var name: String
         var bundleID: String
+        var startedAt: TimeInterval = 0
         var hidden = false
         /// The app does not answer Accessibility calls.
         var hung = false
@@ -45,6 +46,8 @@ final class FakeDesktop {
         var isDocument = true
         var orderedIn = true
         var minimized = false
+        var role = "AXWindow"
+        var canBecomeKey = true
         var subrole = "AXStandardWindow"
         var resizable = true
         var movable = true
@@ -131,6 +134,7 @@ final class FakeDesktop {
     fileprivate(set) var assigned: [Int32: UInt64] = [:]
     /// This macOS has no way to tell an app that: every window opens on the Space its display shows.
     var ignoresAssignments = false
+    var announcesNewWindows = true
 
     func clearLog() { log.removeAll() }
     fileprivate func record(_ entry: String) { log.append(entry) }
@@ -238,8 +242,14 @@ final class FakeDesktop {
 
     @discardableResult func launch(_ name: String, bundle: String? = nil) -> Int32 {
         nextPID += 1
-        apps[nextPID] = App(pid: nextPID, name: name, bundleID: bundle ?? "com.example.\(name.lowercased())")
+        apps[nextPID] = App(pid: nextPID, name: name, bundleID: bundle ?? "com.example.\(name.lowercased())",
+                            startedAt: scheduler.now)
         return nextPID
+    }
+
+    func reusePID(_ pid: Int32, for name: String) {
+        quit(pid)
+        apps[pid] = App(pid: pid, name: name, bundleID: "com.example.\(name.lowercased())", startedAt: scheduler.now + 1)
     }
 
     func setHung(_ pid: Int32, _ hung: Bool) { apps[pid]?.hung = hung }
@@ -309,9 +319,9 @@ final class FakeDesktop {
         configure(&window)
         windows[window.id] = window
         order.insert(window.id, at: 0)
-        if window.orderedIn { apps[pid]?.keyWindow = window.id }
+        if window.orderedIn, window.canBecomeKey { apps[pid]?.keyWindow = window.id }
         if !inBackground { activate(pid) }
-        if window.orderedIn { emit(.windowAppeared(window.id, pid: pid)) }
+        if window.orderedIn, announcesNewWindows { emit(.windowAppeared(window.id, pid: pid)) }
         windowsChanged(pid)
         if !inBackground { focusChanged(pid) }
         return window.id
@@ -551,7 +561,7 @@ final class FakeDesktop {
         guard capabilities.createSpace, let display = displays.firstIndex(where: { $0.key == key }) else { return nil }
         if let spaceLimit, displays[display].spaces.count >= spaceLimit { return nil }
         nextSpace += 1
-        displays[display].spaces.append(SpaceEntry(id: nextSpace))
+        displays[display].spaces.append(SpaceEntry(id: nextSpace, uuid: "space \(nextSpace)"))
         made.insert(nextSpace)
         record("create space \(nextSpace)")
         emit(.spacesChanged)
@@ -581,6 +591,17 @@ final class FakeDesktop {
 
     /// The app WindowServer has in front on each Space.
     private(set) var spaceFront: [UInt64: Int32] = [:]
+    private(set) var spaceShapes: [UInt64: SpaceShapeSpec] = [:]
+
+    fileprivate func setSpaceShape(_ space: UInt64, shape: SpaceShapeSpec?) {
+        guard capabilities.spaceShape else { return violation("set a Space's shape on a macOS that cannot") }
+        guard displayIndex(ofSpace: space) != nil else { return violation("set shape on a Space that does not exist: \(space)") }
+        if let shape, !shape.clips.isEmpty {
+            spaceShapes[space] = shape
+        } else {
+            spaceShapes.removeValue(forKey: space)
+        }
+    }
 
     fileprivate func setFront(_ pid: Int32, space: UInt64) {
         guard capabilities.stages else { return violation("set a Space's front app on a macOS that cannot") }
@@ -738,6 +759,7 @@ final class FakeWindowServer: WindowServer {
     func hide(_ spaces: [UInt64]) { desktop.undraw(spaces) }
     func setCurrentSpace(_ space: UInt64, forDisplay key: String) { desktop.setCurrent(space, display: key) }
     func setFrontApp(_ pid: Int32, ofSpace space: UInt64) { desktop.setFront(pid, space: space) }
+    func setSpaceShape(_ space: UInt64, shape: SpaceShapeSpec?) { desktop.setSpaceShape(space, shape: shape) }
     func frontPID() -> Int32 { desktop.frontPID }
     func focus(_ window: UInt32, pid: Int32, raise: Bool, previous: UInt32?) { desktop.focus(window, pid: pid, raise: raise) }
     func focusDesktop(ofScreen frame: CGRect) { desktop.focusDesktop() }
@@ -812,8 +834,9 @@ final class FakeAccessibility: Accessibility {
         ask(pid, completion) { [desktop] in
             guard let found = desktop.windows[window], found.pid == pid,
                   desktop.accessibilityFinds(window) else { return nil }
-            let facts = AccessibilityFacts(subrole: found.subrole, title: found.title, isResizable: found.resizable,
-                                           isMovable: found.movable, hasCloseButton: found.hasCloseButton,
+            let facts = AccessibilityFacts(role: found.role, subrole: found.subrole, title: found.title,
+                                           isResizable: found.resizable, isMovable: found.movable,
+                                           hasCloseButton: found.hasCloseButton,
                                            hasFullscreenButton: found.hasFullscreenButton, isModal: found.modal)
             return WindowDescription(facts: facts, frame: found.frame)
         }
@@ -855,13 +878,15 @@ final class FakeOverlays: Overlays {
     private(set) var titleBars: [TitleBarDrawing] = []
     private(set) var isHidden = false
     private(set) var followed: [UInt32: CGRect] = [:]
-    var pinsToSpaces = false
+    var pinsBordersToSpaces = false
+    var pinsTitleBarsToSpaces = false
     /// Where the border windows are windows like any other.
     weak var desktop: FakeDesktop?
     /// A border's own window has the number of the window it surrounds plus this.
     static let borderOffset: UInt32 = 10_000
     var windows: [OverlayWindow] {
-        borders.filter { $0.isOnScreen || up.contains($0.window) }
+        guard pinsBordersToSpaces else { return [] }
+        return borders.filter { $0.isOnScreen || up.contains($0.window) }
             .map { OverlayWindow(id: $0.window + Self.borderOffset, target: $0.window) }
     }
     /// The windows whose border has been on screen.
@@ -869,6 +894,7 @@ final class FakeOverlays: Overlays {
     private var fresh: [UInt32] = []
     func takeFreshWindows() -> [UInt32] {
         defer { fresh = [] }
+        guard pinsBordersToSpaces else { return [] }
         return fresh.map { $0 + Self.borderOffset }
     }
 

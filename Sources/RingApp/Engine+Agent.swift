@@ -8,74 +8,85 @@ import Foundation
 // while the window is on a workspace the user is not looking at and the user's pointer, front app and key
 // window stay as they are. ring is the one to ask because it holds the permissions.
 
+private typealias TargetWindow = (id: UInt32, pid: Int32)
+
 extension Engine {
     func agent(_ command: AgentCommand, targets: [Con]?) -> CommandOutcome {
         switch command {
         case .launch(let app, let arguments):
-            let done = awaited()
-            launch(app, arguments) { [weak self] pid, problem in
-                guard let self, let pid else { return done(.failed(problem ?? "Could not start \(app)")) }
-                self.wm.agentPIDs.insert(pid)
-                // A window that was taken in before the pid was known here went where any new window goes.
-                let workspace = WorkspaceTarget.name(WindowManager.agentWorkspace)
-                self.run(CommandList([CommandGroup(criteria: Criteria([.pid(pid)]),
-                                                   commands: [.moveToWorkspace(workspace, noAutoBackAndForth: true)])]))
-                done(CommandOutcome(success: true, error: nil, pid: pid))
-            }
+            launchForAgent(app, arguments)
             return .ok
+        case .windows(let asked):
+            let pids = asked.map { [Int32($0)] } ?? wm.agents.keys.sorted()
+            return CommandOutcome(success: true, error: nil, windows: wm.windows(ofApps: pids))
         case .release:
             // Every app an agent worked believes it is the active one until it is told otherwise.
-            for record in wm.records.values where record.stage == .managed && wm.agentPIDs.contains(record.pid) {
+            for record in wm.records.values where record.stage == .managed && wm.agents[record.pid] != nil {
                 wm.server.post(.active(false), to: record.id, pid: record.pid)
             }
             return .ok
-        case .windows(let asked):
-            let pids = asked.map { [Int32($0)] } ?? wm.agentPIDs.sorted()
-            let windows = pids.flatMap { pid in
-                wm.server.windows(of: pid).sorted { $0.key < $1.key }.map { id, facts in
-                    AgentWindow(id: id, pid: pid, frame: facts.frame, level: facts.level,
-                                title: tree.con(window: id)?.window?.title ?? "")
-                }
-            }
-            return CommandOutcome(success: true, error: nil, windows: windows)
-        default:
-            break
+        case .look(let look):
+            return withOneWindow(targets, for: command) { self.look(look, at: $0) }
+        case .act(let action):
+            return withOneWindow(targets, for: command) { self.act(action, on: $0) }
         }
+    }
 
-        var windows = resolved(targets).compactMap(\.window).map { (id: $0.id, pid: $0.pid) }
-        // A menu, a popup or a panel is a window that is not in the tree. `[id=...]` names one.
-        if windows.isEmpty, let named, let pid = wm.server.facts(named)?.pid {
-            windows = [(named, pid)]
+    private func launchForAgent(_ app: String, _ arguments: [String]) {
+        let done = awaited()
+        launch(app, arguments) { [weak self] pid, problem in
+            guard let self, let pid else { return done(.failed(problem ?? "Could not start \(app)")) }
+            guard self.wm.adoptAgent(pid) else { return done(.failed("\(app) quit as soon as it started")) }
+            // A window that was taken in before the pid was known here went where any new window goes.
+            let workspace = WorkspaceTarget.name(WindowManager.agentWorkspace)
+            self.run(CommandList([CommandGroup(criteria: Criteria([.pid(pid)]),
+                                               commands: [.moveToWorkspace(workspace, noAutoBackAndForth: true)])]))
+            self.wm.scheduleSync()
+            done(CommandOutcome(success: true, error: nil, pid: pid))
         }
-        guard windows.count == 1, let window = windows.first else {
+    }
+
+    private func withOneWindow(_ targets: [Con]?, for command: AgentCommand,
+                               _ body: (TargetWindow) -> CommandOutcome) -> CommandOutcome {
+        var windows: [TargetWindow] = resolved(targets).compactMap(\.window).map { ($0.id, $0.pid) }
+        // A menu, a popup or a panel is a window that is not in the tree. `[id=...]` names one.
+        if windows.isEmpty, let named, let pid = wm.server.facts(named)?.pid { windows = [(named, pid)] }
+        guard windows.count == 1 else {
             return .failed("\(Command.agent(command)) needs one window, and \(windows.count) were named")
         }
-        switch command {
-        case .record(nil):
-            wm.server.stopRecording(window.id, completion: { [done = awaited()] problem in
-                done(problem.map(CommandOutcome.failed) ?? .ok)
-            })
-            return .ok
-        case .shot(let path, _), .record(let path?):
-            let file = NSString(string: path).expandingTildeInPath
-            guard file.hasPrefix("/") else { return .failed("\(Command.agent(command)) needs a full path") }
-            let done = { [done = awaited()] (problem: String?) in done(problem.map(CommandOutcome.failed) ?? .ok) }
-            if case .shot(_, let native) = command {
-                wm.server.capture(window.id, to: file, native: native, completion: done)
-            } else {
-                wm.server.record(window.id, to: file, completion: done)
-            }
-            return .ok
-        default:
-            break
-        }
+        return body(windows[0])
+    }
 
+    private func look(_ look: AgentLook, at window: TargetWindow) -> CommandOutcome {
+        func file(_ path: String) -> String? {
+            let file = NSString(string: path).expandingTildeInPath
+            return file.hasPrefix("/") ? file : nil
+        }
+        let needsFullPath = CommandOutcome.failed("\(Command.agent(.look(look))) needs a full path")
+        func finish() -> (String?) -> Void {
+            let done = awaited()
+            return { problem in done(problem.map(CommandOutcome.failed) ?? .ok) }
+        }
+        switch look {
+        case .shot(let path, let native):
+            guard let file = file(path) else { return needsFullPath }
+            wm.server.capture(window.id, to: file, native: native, completion: finish())
+        case .record(let path):
+            guard let file = file(path) else { return needsFullPath }
+            wm.server.record(window.id, to: file, completion: finish())
+        case .stopRecording:
+            wm.server.stopRecording(window.id, completion: finish())
+        }
+        return .ok
+    }
+
+    private func act(_ action: AgentAction, on window: TargetWindow) -> CommandOutcome {
         // Input goes only to apps an agent started, so that none is typed into the user's own by mistake.
-        guard wm.agentPIDs.contains(window.pid) else {
+        guard wm.agents[window.pid] != nil else {
             return .failed("window \(window.id) belongs to \(wm.appIdentity(window.pid).name), which agent launch did not start")
         }
         let input: AgentInput
-        switch command {
+        switch action {
         case .click(let x, let y, let right, let double):
             input = .click(CGPoint(x: x, y: y), right: right, count: double ? 2 : 1)
         case .move(let x, let y):
@@ -98,8 +109,6 @@ extension Engine {
                 return .failed("No key named \"\(names.last ?? "")\". Join names with +, as in cmd+shift+slash")
             }
             input = .key(code, flags)
-        case .launch, .shot, .record, .windows, .release:
-            return .ok
         }
         guard wm.server.post(input, to: window.id, pid: window.pid) else {
             return .failed("This macOS has no way to send input to a window that is not in front")

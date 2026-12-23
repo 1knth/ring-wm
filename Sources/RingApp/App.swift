@@ -39,26 +39,28 @@ struct SavedState: Codable {
     var parked: [UInt32: SavedParked]
     /// Where such windows were, from a ring that kept places and not containers.
     var hints: [UInt32: PlacementHint]
+    var agents: [Int32: TimeInterval]
     var mode: String
 
     init(session: String, tree: TreeSnapshot, stages: Stages, parked: [UInt32: SavedParked], hints: [UInt32: PlacementHint],
-         mode: String) {
+         agents: [Int32: TimeInterval], mode: String) {
         self.session = session
         self.tree = tree
         self.stages = stages
         self.parked = parked
         self.hints = hints
+        self.agents = agents
         self.mode = mode
     }
 
     private enum CodingKeys: String, CodingKey {
-        case session, tree, stages, roles, parked, hints, mode
+        case session, tree, stages, roles, parked, hints, agents, mode
     }
 
     /// The saved desktop for a window manager to start from. A kept container that cannot go back into the
     /// tree (it does not hold a window, or one of its ids is in use) leaves its place.
     func desktop(settings: TreeSettings) throws -> RestoredDesktop {
-        var desktop = RestoredDesktop(tree: try restore(tree, settings: settings), stages: stages, hints: hints)
+        var desktop = RestoredDesktop(tree: try restore(tree, settings: settings), stages: stages, hints: hints, agents: agents)
         for (window, saved) in parked {
             guard let rebuilt = try? saved.restored(),
                   [rebuilt.kept.con, rebuilt.kept.top].allSatisfy({ desktop.tree.con(id: $0.id) == nil }),
@@ -85,6 +87,7 @@ struct SavedState: Codable {
         tree = try container.decode(TreeSnapshot.self, forKey: .tree)
         parked = try container.decodeIfPresent([UInt32: SavedParked].self, forKey: .parked) ?? [:]
         hints = try container.decodeIfPresent([UInt32: PlacementHint].self, forKey: .hints) ?? [:]
+        agents = try container.decodeIfPresent([Int32: TimeInterval].self, forKey: .agents) ?? [:]
         mode = try container.decode(String.self, forKey: .mode)
         if let stages = try container.decodeIfPresent(Stages.self, forKey: .stages) {
             self.stages = stages
@@ -103,6 +106,7 @@ struct SavedState: Codable {
         try container.encode(stages, forKey: .stages)
         try container.encode(parked, forKey: .parked)
         try container.encode(hints, forKey: .hints)
+        try container.encode(agents, forKey: .agents)
         try container.encode(mode, forKey: .mode)
     }
 }
@@ -135,6 +139,7 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
     private var ipc: IPCService!
     private var relay: EventRelay!
     private var statusItem: StatusItem!
+    private var borderCustomizer: BorderCustomizer?
     private var displayMonitor: DisplayMonitor?
     private var observers: [NSObjectProtocol] = []
     private var signals: [DispatchSourceSignal] = []
@@ -206,7 +211,8 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
                            appIdentity: { pid in
                                let app = NSRunningApplication(processIdentifier: pid)
                                return (app?.localizedName ?? "", app?.bundleIdentifier ?? "")
-                           })
+                           },
+                           processStart: Session.processStart)
         if let only = ProcessInfo.processInfo.environment["RING_ONLY"] {
             wm.onlyApps = Set(only.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) })
             Log.warn("RING_ONLY is set: managing only windows of \(only.isEmpty ? "no app" : only)")
@@ -216,7 +222,11 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         relay.hooks = loaded.config.eventHooks
         wire()
 
-        statusItem = StatusItem(snapshot: { [unowned self] in self.snapshot() }, run: { [unowned self] in self.engine.run($0) { _ in } })
+        statusItem = StatusItem(
+            snapshot: { [unowned self] in self.snapshot() },
+            run: { [unowned self] in self.engine.run($0) { _ in } },
+            openBorders: { [unowned self] anchor in self.openBorderCustomizer(from: anchor) }
+        )
         if !server.start() { Log.warn("WindowServer notifications are not available; windows are found by looking only") }
         wm.start(restored: restoredState())
         keepTap()
@@ -382,6 +392,7 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
 
     private func restoredState() -> RestoredDesktop? {
         guard let saved = stateFile.load() else { return nil }
+        wm.stages = Stages(createdUUIDs: saved.stages.createdUUIDs)
         guard let session = Session.identity(), saved.session == session else {
             Log.info("saved state is from another login session; starting fresh")
             stateFile.remove()
@@ -431,7 +442,8 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
     private func save(synchronous: Bool = true) {
         guard let session = Session.identity(), wm != nil else { return }
         let state = SavedState(session: session, tree: RingRender.snapshot(of: wm.tree), stages: wm.stages,
-                               parked: wm.parked.mapValues(SavedParked.init), hints: wm.suspendHints, mode: input.mode)
+                               parked: wm.parked.mapValues(SavedParked.init), hints: wm.suspendHints,
+                               agents: wm.agents.mapValues(\.startedAt), mode: input.mode)
         if synchronous {
             saveQueue.sync { _ = self.stateFile.save(state) }
         } else {
@@ -449,6 +461,7 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         relay.cancelWaiting()
         relay.hooks = new.config.eventHooks
         wm.apply(new)
+        borderCustomizer?.configReloaded(new, containerBorders: wm.captureContainerBorders())
         let startAtLogin = new.config.startAtLogin
         DispatchQueue.global(qos: .utility).async { applyStartAtLogin(startAtLogin) }
         statusItem.refresh()
@@ -461,6 +474,7 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
     private func beginShutDown(_ change: String) -> Bool {
         guard !isShuttingDown, wm != nil else { return false }
         isShuttingDown = true
+        borderCustomizer?.flushAndClose()
         pendingSave?.cancel()
         tapRetry?.cancel()
         relay.shuttingDown(change)
@@ -536,6 +550,31 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
     }
 
     // MARK: The menu bar item
+
+    private func openBorderCustomizer(from anchor: NSStatusBarButton?) {
+        if borderCustomizer == nil {
+            borderCustomizer = BorderCustomizer(
+                onApply: { [weak self] updated, previous, updatedLoaded, restoreBorders in
+                    guard let self, self.wm != nil else { return }
+                    self.loaded = updatedLoaded
+                    self.wm.applyBorders(updated, previous: previous, loaded: updatedLoaded, restoreBorders: restoreBorders)
+                },
+                onWrite: { path, text in
+                    do {
+                        try text.write(toFile: path, atomically: true, encoding: .utf8)
+                        return true
+                    } catch {
+                        Log.error("could not write config \(path): \(error.localizedDescription)")
+                        return false
+                    }
+                }
+            )
+        }
+        borderCustomizer?.present(
+            snapshot: BorderCustomizer.Snapshot(loaded: loaded, containerBorders: wm.captureContainerBorders()),
+            anchor: anchor
+        )
+    }
 
     private func snapshot() -> StatusSnapshot {
         var snapshot = StatusSnapshot()

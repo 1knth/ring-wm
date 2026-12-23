@@ -36,6 +36,7 @@ final class WindowRecord {
     /// Counts the questions put to the app, so that a late answer to an earlier one is dropped.
     var generation = 0
     var describeAttempts = 0
+    static let patience = 6
     /// The user is moving or resizing it with the mouse: nothing is written to it until the button is released.
     var isDragged = false
     /// When a `no_focus` rule kept it from taking focus as it opened. macOS gives a new window the keyboard
@@ -50,6 +51,10 @@ final class WindowRecord {
         self.facts = facts
         self.appName = appName
         self.bundleID = bundleID
+    }
+
+    var isLeftAlone: Bool {
+        stage == .ignored || stage == .describing && describeAttempts >= Self.patience
     }
 
     /// The window as the tree stores it.

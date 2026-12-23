@@ -102,6 +102,7 @@ extension WindowManager {
             verification = scheduler.after(0.05) { [weak self] in self?.verifyMovedWindows() }
         }
         if usesSpaces { directStages(directions) }
+        updateSpaceShapes(result)
         Trace.mark("stages")
         for target in targets {
             guard let record = records[target.id], !record.isDragged, modifierDrag?.window != target.id,
@@ -124,6 +125,8 @@ extension WindowManager {
                     Log.debug("window \(id): asked for \(frame), its app made it \(actual)")
                     // Its border and title bar go around what it is, not what was asked.
                     self.scheduleCommit()
+                } else if self.roundsCorners {
+                    self.updateSpaceShapes()
                 }
             } else {
                 self.ledger.failed(id, requested: frame)
@@ -148,36 +151,134 @@ extension WindowManager {
         }
     }
 
+    var roundsCorners: Bool {
+        tree.settings.cornerRadius > 0 && usesStages && server.capabilities.spaceShape
+    }
+
+    func windowCornerRadius(_ window: UInt32) -> CGFloat {
+        guard let record = records[window] else { return 0 }
+        if let radius = record.cornerRadius { return radius }
+        let radius = record.facts.cornerRadius ?? server.cornerRadius(window)
+        record.cornerRadius = radius
+        return radius
+    }
+
+    func clearSpaceShapes() {
+        guard !appliedSpaceShapes.isEmpty else { return }
+        for space in appliedSpaceShapes.keys.sorted() {
+            server.setSpaceShape(space, shape: nil)
+        }
+        appliedSpaceShapes.removeAll()
+    }
+
+    func updateSpaceShapes(_ renderResult: RenderResult? = nil) {
+        let result = renderResult ?? lastRender
+        guard roundsCorners, !isMissionControlActive, let result else {
+            clearSpaceShapes()
+            return
+        }
+        let targetRadius = CGFloat(tree.settings.cornerRadius)
+        let homeSpaces = Set(stages.home.values)
+        var borderWidths: [UInt32: RingRender.EdgeWidths] = [:]
+        for border in result.borders { borderWidths[border.window] = border.widths }
+        for border in result.stagedBorders where borderWidths[border.window] == nil {
+            borderWidths[border.window] = border.widths
+        }
+
+        var clipsBySpace: [UInt64: [SpaceClip]] = [:]
+        var windowsBySpace: [UInt64: [SpaceWindowRect]] = [:]
+        var seenWindows: Set<UInt32> = []
+
+        for placement in result.windows {
+            guard placement.isShownInWorkspace, let record = records[placement.window],
+                  record.stage == .managed else { continue }
+            let space = wantedSpaces[placement.window] ?? record.facts.spaceID
+            guard space != 0, !homeSpaces.contains(space) else { continue }
+            let actual = ledger.settled(placement.window) ?? record.facts.frame
+            let frame = actual.width >= 1 && actual.height >= 1 ? actual : placement.frame
+            guard frame.width >= 1 && frame.height >= 1 else { continue }
+            seenWindows.insert(placement.window)
+            windowsBySpace[space, default: []].append(SpaceWindowRect(window: placement.window, frame: frame))
+
+            guard !placement.isFullscreen, !record.isDragged, modifierDrag?.window != placement.window else { continue }
+            guard targetRadius > windowCornerRadius(placement.window) else { continue }
+            let widths = borderWidths[placement.window] ?? RingRender.EdgeWidths(top: 0, right: 0, bottom: 0, left: 0)
+            let hasTop = widths.top > 0
+            let hasRight = widths.right > 0
+            let hasBottom = widths.bottom > 0
+            let hasLeft = widths.left > 0
+            let topLeft: CGFloat = hasTop == hasLeft ? targetRadius : 0
+            let topRight: CGFloat = hasTop == hasRight ? targetRadius : 0
+            let bottomRight: CGFloat = hasBottom == hasRight ? targetRadius : 0
+            let bottomLeft: CGFloat = hasBottom == hasLeft ? targetRadius : 0
+            guard topLeft > 0 || topRight > 0 || bottomRight > 0 || bottomLeft > 0 else { continue }
+
+            clipsBySpace[space, default: []].append(SpaceClip(
+                window: placement.window, frame: frame,
+                topLeft: topLeft, topRight: topRight, bottomRight: bottomRight, bottomLeft: bottomLeft,
+                borderTop: CGFloat(widths.top), borderRight: CGFloat(widths.right),
+                borderBottom: CGFloat(widths.bottom), borderLeft: CGFloat(widths.left)
+            ))
+        }
+
+        for record in records.values where !seenWindows.contains(record.id) && record.stage != .managed {
+            guard record.facts.isVisible, record.facts.spaceID != 0,
+                  record.facts.frame.width >= 1 && record.facts.frame.height >= 1 else { continue }
+            windowsBySpace[record.facts.spaceID, default: []].append(
+                SpaceWindowRect(window: record.id, frame: record.facts.frame)
+            )
+        }
+
+        var wanted: [UInt64: SpaceShapeSpec] = [:]
+        for (space, clips) in clipsBySpace where !clips.isEmpty {
+            let sortedClips = clips.sorted { $0.window < $1.window }
+            let sortedWindows = (windowsBySpace[space] ?? []).sorted { $0.window < $1.window }
+            wanted[space] = SpaceShapeSpec(clips: sortedClips, windows: sortedWindows)
+        }
+
+        for space in appliedSpaceShapes.keys.sorted() where wanted[space] == nil {
+            server.setSpaceShape(space, shape: nil)
+            appliedSpaceShapes.removeValue(forKey: space)
+        }
+        for space in wanted.keys.sorted() {
+            guard let spec = wanted[space], appliedSpaceShapes[space] != spec else { continue }
+            server.setSpaceShape(space, shape: spec)
+            appliedSpaceShapes[space] = spec
+        }
+    }
+
     private func draw(_ result: RenderResult) {
+        let clipCorners = roundsCorners
+        let pinBorders = usesStages && !clipCorners
         let hasAnyDecorations = !result.borders.isEmpty || !result.titleBars.isEmpty
-            || (usesStages && (!result.stagedBorders.isEmpty || !result.stagedTitleBars.isEmpty))
-        overlays.pinsToSpaces = usesStages
+            || (pinBorders && !result.stagedBorders.isEmpty)
+            || (usesStages && !result.stagedTitleBars.isEmpty)
+        overlays.pinsBordersToSpaces = pinBorders
+        overlays.pinsTitleBarsToSpaces = usesStages
         var borders: [BorderDrawing] = []
         var titleBars: [TitleBarDrawing] = []
         if hasAnyDecorations {
             let radius: (UInt32) -> CGFloat = { [weak self] window in
-                guard let self, let record = self.records[window] else { return 0 }
-                if let radius = record.cornerRadius { return radius }
-                let radius = record.facts.cornerRadius ?? self.server.cornerRadius(window)
-                record.cornerRadius = radius
-                return radius
+                self?.windowCornerRadius(window) ?? 0
             }
             borders = Drawings.borders(result, theme: theme, radius: radius)
             titleBars = Drawings.titleBars(result, theme: theme)
-            if usesStages, !result.stagedBorders.isEmpty || !result.stagedTitleBars.isEmpty {
+            if (pinBorders && !result.stagedBorders.isEmpty) || (usesStages && !result.stagedTitleBars.isEmpty) {
                 var staged: [UInt32: Bool] = [:]
                 staged.reserveCapacity(result.windows.count)
                 for placement in result.windows {
                     staged[placement.window] = placement.workspace.map { stages.stage[$0] != nil } ?? false
                 }
-                if !result.stagedBorders.isEmpty {
+                if pinBorders, !result.stagedBorders.isEmpty {
                     borders += Drawings.stagedBorders(result, theme: theme, radius: radius).filter { staged[$0.window] == true }
                 }
-                if !result.stagedTitleBars.isEmpty {
+                if usesStages, !result.stagedTitleBars.isEmpty {
                     titleBars += Drawings.stagedTitleBars(result, theme: theme).filter { bar in bar.above.map { staged[$0] == true } ?? false }
                 }
             }
+            let rounded = clipCorners ? CGFloat(tree.settings.cornerRadius) : 0
             for index in borders.indices {
+                borders[index].roundedRadius = modifierDrag?.window == borders[index].window ? 0 : rounded
                 if let actual = ledger.settled(borders[index].window) { borders[index].frame = actual }
             }
             borders.removeAll { records[$0.window]?.isDragged == true }
@@ -292,6 +393,9 @@ extension WindowManager {
         guard isRunning, let record = records[id], let frame = server.facts(id)?.frame else { return }
         record.facts.frame = frame
         guard record.stage == .managed, !isMissionControlActive, modifierDrag?.window != id else { return }
+        defer {
+            if roundsCorners { updateSpaceShapes() }
+        }
         guard ledger.sighted(id, at: frame) == .foreign else { return }
         checkHold()
         if held?.contains(id) == true {
@@ -447,6 +551,7 @@ extension WindowManager {
         let original = server.facts(placement.window)?.frame ?? record.facts.frame
         record.facts.frame = original
         modifierDrag = ModifierDrag(window: placement.window, kind: kind, start: point, original: original)
+        if roundsCorners { updateSpaceShapes() }
         if let con = tree.con(id: placement.con) {
             treeActivate(con)
             scheduleCommit()

@@ -26,7 +26,8 @@ final class SkyLightServer: WindowServer {
         capabilities = ServerCapabilities(moveToSpace: found.spaces && found.bridgedMove,
                                           createSpace: found.spaces && found.spaceCreate,
                                           destroySpace: found.spaces && found.spaceDestroy,
-                                          focus: found.focus, stages: found.stages)
+                                          focus: found.focus, stages: found.stages,
+                                          spaceShape: found.spaceShape)
     }
 
     /// Starts WindowServer notifications. False when none could be registered.
@@ -84,7 +85,7 @@ final class SkyLightServer: WindowServer {
         let displays = UnsafeBufferPointer(start: list.displays, count: list.count).map { display -> DisplaySpaces in
             let spaces = UnsafeBufferPointer(start: display.spaces, count: display.spaceCount).map { space -> SpaceEntry in
                 let kind: SpaceKind = space.type == .user ? .user : space.type == .fullscreen ? .fullscreen : .system
-                return SpaceEntry(id: space.spaceID, kind: kind)
+                return SpaceEntry(id: space.spaceID, kind: kind, uuid: String(cString: space.uuid))
             }
             return DisplaySpaces(display: String(cString: display.identifier), uuid: String(cString: display.uuid),
                                  shown: display.currentSpaceID, spaces: spaces)
@@ -156,6 +157,29 @@ final class SkyLightServer: WindowServer {
     func setCurrentSpace(_ space: UInt64, forDisplay key: String) {
         let status = rn_display_set_current_space(key, space)
         if status != .success { Log.debug("making Space \(space) current on \(key) failed: status \(status.rawValue)") }
+    }
+
+    func setSpaceShape(_ space: UInt64, shape: SpaceShapeSpec?) {
+        guard let shape, !shape.clips.isEmpty else {
+            let status = rn_space_set_rounded_clip(space, nil, 0, nil, 0)
+            if status != .success { Log.debug("clearing Space \(space) shape failed: status \(status.rawValue)") }
+            return
+        }
+        let clips = shape.clips.map { clip in
+            RNRoundedClip(windowID: clip.window, frame: clip.frame,
+                          topLeft: Double(clip.topLeft), topRight: Double(clip.topRight),
+                          bottomRight: Double(clip.bottomRight), bottomLeft: Double(clip.bottomLeft),
+                          borderTop: Double(clip.borderTop), borderRight: Double(clip.borderRight),
+                          borderBottom: Double(clip.borderBottom), borderLeft: Double(clip.borderLeft))
+        }
+        let windows = shape.windows.map { RNSpaceWindowRect(windowID: $0.window, frame: $0.frame) }
+        let status = clips.withUnsafeBufferPointer { clipBuffer in
+            windows.withUnsafeBufferPointer { windowBuffer in
+                rn_space_set_rounded_clip(space, clipBuffer.baseAddress, clipBuffer.count,
+                                          windowBuffer.baseAddress, windowBuffer.count)
+            }
+        }
+        if status != .success { Log.debug("setting Space \(space) shape failed: status \(status.rawValue)") }
     }
 
     // MARK: Windows

@@ -22,6 +22,7 @@ struct RestoredDesktop {
     var stages: Stages
     var parked: [UInt32: Parked] = [:]
     var hints: [UInt32: PlacementHint] = [:]
+    var agents: [Int32: TimeInterval] = [:]
 }
 
 /// What the window manager asks WindowServer for.
@@ -42,6 +43,7 @@ final class WindowManager {
     var displays: () -> [OutputInfo]
     /// An app's name and bundle identifier.
     var appIdentity: (Int32) -> (name: String, bundleID: String)
+    var processStart: (Int32) -> TimeInterval?
     /// For developing on a desktop that is in use: when set, only windows of apps with one of these names or
     /// bundle identifiers are looked at; every other window is left alone as if ring were not running.
     /// Set from `RING_ONLY` (comma separated).
@@ -60,10 +62,7 @@ final class WindowManager {
     var records: [UInt32: WindowRecord] = [:]
     /// The apps `agent launch` started. Their windows open on the workspace `agent`, never take focus as they
     /// open, and are the only ones `agent click`, `type`, `key` and `scroll` reach.
-    var agentPIDs: Set<Int32> = []
-    /// The Space each of them was last told to open its windows on. See `agentHome`.
-    var agentHomes: [Int32: UInt64] = [:]
-    static let agentWorkspace = "agent"
+    var agents: [Int32: AgentApp] = [:]
     /// Which Space every workspace lives on. See WindowManager+Stages.swift.
     var stages = Stages()
     /// Each display's Spaces as of the last look.
@@ -102,6 +101,7 @@ final class WindowManager {
     var overlayChecks = 0
     /// The stacking order each workspace's borders and title bars were last put in, by workspace.
     var drawnStacking: [ConID: [UInt32]] = [:]
+    var appliedSpaceShapes: [UInt64: SpaceShapeSpec] = [:]
     var ledger = FrameLedger()
     var tabs = TabTracker()
     /// The containers of suspended windows (minimized, or their app hidden), kept whole outside the tree
@@ -203,6 +203,7 @@ final class WindowManager {
     init(server: WindowServer, apps: Accessibility, overlays: Overlays, input: Input, scheduler: Scheduler,
          config: LoadedConfig, displays: @escaping () -> [OutputInfo],
          appIdentity: @escaping (Int32) -> (name: String, bundleID: String),
+         processStart: @escaping (Int32) -> TimeInterval?,
          ownPID: Int32 = ProcessInfo.processInfo.processIdentifier) {
         self.server = server
         self.apps = apps
@@ -213,6 +214,7 @@ final class WindowManager {
         self.theme = config.theme
         self.displays = displays
         self.appIdentity = appIdentity
+        self.processStart = processStart
         self.ownPID = ownPID
         self.tree = Tree(settings: ConfigLoader.treeSettings(config.config, outputs: displays()))
     }
@@ -230,6 +232,7 @@ final class WindowManager {
             stages = restored.stages
             parked = restored.parked
             suspendHints = restored.hints
+            agents = restored.agents.mapValues { AgentApp(startedAt: $0) }
         }
         server.onEvent = { [weak self] event in self?.handle(event) }
         apps.onEvent = { [weak self] event in self?.handle(event) }
@@ -243,7 +246,13 @@ final class WindowManager {
 
         syncOutputs()
         refreshSpaces()
-        if restored == nil { planImport() }
+        if !roundsCorners && server.capabilities.spaceShape {
+            for space in stages.home.values.sorted() { server.setSpaceShape(space, shape: nil) }
+        }
+        if restored == nil {
+            stages.adoptLeftovers(displaySpaces)
+            planImport()
+        }
         scheduleHeartbeat()
         isStartingUp = true
         // Give the apps a moment to say what their windows are, then go on with those that answered.
@@ -277,9 +286,11 @@ final class WindowManager {
         settleTimer?.cancel()
         retry?.cancel()
         missionControlCheck?.cancel()
-        // The ring that comes next does not know which apps are agents'.
-        for pid in agentHomes.keys { server.assign(pid, toSpace: 0) }
-        agentHomes = [:]
+        for (pid, app) in agents where app.assignedSpace != nil {
+            server.assign(pid, toSpace: 0)
+            agents[pid]?.assignedSpace = nil
+        }
+        clearSpaceShapes()
         overlays.show(borders: [], titleBars: [], font: theme.font, fontSize: theme.fontSize, restack: false)
         server.onEvent = nil
         apps.onEvent = nil
@@ -342,7 +353,9 @@ final class WindowManager {
         }
         isMissionControlActive = showing
         overlays.setHidden(showing)
-        if !showing {
+        if showing {
+            clearSpaceShapes()
+        } else {
             // What comes back on screen comes back on the current Space.
             forgetStageState()
             scheduleSync()
@@ -414,7 +427,7 @@ final class WindowManager {
         case .windowsChanged:
             scheduleSync()
         case .windowAppeared(let window, let pid):
-            bringHome(window, pid: pid)
+            hideNewAgentWindow(window, pid: pid)
             scheduleSync()
         case .frameChanged(let window):
             frameChanged(window)
@@ -479,6 +492,53 @@ final class WindowManager {
         refreshSpaces()
         tree.events.append(.workspace(.reload, current: nil, old: nil))
         scheduleCommit()
+    }
+
+    private var windowContainers: [Con] {
+        tree.allCons.filter { $0.window != nil } + parked.values.map(\.con)
+    }
+
+    func captureContainerBorders() -> [ConID: (BorderStyle, Int)] {
+        Dictionary(uniqueKeysWithValues: windowContainers.map { ($0.id, ($0.borderStyle, $0.borderWidth)) })
+    }
+
+    func applyBorders(
+        _ customization: BorderCustomization,
+        previous: BorderCustomization,
+        loaded updatedLoaded: LoadedConfig,
+        restoreBorders: [ConID: (BorderStyle, Int)]? = nil
+    ) {
+        loaded = updatedLoaded
+        theme = updatedLoaded.theme
+        tree.settings = ConfigLoader.treeSettings(updatedLoaded.config, outputs: displays())
+        if let restoreBorders {
+            for con in windowContainers {
+                if let saved = restoreBorders[con.id] {
+                    con.borderStyle = saved.0
+                    con.borderWidth = saved.1
+                } else {
+                    let setting = con.isInsideFloating ? customization.defaultFloatingBorder : customization.defaultBorder
+                    con.borderStyle = setting.style
+                    con.borderWidth = setting.style == .none ? 0 : -1
+                }
+            }
+        } else {
+            if customization.defaultBorder != previous.defaultBorder {
+                applyDefaultBorder(customization.defaultBorder, floating: false)
+            }
+            if customization.defaultFloatingBorder != previous.defaultFloatingBorder {
+                applyDefaultBorder(customization.defaultFloatingBorder, floating: true)
+            }
+        }
+        scheduleCommit()
+    }
+
+    private func applyDefaultBorder(_ setting: BorderSetting, floating: Bool) {
+        let width = setting.style == .none ? 0 : -1
+        for con in windowContainers where con.isInsideFloating == floating {
+            con.borderStyle = setting.style
+            con.borderWidth = width
+        }
     }
 
     // MARK: Displays and Spaces

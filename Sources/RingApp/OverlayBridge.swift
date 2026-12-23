@@ -43,12 +43,21 @@ final class OverlayBridge: Overlays {
         }
     }
 
-    var pinsToSpaces: Bool {
+    var pinsBordersToSpaces: Bool {
         get { MainActor.assumeIsolated { borders.pinsToSpaces } }
         set {
             MainActor.assumeIsolated {
                 guard newValue != borders.pinsToSpaces else { return }
                 borders.pinsToSpaces = newValue
+            }
+        }
+    }
+
+    var pinsTitleBarsToSpaces: Bool {
+        get { MainActor.assumeIsolated { titleBars.pinsToSpaces } }
+        set {
+            MainActor.assumeIsolated {
+                guard newValue != titleBars.pinsToSpaces else { return }
                 titleBars.pinsToSpaces = newValue
             }
         }
@@ -56,13 +65,22 @@ final class OverlayBridge: Overlays {
 
     var windows: [OverlayWindow] {
         MainActor.assumeIsolated {
-            borders.panelNumbers.map { OverlayWindow(id: $0.value, target: $0.key) }
-                + titleBars.panelNumbers.map { OverlayWindow(id: $0.panel, target: $0.target) }
+            let borderWindows = borders.pinsToSpaces
+                ? borders.panelNumbers.map { OverlayWindow(id: $0.value, target: $0.key) }
+                : []
+            let barWindows = titleBars.pinsToSpaces
+                ? titleBars.panelNumbers.map { OverlayWindow(id: $0.panel, target: $0.target) }
+                : []
+            return borderWindows + barWindows
         }
     }
 
     func takeFreshWindows() -> [UInt32] {
-        MainActor.assumeIsolated { borders.takeFreshPanels() + titleBars.takeFreshPanels() }
+        MainActor.assumeIsolated {
+            let freshBorders = borders.takeFreshPanels()
+            let freshBars = titleBars.takeFreshPanels()
+            return (borders.pinsToSpaces ? freshBorders : []) + (titleBars.pinsToSpaces ? freshBars : [])
+        }
     }
 
     func show(borders drawings: [BorderDrawing], titleBars bars: [TitleBarDrawing], font family: String, fontSize: CGFloat,
@@ -76,12 +94,15 @@ final class OverlayBridge: Overlays {
             if !drawings.isEmpty || hadBorders {
                 hadBorders = !drawings.isEmpty
                 borders.update(drawings.map { drawing in
-                    BorderSpec(windowNumber: drawing.window, frame: drawing.frame,
-                               widths: EdgeWidths(top: drawing.widths[0], right: drawing.widths[1],
-                                                  bottom: drawing.widths[2], left: drawing.widths[3]),
-                               colors: EdgeColors(top: color(drawing.colors[0]), right: color(drawing.colors[1]),
-                                                  bottom: color(drawing.colors[2]), left: color(drawing.colors[3])),
-                               cornerRadius: drawing.radius, stacking: .below, isOnScreen: drawing.isOnScreen)
+                    let roundsCorners = drawing.roundedRadius > drawing.radius
+                    return BorderSpec(windowNumber: drawing.window, frame: drawing.frame,
+                                      widths: EdgeWidths(top: drawing.widths[0], right: drawing.widths[1],
+                                                         bottom: drawing.widths[2], left: drawing.widths[3]),
+                                      colors: EdgeColors(top: color(drawing.colors[0]), right: color(drawing.colors[1]),
+                                                         bottom: color(drawing.colors[2]), left: color(drawing.colors[3])),
+                                      cornerRadius: drawing.radius,
+                                      roundedRadius: roundsCorners ? drawing.roundedRadius : drawing.radius,
+                                      stacking: roundsCorners ? .above : .below, isOnScreen: drawing.isOnScreen)
                 }, restack: restack)
             }
             if !bars.isEmpty || hadTitleBars {

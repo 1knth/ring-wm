@@ -50,6 +50,7 @@ final class Harness {
                                let app = desktop.apps[pid]
                                return (app?.name ?? "?", app?.bundleID ?? "")
                            },
+                           processStart: { [unowned desktop] pid in desktop.apps[pid]?.startedAt },
                            ownPID: FakeDesktop.ringPID)
         engine = Engine(wm: wm)
         wm.run = { [unowned self] commands, con in self.engine.run(commands, on: con) }
@@ -105,6 +106,7 @@ final class Harness {
     func saved() throws -> Data {
         try JSONEncoder().encode(SavedState(session: "test", tree: RingRender.snapshot(of: tree), stages: wm.stages,
                                             parked: wm.parked.mapValues(SavedParked.init), hints: wm.suspendHints,
+                                            agents: wm.agents.mapValues(\.startedAt),
                                             mode: input.mode))
     }
 
