@@ -850,11 +850,20 @@ RNStatus rn_space_set_rounded_clip(uint64_t spaceID,
             return RNStatusNoMemory;
         }
         size_t n = 0;
+        CGRect clipBounds = clip->frame;
         if (trim > 0.0) {
-            rects[n++] = CGRectMake(minX, minY, width, trim);
-            rects[n++] = CGRectMake(minX, maxY - trim, width, trim);
-            rects[n++] = CGRectMake(minX, minY, trim, height);
-            rects[n++] = CGRectMake(maxX - trim, minY, trim, height);
+            double outH = 80.0;
+            double outTop = 60.0;
+            double outBottom = 110.0;
+            double outerMinX = minX - outH;
+            double outerMinY = minY - outTop;
+            double outerW = width + 2.0 * outH;
+            double outerH = height + outTop + outBottom;
+            clipBounds = CGRectMake(outerMinX, outerMinY, outerW, outerH);
+            rects[n++] = CGRectMake(outerMinX, outerMinY, outerW, outTop + trim);
+            rects[n++] = CGRectMake(outerMinX, maxY - trim, outerW, outBottom + trim);
+            rects[n++] = CGRectMake(outerMinX, minY + trim, outH + trim, height - 2.0 * trim);
+            rects[n++] = CGRectMake(maxX - trim, minY + trim, outH + trim, height - 2.0 * trim);
         }
         n += append_corner_slivers(rects + n, cap - n, target, clip->topLeft, clip->borderTop, clip->borderLeft, true, true);
         n += append_corner_slivers(rects + n, cap - n, target, clip->topRight, clip->borderTop, clip->borderRight, false, true);
@@ -868,7 +877,7 @@ RNStatus rn_space_set_rounded_clip(uint64_t spaceID,
 
         for (size_t j = 0; j < windowCount && clipCutout; j++) {
             if (windows[j].windowID == clip->windowID) continue;
-            if (!CGRectIntersectsRect(windows[j].frame, clip->frame)) continue;
+            if (!CGRectIntersectsRect(windows[j].frame, clipBounds)) continue;
             RNCGSRegionRef other = NULL;
             if (opt->CGSNewRegionWithRect(&windows[j].frame, &other) == kCGErrorSuccess && other) {
                 RNCGSRegionRef reduced = opt->CGRegionCreateDifferenceWithRegion(clipCutout, other);
