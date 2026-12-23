@@ -778,8 +778,10 @@ static size_t append_corner_slivers(CGRect *rects, size_t capacity, CGRect frame
     double limit = fmin(frame.size.width, frame.size.height) * 0.5;
     double r = fmin(radius, limit);
     if (!isfinite(r) || r <= 0.0) return 0;
-    double rx = r + fmax(borderV, 0.0) * 0.5;
-    double ry = r + fmax(borderH, 0.0) * 0.5;
+    double minBorder = fmin(fmax(borderH, 0.0), fmax(borderV, 0.0));
+    bool inwardClip = minBorder < 1.5;
+    double rx = inwardClip ? fmax(0.0, r - 0.5) : r + fmax(borderV, 0.0) * 0.5;
+    double ry = inwardClip ? fmax(0.0, r - 0.5) : r + fmax(borderH, 0.0) * 0.5;
     int rows = (int)ceil(r);
     double minX = floor(frame.origin.x + 0.5);
     double maxX = floor(CGRectGetMaxX(frame) + 0.5);
@@ -787,10 +789,10 @@ static size_t append_corner_slivers(CGRect *rects, size_t capacity, CGRect frame
     double maxY = floor(CGRectGetMaxY(frame) + 0.5);
     size_t count = 0;
     for (int y = 0; y < rows && count < capacity; y++) {
-        double dy = r - (y + 0.5);
+        double dy = r - (inwardClip ? (double)y : (y + 0.5));
         double ratio = ry > 0.0 ? dy / ry : 1.0;
         double dx = ratio < 1.0 ? rx * sqrt(fmax(0.0, 1.0 - ratio * ratio)) : 0.0;
-        double w = floor(r - dx + 0.5);
+        double w = inwardClip ? ceil(r - dx) : floor(r - dx + 0.5);
         if (w < 1.0) continue;
         double x0 = isLeft ? minX : maxX - w;
         double y0 = isTop ? minY + y : maxY - 1.0 - y;

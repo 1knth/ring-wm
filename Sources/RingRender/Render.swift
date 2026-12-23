@@ -547,7 +547,7 @@ private struct RenderPass {
                                        isFullscreen: insideFullscreen, workspace: context.workspace.id,
                                        isShownInWorkspace: staged))
         guard let leaf = leaves[ObjectIdentifier(con)] else { return }
-        let hasBorder = !leaf.widths.isZero
+        let hasBorder = !leaf.widths.isZero || (settings.cornerRadius > 0 && !insideFullscreen)
         guard shown else {
             if staged, hasBorder || leaf.hasOwnTitleBar {
                 let target = stagedFocus ?? tree.focused

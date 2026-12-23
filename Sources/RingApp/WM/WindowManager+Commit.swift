@@ -277,7 +277,7 @@ extension WindowManager {
             }
             let rounded = clipCorners ? CGFloat(tree.settings.cornerRadius) : 0
             for index in borders.indices {
-                borders[index].roundedRadius = rounded
+                borders[index].roundedRadius = modifierDrag?.window == borders[index].window ? 0 : rounded
                 if let actual = ledger.settled(borders[index].window) { borders[index].frame = actual }
             }
             borders.removeAll { records[$0.window]?.isDragged == true }

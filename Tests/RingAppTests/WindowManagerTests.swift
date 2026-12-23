@@ -1652,8 +1652,9 @@ private let bordered = "default_border pixel 2\n"
     h.wait(0.5)
 
     #expect(!h.overlays.pinsBordersToSpaces)
-    #expect(Set(h.overlays.borders.map(\.window)) == [tiled])
-    #expect(h.overlays.borders.first?.roundedRadius == 20)
+    #expect(Set(h.overlays.borders.map(\.window)) == [tiled, floating])
+    #expect(h.overlays.borders.allSatisfy { $0.roundedRadius == 20 })
+    #expect(h.overlays.borders.first { $0.window == floating }?.widths == [0, 0, 0, 0])
 
     let clipped = Set(h.desktop.spaceShapes.values.flatMap { $0.clips.map(\.window) })
     #expect(clipped == [tiled, floating])
