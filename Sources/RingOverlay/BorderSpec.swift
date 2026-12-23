@@ -69,7 +69,7 @@ public struct BorderSpec: Equatable, Sendable {
     /// The window the ring surrounds and is stacked against, usually another application's.
     /// A ring whose window the window server does not know is kept but not shown.
     public var windowNumber: CGWindowID
-    /// The window's frame in global points, top-left origin. The ring lies outside it.
+    /// The window's frame in global points, top-left origin.
     public var frame: CGRect
     /// Border widths in points, rounded to whole pixels of the display the ring is on.
     public var widths: EdgeWidths

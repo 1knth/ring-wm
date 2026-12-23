@@ -27,22 +27,22 @@ enum RingCorner: Int, CaseIterable {
 struct RingLayout: Equatable {
     /// The size of the panel, in whole points.
     let panelSize: CGSize
-    /// The ring's outer bounds: the target frame grown by the widths, on the pixel grid.
     let outer: CGRect
     /// The widths in whole pixels.
     let widths: EdgeWidths
     /// The radius of the target's outline, limited to half its shorter side.
     let radius: CGFloat
     let roundedRadius: CGFloat
+    let innerRadius: CGFloat
     let scale: CGFloat
 
     func drawnRadius(at corner: RingCorner) -> CGFloat {
         let hasHorizontalEdge = widths[corner.horizontalEdge] > 0
         let hasVerticalEdge = widths[corner.verticalEdge] > 0
-        return hasHorizontalEdge == hasVerticalEdge ? roundedRadius : radius
+        guard hasHorizontalEdge == hasVerticalEdge else { return radius }
+        return hasHorizontalEdge ? innerRadius : roundedRadius
     }
 
-    /// The target frame, which is the hole in the ring.
     var inner: CGRect {
         CGRect(
             x: outer.minX + widths.left,
@@ -186,13 +186,23 @@ struct RingGeometry: Equatable {
         let radius = cornerRadius.isNaN ? 0 : min(max(cornerRadius, 0), limit)
         let rounded = min(max(roundedRadius, radius), limit)
         guard hasEdge || rounded > radius else { return nil }
+        let thickness = max(snapped.top, snapped.right, snapped.bottom, snapped.left)
+        let macOSOutline: CGFloat = 1
+        let overlap = rounded > radius && thickness >= 1.5 ? macOSOutline : 0
+        func overlapping(_ width: CGFloat) -> CGFloat { width > 0 ? width + overlap : 0 }
+        let drawn = EdgeWidths(
+            top: overlapping(snapped.top),
+            right: overlapping(snapped.right),
+            bottom: overlapping(snapped.bottom),
+            left: overlapping(snapped.left)
+        )
         let panel = PixelGrid.integralOutward(outer)
         // Snapping again after the subtraction makes the local rect depend only on where the
         // ring sits within the panel, never on how far the panel is from the origin.
         let local = PixelGrid.snap(outer.offsetBy(dx: -panel.minX, dy: -panel.minY), scale: scale)
         self.panelFrame = panel
-        self.layout = RingLayout(panelSize: panel.size, outer: local, widths: snapped, radius: radius,
-                                 roundedRadius: rounded, scale: scale)
+        self.layout = RingLayout(panelSize: panel.size, outer: local, widths: drawn, radius: radius,
+                                 roundedRadius: rounded, innerRadius: rounded - overlap, scale: scale)
     }
 
     init?(spec: BorderSpec, scale: CGFloat) {

@@ -233,7 +233,7 @@ struct RGBA: Equatable {
 /// A border ring around one window. Widths and colours run top, right, bottom, left.
 struct BorderDrawing: Equatable {
     var window: UInt32
-    /// The window's own frame; the ring is drawn outside it.
+    /// The window's own frame.
     var frame: CGRect
     var widths: [CGFloat]
     var colors: [RGBA]
