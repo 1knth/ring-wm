@@ -152,7 +152,7 @@ extension WindowManager {
     }
 
     var roundsCorners: Bool {
-        tree.settings.cornerRadius > 0 && server.capabilities.spaceShape
+        tree.settings.cornerRadius > 0 && usesStages && server.capabilities.spaceShape
     }
 
     func windowCornerRadius(_ window: UInt32) -> CGFloat {
@@ -178,6 +178,7 @@ extension WindowManager {
             return
         }
         let targetRadius = CGFloat(tree.settings.cornerRadius)
+        let homeSpaces = Set(stages.home.values)
         var borderWidths: [UInt32: RingRender.EdgeWidths] = [:]
         for border in result.borders { borderWidths[border.window] = border.widths }
         for border in result.stagedBorders where borderWidths[border.window] == nil {
@@ -192,7 +193,7 @@ extension WindowManager {
             guard placement.isShownInWorkspace, let record = records[placement.window],
                   record.stage == .managed else { continue }
             let space = wantedSpaces[placement.window] ?? record.facts.spaceID
-            guard space != 0 else { continue }
+            guard space != 0, !homeSpaces.contains(space) else { continue }
             let actual = ledger.settled(placement.window) ?? record.facts.frame
             let frame = actual.width >= 1 && actual.height >= 1 ? actual : placement.frame
             guard frame.width >= 1 && frame.height >= 1 else { continue }

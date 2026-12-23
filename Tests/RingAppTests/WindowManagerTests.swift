@@ -1642,7 +1642,7 @@ private let bordered = "default_border pixel 2\n"
     h.expectSound()
 }
 
-@Test func cornerRadiusClipsEveryManagedWindowViaSpaceShapeButNotFullscreen() {
+@Test func cornerRadiusClipsEveryManagedWindowViaSpaceShapeButNotFullscreen() throws {
     let h = Harness(config: "default_border pixel 2\ndefault_floating_border none\ncorner_radius 20\n")
     let app = h.desktop.launch("Ghostty")
     let tiled = h.desktop.open(app, "tiled")
@@ -1656,15 +1656,16 @@ private let bordered = "default_border pixel 2\n"
     #expect(h.overlays.borders.allSatisfy { $0.roundedRadius == 20 })
     #expect(h.overlays.borders.first { $0.window == floating }?.widths == [0, 0, 0, 0])
 
-    let clipped = Set(h.desktop.spaceShapes.values.flatMap { $0.clips.map(\.window) })
-    #expect(clipped == [tiled, floating])
-    let floatingSpace = h.desktop.space(of: floating)
-    let tiledSpace = h.desktop.space(of: tiled)
-    #expect(floatingSpace == h.home())
-    #expect(tiledSpace != floatingSpace)
-    #expect(h.desktop.spaceShapes[floatingSpace]?.clips.first?.topLeft == 20)
-    #expect(h.desktop.spaceShapes[floatingSpace]?.clips.first?.borderTop == 0)
-    #expect(h.desktop.spaceShapes[tiledSpace]?.clips.first?.borderTop == 2)
+    let home = try #require(h.home())
+    let ws1 = try #require(h.stage("1"))
+    #expect(h.desktop.spaceShapes[home] == nil)
+    #expect(h.desktop.space(of: floating) == ws1)
+    #expect(h.desktop.space(of: tiled) == ws1)
+    let clips = try #require(h.desktop.spaceShapes[ws1]?.clips)
+    #expect(Set(clips.map(\.window)) == [tiled, floating])
+    #expect(clips.first { $0.window == floating }?.topLeft == 20)
+    #expect(clips.first { $0.window == floating }?.borderTop == 0)
+    #expect(clips.first { $0.window == tiled }?.borderTop == 2)
 
     h.run("fullscreen enable")
     let clippedInFullscreen = Set(h.desktop.spaceShapes.values.flatMap { $0.clips.map(\.window) })
@@ -1678,17 +1679,19 @@ private let bordered = "default_border pixel 2\n"
     h.start()
     h.wait(0.5)
     let home = try #require(h.home())
-    #expect(h.desktop.space(of: a) == home)
-    #expect(h.desktop.spaceShapes[home]?.clips.map(\.window) == [a])
+    let ws1 = try #require(h.stage("1"))
+    #expect(h.desktop.space(of: a) == ws1)
+    #expect(h.desktop.spaceShapes[home] == nil)
+    #expect(h.desktop.spaceShapes[ws1]?.clips.map(\.window) == [a])
 
     h.run("workspace 2")
     let b = h.desktop.open(app, "b")
     h.wait(0.5)
-    #expect(h.desktop.space(of: b) == home)
-    #expect(h.desktop.spaceShapes[home]?.clips.map(\.window) == [b])
-    if let ws1 = h.stage("1") {
-        #expect(h.desktop.spaceShapes[ws1]?.clips.map(\.window) == [a])
-    }
+    let ws2 = try #require(h.stage("2"))
+    #expect(h.desktop.space(of: b) == ws2)
+    #expect(h.desktop.spaceShapes[home] == nil)
+    #expect(h.desktop.spaceShapes[ws2]?.clips.map(\.window) == [b])
+    #expect(h.desktop.spaceShapes[ws1]?.clips.map(\.window) == [a])
     #expect(Set(h.overlays.borders.map(\.window)) == [b])
 
     h.desktop.setMissionControl(true)
@@ -1709,7 +1712,9 @@ private let bordered = "default_border pixel 2\n"
     h.start()
     h.wait(0.5)
     let home = try #require(h.home())
-    #expect(h.desktop.spaceShapes[home]?.clips.map(\.window) == [a])
+    let ws1 = try #require(h.stage("1"))
+    #expect(h.desktop.spaceShapes[home] == nil)
+    #expect(h.desktop.spaceShapes[ws1]?.clips.map(\.window) == [a])
 
     let frame = h.desktop.frame(of: a)
     let grab = CGPoint(x: frame.minX + 40, y: frame.minY + 10)

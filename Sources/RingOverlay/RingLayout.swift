@@ -152,9 +152,24 @@ struct RingGeometry: Equatable {
         guard hasEdge || (CornerFeatherView.isSupported && roundedRadius > cornerRadius) else { return nil }
         let scale = PixelGrid.sanitized(scale)
         let pixel = 1 / scale
-        var target = PixelGrid.snap(frame, scale: scale)
-        target.size.width = max(target.width, pixel)
-        target.size.height = max(target.height, pixel)
+        var target: CGRect
+        if hasEdge {
+            target = PixelGrid.snap(frame, scale: scale)
+            target.size.width = max(target.width, pixel)
+            target.size.height = max(target.height, pixel)
+        } else {
+            let minX = (frame.minX + 0.5).rounded(.down)
+            let maxX = (frame.maxX + 0.5).rounded(.down)
+            let minY = (frame.minY + 0.5).rounded(.down)
+            let maxY = (frame.maxY + 0.5).rounded(.down)
+            let trim: CGFloat = (maxX - minX) > 6 && (maxY - minY) > 6 ? 2 : 0
+            target = CGRect(
+                x: minX + trim,
+                y: minY + trim,
+                width: max(maxX - minX - 2 * trim, pixel),
+                height: max(maxY - minY - 2 * trim, pixel)
+            )
+        }
         let snapped = EdgeWidths(
             top: PixelGrid.snapLength(widths.top, scale: scale),
             right: PixelGrid.snapLength(widths.right, scale: scale),

@@ -150,17 +150,21 @@ private func geometry(
     #expect(there.layout.outer.minX == 0.5)
 }
 
-@Test func borderlessRoundedCornersUseInteriorFeathersWithZeroOutwardMargin() throws {
+@Test func borderlessRoundedCornersTrimOutlineAndUseInteriorFeathers() throws {
     let frame = CGRect(x: 100, y: 200, width: 300, height: 150)
     let ring = try #require(RingGeometry(frame: frame, widths: .zero, cornerRadius: 12, roundedRadius: 20, scale: 2))
-    #expect(ring.panelFrame == frame)
-    #expect(ring.layout.inner == CGRect(origin: .zero, size: frame.size))
+    #expect(ring.panelFrame == frame.insetBy(dx: 2, dy: 2))
+    #expect(ring.layout.inner == CGRect(origin: .zero, size: frame.insetBy(dx: 2, dy: 2).size))
     for corner in RingCorner.allCases {
         let feather = try #require(ring.layout.feather(corner))
         #expect(feather.radius == 20)
         #expect(ring.layout.inner.contains(ring.layout.rect(of: feather)))
         #expect(feather.meshTransform != nil)
     }
+
+    let fractional = try #require(RingGeometry(frame: CGRect(x: 100.5, y: 200.5, width: 300, height: 150),
+                                               widths: .zero, cornerRadius: 12, roundedRadius: 20, scale: 2))
+    #expect(fractional.panelFrame == CGRect(x: 103, y: 203, width: 296, height: 146))
 }
 
 @Test func cornerFeathersSkipWideBordersAndTitleBarCorners() throws {

@@ -140,8 +140,8 @@ extension WindowManager {
         // And not where the Dock itself is on the workspace's Space (a macOS on which it knows the Spaces ring
         // made, and the user walked into one): that Space is then the one full screen works from.
         let dockIsThere = key.map(dockStages.contains) ?? false
-        if claiming || dockIsThere { homed = nil }
-        guard usesStages, !claiming, !dockIsThere, let focused, focused != homed else {
+        if claiming || dockIsThere || roundsCorners { homed = nil }
+        guard usesStages, !roundsCorners, !claiming, !dockIsThere, let focused, focused != homed else {
             settling = nil
             return
         }

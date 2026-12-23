@@ -780,8 +780,8 @@ static size_t append_corner_slivers(CGRect *rects, size_t capacity, CGRect frame
     if (!isfinite(r) || r <= 0.0) return 0;
     double minBorder = fmin(fmax(borderH, 0.0), fmax(borderV, 0.0));
     bool inwardClip = minBorder < 1.5;
-    double rx = inwardClip ? fmax(0.0, r - 0.5) : r + fmax(borderV, 0.0) * 0.5;
-    double ry = inwardClip ? fmax(0.0, r - 0.5) : r + fmax(borderH, 0.0) * 0.5;
+    double rx = inwardClip ? fmax(0.0, r - 0.1) : r + fmax(borderV, 0.0) * 0.5;
+    double ry = inwardClip ? fmax(0.0, r - 0.1) : r + fmax(borderH, 0.0) * 0.5;
     int rows = (int)ceil(r);
     double minX = floor(frame.origin.x + 0.5);
     double maxX = floor(CGRectGetMaxX(frame) + 0.5);
@@ -826,13 +826,23 @@ RNStatus rn_space_set_rounded_clip(uint64_t spaceID,
     RNCGSRegionRef totalCutout = NULL;
     for (size_t i = 0; i < clipCount; i++) {
         const RNRoundedClip *clip = &clips[i];
-        if (clip->frame.size.width < 1.0 || clip->frame.size.height < 1.0) continue;
+        double minX = floor(clip->frame.origin.x + 0.5);
+        double maxX = floor(CGRectGetMaxX(clip->frame) + 0.5);
+        double minY = floor(clip->frame.origin.y + 0.5);
+        double maxY = floor(CGRectGetMaxY(clip->frame) + 0.5);
+        double width = maxX - minX;
+        double height = maxY - minY;
+        if (width < 1.0 || height < 1.0) continue;
+        bool borderless = clip->borderTop <= 0.0 && clip->borderRight <= 0.0
+            && clip->borderBottom <= 0.0 && clip->borderLeft <= 0.0;
+        double trim = (borderless && width > 6.0 && height > 6.0) ? 2.0 : 0.0;
+        CGRect target = CGRectMake(minX + trim, minY + trim, width - 2.0 * trim, height - 2.0 * trim);
         double maxR = fmax(fmax(clip->topLeft, clip->topRight), fmax(clip->bottomRight, clip->bottomLeft));
-        double limit = fmin(clip->frame.size.width, clip->frame.size.height) * 0.5;
+        double limit = fmin(target.size.width, target.size.height) * 0.5;
         maxR = fmin(maxR, limit);
         if (!isfinite(maxR) || maxR <= 0.0) continue;
 
-        size_t cap = (size_t)ceil(maxR) * 4 + 4;
+        size_t cap = (size_t)ceil(maxR) * 4 + 8;
         CGRect stackRects[256];
         CGRect *rects = cap <= 256 ? stackRects : malloc(cap * sizeof(CGRect));
         if (!rects) {
@@ -840,10 +850,16 @@ RNStatus rn_space_set_rounded_clip(uint64_t spaceID,
             return RNStatusNoMemory;
         }
         size_t n = 0;
-        n += append_corner_slivers(rects + n, cap - n, clip->frame, clip->topLeft, clip->borderTop, clip->borderLeft, true, true);
-        n += append_corner_slivers(rects + n, cap - n, clip->frame, clip->topRight, clip->borderTop, clip->borderRight, false, true);
-        n += append_corner_slivers(rects + n, cap - n, clip->frame, clip->bottomRight, clip->borderBottom, clip->borderRight, false, false);
-        n += append_corner_slivers(rects + n, cap - n, clip->frame, clip->bottomLeft, clip->borderBottom, clip->borderLeft, true, false);
+        if (trim > 0.0) {
+            rects[n++] = CGRectMake(minX, minY, width, trim);
+            rects[n++] = CGRectMake(minX, maxY - trim, width, trim);
+            rects[n++] = CGRectMake(minX, minY, trim, height);
+            rects[n++] = CGRectMake(maxX - trim, minY, trim, height);
+        }
+        n += append_corner_slivers(rects + n, cap - n, target, clip->topLeft, clip->borderTop, clip->borderLeft, true, true);
+        n += append_corner_slivers(rects + n, cap - n, target, clip->topRight, clip->borderTop, clip->borderRight, false, true);
+        n += append_corner_slivers(rects + n, cap - n, target, clip->bottomRight, clip->borderBottom, clip->borderRight, false, false);
+        n += append_corner_slivers(rects + n, cap - n, target, clip->bottomLeft, clip->borderBottom, clip->borderLeft, true, false);
 
         RNCGSRegionRef clipCutout = NULL;
         if (n > 0) opt->CGSNewRegionWithRectList(rects, (int32_t)n, &clipCutout);

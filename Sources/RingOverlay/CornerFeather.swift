@@ -9,7 +9,7 @@ struct CornerFeather: Equatable {
     let side: CGFloat
     let scale: CGFloat
 
-    var innerRadius: CGFloat { max(0, radius - 3.6) }
+    var innerRadius: CGFloat { max(0, radius - 2.6) }
 
     var maskPath: CGPath {
         let cx = corner.verticalEdge == .left ? radius : side - radius
@@ -41,7 +41,7 @@ struct CornerFeather: Equatable {
         guard let makeTransform = Self.makeTransform, let transformClass = Self.transformClass else { return nil }
         var vertices: [Vertex] = []
         var faces: [Face] = []
-        let sourceRadius = max(0, radius - 2.6)
+        let sourceRadius = max(0, radius - 2.0)
         let destOuter = radius + 0.5
         for index in 0...Self.sliceCount {
             let angle = CGFloat(index) / CGFloat(Self.sliceCount) * .pi / 2
@@ -56,36 +56,6 @@ struct CornerFeather: Equatable {
         for index in 0..<Self.sliceCount {
             let base = UInt32(index * 2)
             faces.append(Face(corners: (base, base + 1, base + 3, base + 2)))
-        }
-        let edgeInset = 0.5 / scale
-        let rimDepth = min(1.5, radius * 0.25)
-        let pastCurve = radius + 1.5
-        if corner.horizontalEdge == .top, rimDepth > edgeInset, pastCurve <= side - 0.5 {
-            let startSlice = Self.sliceCount / 3
-            let span = CGFloat(Self.sliceCount - startSlice)
-            let baseVertex = UInt32(vertices.count)
-            for index in startSlice...Self.sliceCount {
-                let angle = CGFloat(index) / CGFloat(Self.sliceCount) * .pi / 2
-                let t = CGFloat(index - startSlice) / span
-                let smooth = t * t * (3 - 2 * t)
-                let srcY = rimDepth - smooth * (rimDepth - edgeInset)
-                let srcOut = unitPoint(x: pastCurve, y: srcY)
-                let srcIn = unitPoint(x: pastCurve, y: rimDepth)
-                let dx = cos(angle)
-                let dy = sin(angle)
-                let dstIn = unitPoint(x: radius - (radius - rimDepth) * dx, y: radius - (radius - rimDepth) * dy)
-                let dstEdge = unitPoint(x: radius - radius * dx, y: radius - radius * dy)
-                let dstSkirt = unitPoint(x: radius - destOuter * dx, y: radius - destOuter * dy)
-                vertices.append(Vertex(from: srcIn, to: dstIn))
-                vertices.append(Vertex(from: srcOut, to: dstEdge))
-                vertices.append(Vertex(from: srcOut, to: dstSkirt))
-            }
-            for step in 0..<(Self.sliceCount - startSlice) {
-                let col0 = baseVertex + UInt32(step * 3)
-                let col1 = col0 + 3
-                faces.append(Face(corners: (col0, col0 + 1, col1 + 1, col1)))
-                faces.append(Face(corners: (col0 + 1, col0 + 2, col1 + 2, col1 + 1)))
-            }
         }
         let speck: CGFloat = 0.005
         for origin in [0, 1 - speck] {
