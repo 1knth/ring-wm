@@ -494,6 +494,53 @@ final class WindowManager {
         scheduleCommit()
     }
 
+    private var windowContainers: [Con] {
+        tree.allCons.filter { $0.window != nil } + parked.values.map(\.con)
+    }
+
+    func captureContainerBorders() -> [ConID: (BorderStyle, Int)] {
+        Dictionary(uniqueKeysWithValues: windowContainers.map { ($0.id, ($0.borderStyle, $0.borderWidth)) })
+    }
+
+    func applyBorders(
+        _ customization: BorderCustomization,
+        previous: BorderCustomization,
+        loaded updatedLoaded: LoadedConfig,
+        restoreBorders: [ConID: (BorderStyle, Int)]? = nil
+    ) {
+        loaded = updatedLoaded
+        theme = updatedLoaded.theme
+        tree.settings = ConfigLoader.treeSettings(updatedLoaded.config, outputs: displays())
+        if let restoreBorders {
+            for con in windowContainers {
+                if let saved = restoreBorders[con.id] {
+                    con.borderStyle = saved.0
+                    con.borderWidth = saved.1
+                } else {
+                    let setting = con.isInsideFloating ? customization.defaultFloatingBorder : customization.defaultBorder
+                    con.borderStyle = setting.style
+                    con.borderWidth = setting.style == .none ? 0 : -1
+                }
+            }
+        } else {
+            if customization.defaultBorder != previous.defaultBorder {
+                applyDefaultBorder(customization.defaultBorder, floating: false)
+            }
+            if customization.defaultFloatingBorder != previous.defaultFloatingBorder {
+                applyDefaultBorder(customization.defaultFloatingBorder, floating: true)
+            }
+        }
+        scheduleCommit()
+    }
+
+    private func applyDefaultBorder(_ setting: BorderSetting, floating: Bool) {
+        let width = setting.style == .none ? 0 : -1
+        for con in windowContainers where con.isInsideFloating == floating {
+            con.borderStyle = setting.style
+            con.borderWidth = width
+        }
+    }
+
     // MARK: Displays and Spaces
 
     /// Brings the tree's outputs in line with the displays that are connected.
