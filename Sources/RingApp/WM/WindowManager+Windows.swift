@@ -227,6 +227,7 @@ extension WindowManager {
     private func bringOnScreenIfStranded(_ record: WindowRecord) -> Bool {
         let space = record.facts.spaceID
         guard usesSpaces, stages.owns(space), agents[record.pid] == nil, let key = stages.display[space],
+              stageAway[space] != false,
               let shown = displaySpaces.first(where: { $0.display == key })?.shown, shown != space,
               server.move([record.id], toSpace: shown) else { return false }
         Log.info("\(record.appName) opened window \(record.id) on Space \(space), which ring keeps out of sight; moved it to Space \(shown)")

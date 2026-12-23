@@ -239,6 +239,18 @@ private func twoStages() -> Stages {
     #expect(directions.current.isEmpty)
 }
 
+@Test func currentOnHomeKeepsCurrentSpaceOffClippedStages() {
+    let stages = twoStages()
+    var directions = stages.directions(visible: [1], displays: [display(5, [3, 5, 40, 41, 42])], currentOnHome: true)
+    #expect(directions.on == [41] && directions.away == [42] && directions.current.isEmpty)
+
+    directions = stages.directions(visible: [1], displays: [display(41, [3, 5, 40, 41, 42])], currentOnHome: true)
+    #expect(directions.on == [41] && directions.away == [42] && directions.current == ["D": 5])
+
+    directions = stages.directions(visible: [1], displays: [display(90, [3, 5, 40, 41, 42], fullscreen: [90])], currentOnHome: true)
+    #expect(directions.on.isEmpty && directions.away == [41, 42] && directions.current.isEmpty)
+}
+
 @Test func aWorkspaceThatIsGoneLeavesItsStageAsTheSpare() {
     var stages = twoStages()
     // Workspace 2 is gone: its Space is kept ready.

@@ -46,11 +46,11 @@ extension WindowManager {
             let focused = tree.focusedOutput?.id
             let output = result.outputs.first { $0.con == focused } ?? result.outputs.first
             server.focusDesktop(ofScreen: output?.frame ?? .zero)
-            if let stage = output?.workspace.flatMap({ stages.stage[$0] }) { noteFront(server.desktopPID(), on: stage) }
+            noteFront(server.desktopPID(), workspace: output?.workspace, outputUUID: output?.uuid)
             return
         }
         guard let record = records[wanted], let placement = result.placement(of: wanted) else { return }
-        if let stage = placement.workspace.flatMap({ stages.stage[$0] }) { noteFront(record.pid, on: stage) }
+        noteFront(record.pid, workspace: placement.workspace, outputUUID: placement.outputUUID)
         // Tiled windows do not overlap, so focusing one need not raise it, and not raising it keeps floating
         // windows above the tiled ones as in i3. Floating and fullscreen windows come to the front.
         let raise = placement.isFloating || placement.isFullscreen
@@ -68,14 +68,12 @@ extension WindowManager {
         }
     }
 
-    /// WindowServer keeps a front app for every Space and brings it forward when the Space becomes current.
-    /// It notes the app that comes to the front against whichever Space is current at that moment, which
-    /// during a switch is still the Space being left. So every time focus is asked for, the Space of the
-    /// focused window is told as well; without that the switch that follows hands the keyboard to another
-    /// app with a window there (measured on macOS 15.7.7).
-    private func noteFront(_ pid: Int32, on stage: UInt64) {
-        guard usesStages, pid > 0 else { return }
-        server.setFrontApp(pid, ofSpace: stage)
+    private func noteFront(_ pid: Int32, workspace: ConID?, outputUUID: String?) {
+        let space = roundsCorners
+            ? outputUUID.flatMap { spaceKeys[$0] }.flatMap { stages.home[$0] }
+            : workspace.flatMap { stages.stage[$0] }
+        guard usesStages, pid > 0, let space else { return }
+        server.setFrontApp(pid, ofSpace: space)
     }
 
     /// The window macOS has key went off screen with its workspace. macOS keeps it key until something else is

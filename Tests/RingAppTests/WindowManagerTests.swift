@@ -1759,3 +1759,47 @@ private let bordered = "default_border pixel 2\n"
     #expect(clip?.bottomRight == 20)
     #expect(clip?.bottomLeft == 20)
 }
+
+@Test func cornerRadiusKeepsCurrentSpaceOnUnclippedHomeAcrossTransitionsAndSwitches() throws {
+    let h = Harness(config: "default_border none\ncorner_radius 0\n")
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    h.start()
+    h.wait(0.5)
+    let home = try #require(h.home())
+    let ws1 = try #require(h.stage("1"))
+    #expect(h.desktop.displays[0].shown == ws1)
+    #expect(h.desktop.spaceShapes.isEmpty)
+
+    h.wm.apply(ConfigLoader.parse("default_border none\ncorner_radius 20\n", path: "/config", fileSystem: .inMemory([:])))
+    h.wait(0.5)
+    #expect(h.desktop.displays[0].shown == home)
+    #expect(h.desktop.spaceShapes[home] == nil)
+    #expect(h.desktop.space(of: a) == ws1)
+    #expect(h.desktop.spaceShapes[ws1]?.clips.map(\.window) == [a])
+    #expect(h.desktop.onScreen().contains(a))
+    #expect(h.desktop.keyWindow == a)
+
+    h.run("workspace 2")
+    let b = h.desktop.open(app, "b")
+    h.wait(0.5)
+    let ws2 = try #require(h.stage("2"))
+    #expect(h.desktop.displays[0].shown == home)
+    #expect(h.desktop.spaceShapes[home] == nil)
+    #expect(h.desktop.space(of: b) == ws2)
+    #expect(h.desktop.spaceShapes[ws2]?.clips.map(\.window) == [b])
+    #expect(h.desktop.onScreen() == [b])
+    #expect(h.desktop.keyWindow == b)
+
+    h.run("workspace 1")
+    h.wait(0.5)
+    #expect(h.desktop.displays[0].shown == home)
+    #expect(h.desktop.spaceShapes[home] == nil)
+    #expect(h.desktop.onScreen() == [a])
+    #expect(h.desktop.keyWindow == a)
+
+    h.wm.apply(ConfigLoader.parse("default_border none\ncorner_radius 0\n", path: "/config", fileSystem: .inMemory([:])))
+    h.wait(0.5)
+    #expect(h.desktop.spaceShapes.isEmpty)
+    #expect(h.desktop.displays[0].shown == ws1)
+}

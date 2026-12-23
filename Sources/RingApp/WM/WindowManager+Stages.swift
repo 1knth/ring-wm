@@ -87,6 +87,7 @@ extension WindowManager {
                 var directions = StageDirections()
                 directions.current = wantedCurrent
                 settleFocusedWindow(result, directions: directions)
+                if roundsCorners { updateSpaceShapes(result) }
             }
         }
         return unexpectedChange
@@ -290,6 +291,10 @@ extension WindowManager {
                 // Asked a moment ago; WindowServer has not said so yet.
                 scheduleStageCheck()
                 continue
+            }
+            if roundsCorners, let window = lastRender?.focusedWindow, let pid = records[window]?.pid,
+               lastRender?.placement(of: window)?.outputUUID.flatMap({ spaceKeys[$0] }) == key {
+                server.setFrontApp(pid, ofSpace: space)
             }
             server.setCurrentSpace(space, forDisplay: key)
             dockStages.remove(key)
