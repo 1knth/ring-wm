@@ -1,21 +1,22 @@
 import AppKit
 
-/// The content of a border ring panel: four corner tiles and four straight strips around a hole.
-///
 /// The view itself draws nothing, so a ring costs backing store only for its corner tiles; the
 /// strips are layer background colours. Tiles redraw only when what they show changes, and
 /// AppKit redraws them at the new backing scale when the panel moves to another display.
 final class RingView: NSView {
+    private let patches: [CornerPatchView]
     private let tiles: [CornerTileView]
     private let strips: [StripView]
 
     override init(frame frameRect: NSRect) {
+        patches = RingCorner.allCases.map { _ in CornerPatchView() }
         tiles = RingCorner.allCases.map { _ in CornerTileView() }
         strips = RingEdge.allCases.map { _ in StripView() }
         super.init(frame: frameRect)
         wantsLayer = true
         layerContentsRedrawPolicy = .never
         autoresizesSubviews = false
+        for view in patches { addSubview(view) }
         for view in strips { addSubview(view) }
         for view in tiles { addSubview(view) }
     }
@@ -33,6 +34,7 @@ final class RingView: NSView {
 
     /// The frames of the strips, for tests.
     var stripFrames: [CGRect] { strips.map(\.frame) }
+    var visiblePatches: [CornerPatch] { patches.filter { !$0.isHidden }.compactMap(\.patch) }
 
     /// Lays the ring out and returns how many corner tiles have to be drawn again.
     @discardableResult
@@ -40,6 +42,9 @@ final class RingView: NSView {
         let partition = layout.partition
         var redrawn = 0
         for corner in RingCorner.allCases {
+            let patch = layout.patch(corner)
+            patches[corner.rawValue].patch = patch
+            if let patch { patches[corner.rawValue].frame = layout.rect(of: patch) }
             let tile = tiles[corner.rawValue]
             let piece = layout.piece(corner, colors: colors, partition)
             tile.frame = layout.tileRect(corner, partition)

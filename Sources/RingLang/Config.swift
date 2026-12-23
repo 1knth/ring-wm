@@ -455,6 +455,7 @@ public struct Config: Sendable, Equatable {
     public var hideMethod: HideMethod = .auto
     /// ring's `tab_bars`.
     public var tabBars = true
+    public var cornerRadius = 0
     /// Every file read, the main one first: what a config watcher should watch.
     public var files: [String] = []
 

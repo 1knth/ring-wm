@@ -212,6 +212,7 @@ struct BorderDrawing: Equatable {
     var widths: [CGFloat]
     var colors: [RGBA]
     var radius: CGFloat
+    var roundedRadius: CGFloat = 0
     /// The window is on screen. A window of a hidden workspace keeps the border it was given while it was.
     var isOnScreen = true
 }

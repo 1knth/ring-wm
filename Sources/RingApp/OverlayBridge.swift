@@ -76,12 +76,15 @@ final class OverlayBridge: Overlays {
             if !drawings.isEmpty || hadBorders {
                 hadBorders = !drawings.isEmpty
                 borders.update(drawings.map { drawing in
-                    BorderSpec(windowNumber: drawing.window, frame: drawing.frame,
-                               widths: EdgeWidths(top: drawing.widths[0], right: drawing.widths[1],
-                                                  bottom: drawing.widths[2], left: drawing.widths[3]),
-                               colors: EdgeColors(top: color(drawing.colors[0]), right: color(drawing.colors[1]),
-                                                  bottom: color(drawing.colors[2]), left: color(drawing.colors[3])),
-                               cornerRadius: drawing.radius, stacking: .below, isOnScreen: drawing.isOnScreen)
+                    let roundsCorners = BorderOverlay.canRoundCorners && drawing.roundedRadius > drawing.radius
+                    return BorderSpec(windowNumber: drawing.window, frame: drawing.frame,
+                                      widths: EdgeWidths(top: drawing.widths[0], right: drawing.widths[1],
+                                                         bottom: drawing.widths[2], left: drawing.widths[3]),
+                                      colors: EdgeColors(top: color(drawing.colors[0]), right: color(drawing.colors[1]),
+                                                         bottom: color(drawing.colors[2]), left: color(drawing.colors[3])),
+                                      cornerRadius: drawing.radius,
+                                      roundedRadius: roundsCorners ? drawing.roundedRadius : drawing.radius,
+                                      stacking: roundsCorners ? .above : .below, isOnScreen: drawing.isOnScreen)
                 }, restack: restack)
             }
             if !bars.isEmpty || hadTitleBars {

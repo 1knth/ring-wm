@@ -8,9 +8,8 @@ import AppKit
 /// missing from the set is removed. While the user drags a window, `move(_:to:)` follows it
 /// without any redrawing or reordering.
 ///
-/// Every panel covers its target's frame grown by the border widths, is transparent inside the
-/// ring, ignores the mouse so clicks reach the window underneath, and is stacked directly below
-/// (or above) its target at the target's window level.
+/// Every panel is transparent inside the ring, ignores the mouse so clicks reach the window
+/// underneath, and is stacked directly below (or above) its target at the target's window level.
 ///
 /// All methods must be called on the main thread.
 @MainActor
@@ -46,6 +45,8 @@ public final class BorderOverlay {
     /// showing them; `showAll()` puts them back.
     public private(set) var isHidden = false
     public private(set) var statistics = Statistics()
+
+    public static var canRoundCorners: Bool { CornerPatchView.isSupported }
 
     /// A border overlay on the live window system.
     public convenience init() {
@@ -96,8 +97,7 @@ public final class BorderOverlay {
 
     /// Shows exactly the given rings.
     ///
-    /// A spec without any edge of positive width, or with a frame that is empty or not finite,
-    /// has nothing to show and counts as absent. When several specs name the same window, the
+    /// A spec with nothing to show counts as absent. When several specs name the same window, the
     /// last one wins.
     ///
     /// - Parameter restack: Re-assert the stacking of every ring against its target. Without it,

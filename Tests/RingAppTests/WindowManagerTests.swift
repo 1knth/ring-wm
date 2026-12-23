@@ -1640,3 +1640,17 @@ private let bordered = "default_border pixel 2\n"
     #expect(h.desktop.onScreen().contains(reopened))
     h.expectSound()
 }
+
+@Test func cornerRadiusRoundsEveryWindowButAFullscreenOne() {
+    let h = Harness(config: "default_border pixel 2\ndefault_floating_border none\ncorner_radius 20\n")
+    let app = h.desktop.launch("Ghostty")
+    let tiled = h.desktop.open(app, "tiled")
+    let floating = h.desktop.open(app, "floating")
+    h.start()
+    h.run("floating enable")
+    #expect(Set(h.overlays.borders.map(\.window)) == [tiled, floating])
+    #expect(h.overlays.borders.allSatisfy { $0.roundedRadius == 20 })
+    #expect(h.overlays.borders.first { $0.window == floating }?.widths == [0, 0, 0, 0])
+    h.run("fullscreen enable")
+    #expect(!h.overlays.borders.contains { $0.window == floating })
+}

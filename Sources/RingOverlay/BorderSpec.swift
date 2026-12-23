@@ -74,11 +74,8 @@ public struct BorderSpec: Equatable, Sendable {
     /// Border widths in points, rounded to whole pixels of the display the ring is on.
     public var widths: EdgeWidths
     public var colors: EdgeColors
-    /// The corner radius of the window's own outline. The ring's inner edge follows it and its
-    /// outer edge is rounded by the radius plus the border width, taken along each axis from the
-    /// widths of the edges meeting at the corner; with a radius of zero the ring is a plain
-    /// rectangular frame.
     public var cornerRadius: CGFloat
+    public var roundedRadius: CGFloat
     /// Whether the ring goes directly below or directly above the window.
     public var stacking: StackingOrder
     /// Whether the window is on screen. The ring of one that is not keeps the panel it has, moved and
@@ -92,6 +89,7 @@ public struct BorderSpec: Equatable, Sendable {
         widths: EdgeWidths,
         colors: EdgeColors,
         cornerRadius: CGFloat = 0,
+        roundedRadius: CGFloat = 0,
         stacking: StackingOrder = .below,
         isOnScreen: Bool = true
     ) {
@@ -100,6 +98,7 @@ public struct BorderSpec: Equatable, Sendable {
         self.widths = widths
         self.colors = colors
         self.cornerRadius = cornerRadius
+        self.roundedRadius = roundedRadius
         self.stacking = stacking
         self.isOnScreen = isOnScreen
     }

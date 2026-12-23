@@ -33,6 +33,7 @@ extension Config {
         settings.titleBarHeight = Self.titleBarHeight(font: font)
         settings.showMarks = showMarks
         settings.tabBars = tabBars
+        settings.cornerRadius = cornerRadius
         return settings
     }
 
