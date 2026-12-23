@@ -141,6 +141,7 @@ extension WindowManager {
         }
         if record.stage != previousStage { return true }
         if record.stage == .managed {
+            if facts.isChangingFullscreen != previous.isChangingFullscreen { return true }
             if facts.spaceID != previous.spaceID || facts.frame != previous.frame { return true }
             if let wanted = wantedSpaces[id], facts.spaceID != wanted { return true }
         }
@@ -472,7 +473,8 @@ extension WindowManager {
             return
         }
         let takesFocus = !isStartingUp && kept.place.hadFocus && server.frontPID() == record.pid
-        guard treeUnpark(kept, record.info, geometry: record.facts.frame, focus: takesFocus) != nil else {
+        let geometry = record.facts.isChangingFullscreen ? kept.con.geometry : record.facts.frame
+        guard treeUnpark(kept, record.info, geometry: geometry, focus: takesFocus) != nil else {
             manage(record, hint: kept.place, returning: true)
             return
         }

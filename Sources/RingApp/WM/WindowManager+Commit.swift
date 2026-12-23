@@ -73,6 +73,10 @@ extension WindowManager {
                                      workspaceVisible: placement.workspace.map(visible.contains) ?? false)
                 // The focused window is on the Dock's Space; see `settleFocusedWindow`.
                 if placement.window == homed, placement.isVisible, let home = stages.home[key] { space = home }
+                if record.facts.isChangingFullscreen {
+                    let isOnStage = placement.isVisible && stages.owns(record.facts.spaceID)
+                    space = isOnStage ? stages.home[key] : record.facts.spaceID
+                }
             }
             targets.append(WindowTarget(id: placement.window, frame: placement.frame, visible: placement.isVisible,
                                         space: space, screen: placement.outputUUID.flatMap { screens[$0] } ?? front?.frame))
@@ -105,8 +109,8 @@ extension WindowManager {
         updateSpaceShapes(result)
         Trace.mark("stages")
         for target in targets {
-            guard let record = records[target.id], !record.isDragged, modifierDrag?.window != target.id,
-                  let frame = plan.frames[target.id] else { continue }
+            guard let record = records[target.id], !record.isDragged, !record.facts.isChangingFullscreen,
+                  modifierDrag?.window != target.id, let frame = plan.frames[target.id] else { continue }
             if ledger.want(target.id, frame) {
                 Log.debug("window \(target.id) (\(record.appName)) to \(frame)")
                 write(frame, to: record)
@@ -280,7 +284,10 @@ extension WindowManager {
                 borders[index].roundedRadius = modifierDrag?.window == borders[index].window ? 0 : rounded
                 if let actual = ledger.settled(borders[index].window) { borders[index].frame = actual }
             }
-            borders.removeAll { records[$0.window]?.isDragged == true }
+            borders.removeAll { border in
+                guard let record = records[border.window] else { return false }
+                return record.isDragged || record.facts.isChangingFullscreen
+            }
             for index in titleBars.indices where titleBars[index].isOnScreen {
                 guard let window = titleBars[index].window, let placement = result.placement(of: window), placement.isVisible,
                       let actual = actualFrame(of: window) else { continue }
@@ -398,9 +405,11 @@ extension WindowManager {
     // MARK: Frames that changed without ring
 
     func frameChanged(_ id: UInt32) {
-        guard isRunning, let record = records[id], let frame = server.facts(id)?.frame else { return }
+        guard isRunning, let record = records[id], let facts = server.facts(id) else { return }
+        let frame = facts.frame
         record.facts.frame = frame
-        guard record.stage == .managed, !isMissionControlActive, modifierDrag?.window != id else { return }
+        guard record.stage == .managed, !facts.isChangingFullscreen, !isMissionControlActive,
+              modifierDrag?.window != id else { return }
         defer {
             if roundsCorners { updateSpaceShapes() }
         }
