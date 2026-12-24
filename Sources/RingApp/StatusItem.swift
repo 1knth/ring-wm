@@ -5,6 +5,12 @@ import AppKit
 // binding or `ring msg` would.
 
 struct StatusSnapshot: Equatable {
+    enum RunState: Equatable {
+        case running
+        case stopping
+        case stopped
+    }
+
     struct Workspace: Equatable {
         var name: String
         var output: String
@@ -13,6 +19,7 @@ struct StatusSnapshot: Equatable {
         var isUrgent: Bool
     }
 
+    var runState: RunState = .running
     var workspaces: [Workspace] = []
     var focusedOutput = ""
     /// The binding mode, "default" unless a `mode` command changed it.
@@ -25,26 +32,36 @@ struct StatusSnapshot: Equatable {
 }
 
 final class StatusItem: NSObject, NSMenuDelegate {
-    private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    private let item: NSStatusItem?
     private let snapshot: () -> StatusSnapshot
     private let run: (String) -> Void
     private let openBorders: (NSStatusBarButton?) -> Void
+    private let toggleRunning: () -> Void
+    private let quit: () -> Void
     /// What the title was last drawn from.
     private var drawn: StatusSnapshot?
 
     init(
         snapshot: @escaping () -> StatusSnapshot,
         run: @escaping (String) -> Void,
-        openBorders: @escaping (NSStatusBarButton?) -> Void
+        openBorders: @escaping (NSStatusBarButton?) -> Void,
+        toggleRunning: @escaping () -> Void,
+        quit: @escaping () -> Void,
+        attachToStatusBar: Bool = true
     ) {
         self.snapshot = snapshot
         self.run = run
         self.openBorders = openBorders
+        self.toggleRunning = toggleRunning
+        self.quit = quit
+        self.item = attachToStatusBar ? NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength) : nil
         super.init()
-        let menu = NSMenu()
-        menu.delegate = self
-        item.menu = menu
-        refresh()
+        if let item {
+            let menu = NSMenu()
+            menu.delegate = self
+            item.menu = menu
+            refresh()
+        }
     }
 
     private static let regularFont = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
@@ -54,9 +71,20 @@ final class StatusItem: NSObject, NSMenuDelegate {
         let state = snapshot()
         guard state != drawn else { return }
         drawn = state
+        item?.button?.attributedTitle = Self.attributedTitle(for: state)
+    }
+
+    static func attributedTitle(for state: StatusSnapshot) -> NSAttributedString {
         let font = Self.regularFont
         let bold = Self.boldFont
         let title = NSMutableAttributedString()
+        if state.runState != .running {
+            title.append(NSAttributedString(string: "ring", attributes: [.font: font, .foregroundColor: NSColor.secondaryLabelColor]))
+            if !state.warnings.isEmpty {
+                title.append(NSAttributedString(string: " !", attributes: [.font: bold, .foregroundColor: NSColor.systemRed]))
+            }
+            return title
+        }
         let shown = state.workspaces.filter { $0.output == state.focusedOutput }
         for (index, workspace) in shown.enumerated() {
             if index > 0 { title.append(NSAttributedString(string: " ", attributes: [.font: font])) }
@@ -75,7 +103,7 @@ final class StatusItem: NSObject, NSMenuDelegate {
         if !state.configErrors.isEmpty || !state.warnings.isEmpty {
             title.append(NSAttributedString(string: " !", attributes: [.font: bold, .foregroundColor: NSColor.systemRed]))
         }
-        item.button?.attributedTitle = title
+        return title
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -89,6 +117,17 @@ final class StatusItem: NSObject, NSMenuDelegate {
             if state.configErrors.count > 8 { menu.addItem(note("  and \(state.configErrors.count - 8) more, see `ring -C`")) }
         }
         if !state.warnings.isEmpty || !state.configErrors.isEmpty { menu.addItem(.separator()) }
+
+        if state.runState != .running {
+            menu.addItem(state.runState == .stopped ? action("Start ring", #selector(toggleRing)) : note("Stopping ring…"))
+            menu.addItem(.separator())
+            menu.addItem(action("Open Config", #selector(openConfig)))
+            menu.addItem(action("Show Log", #selector(openLog)))
+            menu.addItem(.separator())
+            menu.addItem(note(state.runState == .stopped ? "ring \(state.version) (stopped)" : "ring \(state.version)"))
+            menu.addItem(action("Quit ring", #selector(quitRing)))
+            return
+        }
 
         let multipleOutputs = Set(state.workspaces.map(\.output)).count > 1
         for workspace in state.workspaces {
@@ -118,10 +157,11 @@ final class StatusItem: NSObject, NSMenuDelegate {
         menu.addItem(action("Open Config", #selector(openConfig)))
         menu.addItem(command("Reload Config", "reload"))
         menu.addItem(command("Restart ring", "restart"))
+        menu.addItem(action("Stop ring", #selector(toggleRing)))
         menu.addItem(action("Show Log", #selector(openLog)))
         menu.addItem(.separator())
         menu.addItem(note("ring \(state.version)"))
-        menu.addItem(command("Quit ring", "exit"))
+        menu.addItem(action("Quit ring", #selector(quitRing)))
     }
 
     // MARK: Items
@@ -167,7 +207,15 @@ final class StatusItem: NSObject, NSMenuDelegate {
     }
 
     @objc private func customizeBorders() {
-        openBorders(item.button)
+        openBorders(item?.button)
+    }
+
+    @objc private func toggleRing() {
+        toggleRunning()
+    }
+
+    @objc private func quitRing() {
+        quit()
     }
 
     @objc private func openConfig() {

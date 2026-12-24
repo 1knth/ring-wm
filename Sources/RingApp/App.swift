@@ -146,9 +146,10 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
     private var pendingSave: ScheduledWork?
     private var tapRetry: ScheduledWork?
     private var tapWaits = false
+    private var runState: StatusSnapshot.RunState = .stopped
+    private var startError: String?
     private var isShuttingDown = false
     private var leaving: [() -> Void] = []
-    private var hasLeft = false
     private var activity: NSObjectProtocol?
     private var statusRefreshScheduled = false
     private let saveQueue = DispatchQueue(label: "ring.state.save", qos: .utility)
@@ -176,13 +177,20 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         Log.redirectToFileIfDetached()
         Log.info("ring \(Self.version) starting, config \(loaded.path.isEmpty ? "(built in)" : loaded.path)")
         for problem in loaded.problems { Log.error("config: \(problem)") }
-        onboarding.run { [weak self] in self?.start() }
+        onboarding.run { [weak self] in self?.start(initial: true) }
     }
 
     // MARK: Start
 
-    private func start() {
+    private func start(initial: Bool) {
         guard wm == nil else { return }
+        if !initial {
+            loaded = ConfigLoader.load(path: configPath)
+            for problem in loaded.problems { Log.error("config: \(problem)") }
+        }
+        isShuttingDown = false
+        tookOver = false
+        startError = nil
         activity = ProcessInfo.processInfo.beginActivity(
             options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
             reason: "Window management"
@@ -196,13 +204,17 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         watchSignals()
         ipc = IPCService(path: loaded.config.ipcSocket.map { ConfigLoader.absolute($0) } ?? IPCSocketPath.defaultPath())
         do {
-            try openSocket()
+            try openSocket(allowReplace: initial && replace)
         } catch IPCServerError.addressInUse {
-            Log.error("another ring is running on \(ipc.path)" + (replace ? " and did not step aside" : "; ring --replace takes over from it"))
-            exit(1)
+            Log.error("another ring is running on \(ipc.path)" + (initial && replace ? " and did not step aside" : "; ring --replace takes over from it"))
+            if initial { exit(1) }
+            failStart("Another ring is already running")
+            return
         } catch {
             Log.error("cannot open the socket \(ipc.path): \(error)")
-            exit(1)
+            if initial { exit(1) }
+            failStart("Cannot open IPC socket")
+            return
         }
         Exec.socketPath = ipc.path
 
@@ -222,21 +234,27 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         relay.hooks = loaded.config.eventHooks
         wire()
 
-        statusItem = StatusItem(
-            snapshot: { [unowned self] in self.snapshot() },
-            run: { [unowned self] in self.engine.run($0) { _ in } },
-            openBorders: { [unowned self] anchor in self.openBorderCustomizer(from: anchor) }
-        )
+        runState = .running
+        if statusItem == nil {
+            statusItem = StatusItem(
+                snapshot: { [unowned self] in self.snapshot() },
+                run: { [unowned self] in self.engine.run($0) { _ in } },
+                openBorders: { [unowned self] anchor in self.openBorderCustomizer(from: anchor) },
+                toggleRunning: { [unowned self] in self.toggleRunning() },
+                quit: { [unowned self] in self.quit() }
+            )
+        } else {
+            statusItem.refresh()
+        }
         if !server.start() { Log.warn("WindowServer notifications are not available; windows are found by looking only") }
-        wm.start(restored: restoredState())
+        wm.start(restored: initial ? restoredState() : nil)
         keepTap()
         watchTheSystem()
         let startAtLogin = loaded.config.startAtLogin
         DispatchQueue.global(qos: .utility).async { applyStartAtLogin(startAtLogin) }
         refreshTilerWarning()
 
-        // Taking over is a restart to everything outside: what `exec` started is already running.
-        let restarted = ProcessInfo.processInfo.environment[Self.restartMarker] != nil || tookOver
+        let restarted = !initial || ProcessInfo.processInfo.environment[Self.restartMarker] != nil || tookOver
         unsetenv(Self.restartMarker)
         for entry in loaded.config.exec where entry.always || !restarted { Exec.spawn(entry.command) }
         Log.info("ready: socket \(ipc.path)")
@@ -265,10 +283,10 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
     }
 
     /// Opens the IPC socket. With `--replace`, a ring that holds it is asked to step aside first.
-    private func openSocket() throws {
+    private func openSocket(allowReplace: Bool) throws {
         do {
             try ipc.start(responder: self)
-        } catch IPCServerError.addressInUse where replace {
+        } catch IPCServerError.addressInUse where allowReplace {
             guard Handover.ask(path: ipc.path) else { throw IPCServerError.addressInUse(path: ipc.path) }
             Log.info("asked the running ring to step aside")
             tookOver = true
@@ -363,8 +381,16 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         watch(NSWorkspace.didWakeNotification) { [unowned self] _ in self.wm.displaysChanged() }
     }
 
+    private func unwatchTheSystem() {
+        displayMonitor = nil
+        let center = NSWorkspace.shared.notificationCenter
+        for observer in observers { center.removeObserver(observer) }
+        observers.removeAll()
+    }
+
     /// The handlers run on the main queue, so none of them can come in the middle of starting.
     private func watchSignals() {
+        guard signals.isEmpty else { return }
         func on(_ number: Int32, _ body: @escaping () -> Void) {
             signal(number, SIG_IGN)
             let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
@@ -379,11 +405,11 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard wm != nil, !hasLeft else { return .terminateNow }
+        guard wm != nil else { return .terminateNow }
         // The desktop is put back first, which WindowServer and the apps take a moment over.
         var answersLater = false
         leave { if answersLater { sender.reply(toApplicationShouldTerminate: true) } }
-        if hasLeft { return .terminateNow }
+        if runState == .stopped { return .terminateNow }
         answersLater = true
         return .terminateLater
     }
@@ -476,9 +502,40 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         isShuttingDown = true
         borderCustomizer?.flushAndClose()
         pendingSave?.cancel()
+        pendingSave = nil
         tapRetry?.cancel()
+        tapRetry = nil
+        tapWaits = false
+        pendingMode = nil
+        unwatchTheSystem()
+        relay.cancelWaiting()
         relay.shuttingDown(change)
         return true
+    }
+
+    private func tearDown() {
+        if let activity {
+            ProcessInfo.processInfo.endActivity(activity)
+            self.activity = nil
+        }
+        wm = nil
+        engine = nil
+        relay = nil
+        server = nil
+        accessibility = nil
+        input = nil
+        overlays = nil
+        ipc = nil
+        borderCustomizer = nil
+        checkedWarnings = nil
+    }
+
+    private func failStart(_ message: String) {
+        accessibility?.stop()
+        tearDown()
+        runState = .stopped
+        startError = message
+        statusItem?.refresh()
     }
 
     /// Lets go of the desktop and leaves everything on it as it is, for the ring that comes next: a restart
@@ -494,31 +551,45 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         ipc.stop()
     }
 
-    /// Lets go of the desktop for good, puts it back the way macOS keeps it, and calls `done` when
-    /// WindowServer shows that it is: see `WindowManager.release`. Accessibility keeps running until then,
-    /// because the frame writes that put windows back go through it. Asked again while that is under way,
-    /// `done` is called along with the first one.
     private func leave(_ done: @escaping () -> Void) {
-        if hasLeft { return done() }
+        if runState == .stopped { return done() }
         leaving.append(done)
         guard leaving.count == 1 else { return }
         guard beginShutDown("exit") else {
-            hasLeft = true
+            runState = .stopped
             leaving = []
             return done()
         }
-        stateFile.remove()
-        wm.release { [unowned self] in
-            self.accessibility.stop()
-            self.hasLeft = true
-            let waiting = self.leaving
-            self.leaving = []
-            for done in waiting { done() }
-        }
+        runState = .stopping
+        statusItem?.refresh()
+        saveQueue.sync { self.stateFile.remove() }
         input.stop()
         overlays.removeAll()
         server.stop()
         ipc.stop()
+        wm.release { [unowned self] in
+            self.accessibility.stop()
+            self.tearDown()
+            self.isShuttingDown = false
+            self.runState = .stopped
+            self.statusItem?.refresh()
+            let waiting = self.leaving
+            self.leaving = []
+            for done in waiting { done() }
+        }
+    }
+
+    private func toggleRunning() {
+        switch runState {
+        case .running:
+            Log.info("stopping")
+            leave {}
+        case .stopped:
+            Log.info("starting")
+            start(initial: false)
+        case .stopping:
+            break
+        }
     }
 
     private func quit() {
@@ -530,6 +601,10 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
     /// are, as for a restart; the socket is free for the other one once this is done.
     private func stepAside() {
         guard wm != nil else { exit(0) }
+        if runState == .stopping {
+            leave { exit(0) }
+            return
+        }
         Log.info("stepping aside for another ring")
         handOver(change: "restart")
         exit(0)
@@ -578,7 +653,11 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
 
     private func snapshot() -> StatusSnapshot {
         var snapshot = StatusSnapshot()
-        guard let wm else { return snapshot }
+        snapshot.runState = runState
+        snapshot.configPath = loaded.path
+        snapshot.version = Self.version
+        if let startError { snapshot.warnings = [startError] }
+        guard runState == .running, let wm else { return snapshot }
         let tree = wm.tree
         let focused = tree.focusedWorkspace
         for output in tree.outputs {
@@ -590,9 +669,7 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         }
         snapshot.focusedOutput = tree.focusedOutput?.name ?? ""
         snapshot.mode = input.mode
-        snapshot.configPath = loaded.path
         snapshot.configErrors = loaded.problems + wm.bindingProblems
-        snapshot.version = Self.version
         snapshot.warnings = warnings()
         return snapshot
     }
