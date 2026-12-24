@@ -180,6 +180,12 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         onboarding.run { [weak self] in self?.start(initial: true) }
     }
 
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        let hasFinishedFirstStart = statusItem != nil
+        if hasFinishedFirstStart, runState == .stopped { toggleRunning() }
+        return true
+    }
+
     // MARK: Start
 
     private func start(initial: Bool) {
