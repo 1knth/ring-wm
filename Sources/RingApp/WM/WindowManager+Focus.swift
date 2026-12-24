@@ -17,6 +17,7 @@ extension WindowManager {
         let wanted = result.focusedWindow
         defer {
             mustApplyFocus = false
+            unraisedFocus = nil
             movePointerAlong(result)
         }
         // While the open windows are still being taken in, and right after, the window the user is in is not
@@ -46,14 +47,14 @@ extension WindowManager {
             let focused = tree.focusedOutput?.id
             let output = result.outputs.first { $0.con == focused } ?? result.outputs.first
             server.focusDesktop(ofScreen: output?.frame ?? .zero)
-            if let stage = output?.workspace.flatMap({ stages.stage[$0] }) { noteFront(server.desktopPID(), on: stage) }
+            noteFront(server.desktopPID(), on: output?.uuid)
             return
         }
         guard let record = records[wanted], let placement = result.placement(of: wanted) else { return }
-        if let stage = placement.workspace.flatMap({ stages.stage[$0] }) { noteFront(record.pid, on: stage) }
+        noteFront(record.pid, on: placement.outputUUID)
         // Tiled windows do not overlap, so focusing one need not raise it, and not raising it keeps floating
         // windows above the tiled ones as in i3. Floating and fullscreen windows come to the front.
-        let raise = placement.isFloating || placement.isFullscreen
+        let raise = (placement.isFloating || placement.isFullscreen) && unraisedFocus != wanted
         // Within one app the window that is key now is told it lost the keyboard, hidden or not.
         var previous: UInt32?
         switch observedFocus {
@@ -68,14 +69,10 @@ extension WindowManager {
         }
     }
 
-    /// WindowServer keeps a front app for every Space and brings it forward when the Space becomes current.
-    /// It notes the app that comes to the front against whichever Space is current at that moment, which
-    /// during a switch is still the Space being left. So every time focus is asked for, the Space of the
-    /// focused window is told as well; without that the switch that follows hands the keyboard to another
-    /// app with a window there (measured on macOS 15.7.7).
-    private func noteFront(_ pid: Int32, on stage: UInt64) {
-        guard usesStages, pid > 0 else { return }
-        server.setFrontApp(pid, ofSpace: stage)
+    private func noteFront(_ pid: Int32, on outputUUID: String?) {
+        guard usesStages, pid > 0, let key = outputUUID.flatMap({ spaceKeys[$0] }),
+              let home = stages.home[key] else { return }
+        server.setFrontApp(pid, ofSpace: home)
     }
 
     /// The window macOS has key went off screen with its workspace. macOS keeps it key until something else is
@@ -174,9 +171,24 @@ extension WindowManager {
         let pendingAge = pendingFocus.map { scheduler.now - $0.at } ?? 0
         let requestInFlight = pendingFocus != nil && pendingAge < FocusPolicy.grace
 
+        if let wanted, focus != .visible(wanted),
+           server.facts(wanted).map({ WindowClassifier.presence($0, ownPID: ownPID) != .present }) ?? true {
+            scheduleSync()
+            return
+        }
+
         if case .hidden(let window) = focus, window == keyWhenHidden {
             // Still the window ring hid, not an activation. The request made for its successor gets its time,
             // then focus is put where the tree wants it.
+            if requestInFlight {
+                recheckFocus(after: FocusPolicy.grace - pendingAge)
+            } else {
+                reassert()
+            }
+            return
+        }
+        if focus == .unmanaged, let wanted, pendingFocus?.window == wanted,
+           records[wanted]?.pid == server.frontPID() {
             if requestInFlight {
                 recheckFocus(after: FocusPolicy.grace - pendingAge)
             } else {
@@ -271,6 +283,7 @@ extension WindowManager {
         reassertions += 1
         mustApplyFocus = true
         scheduleCommit()
+        recheckFocus(after: FocusPolicy.grace)
     }
 
     private func recheckFocus(after delay: TimeInterval) {

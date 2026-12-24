@@ -128,10 +128,12 @@ extension WindowManager {
             depart(record, from: previous.frame, mayBeTab: false)
         case (.managed, .offSpace):
             depart(record, from: previous.frame, mayBeTab: true)
-        case (.suspended, .present):
-            resume(record)
+        case (.suspended(let reason), .present):
+            comeBack(record, from: reason)
         case (.suspended, .suspended(let reason)):
             record.stage = .suspended(reason)
+        case (.suspended(.minimized), .absent) where facts.exists && facts.spaceID != 0:
+            break
         case (.suspended, .absent), (.suspended, .offSpace):
             parked[id] = nil
             suspendHints[id] = nil
@@ -141,6 +143,7 @@ extension WindowManager {
         }
         if record.stage != previousStage { return true }
         if record.stage == .managed {
+            if facts.isChangingFullscreen != previous.isChangingFullscreen { return true }
             if facts.spaceID != previous.spaceID || facts.frame != previous.frame { return true }
             if let wanted = wantedSpaces[id], facts.spaceID != wanted { return true }
         }
@@ -448,11 +451,6 @@ extension WindowManager {
         park(con, window: record.id)
     }
 
-    private func resume(_ record: WindowRecord) {
-        comeBack(record)
-    }
-
-    /// Takes a window's container out of the tree and keeps it for the window's return.
     private func park(_ con: Con, window: UInt32) {
         noteLeaving(con, window: window)
         if let kept = treePark(con, place: leavingHints[window]) {
@@ -462,22 +460,52 @@ extension WindowManager {
         }
     }
 
-    /// A window that was out of the tree for a while goes back in: in its own container, which was kept,
-    /// else in a new one at the place it had.
-    private func comeBack(_ record: WindowRecord) {
+    private func comeBack(_ record: WindowRecord, from reason: SuspendReason? = nil) {
         let place = suspendHints.removeValue(forKey: record.id)
         guard let kept = parked.removeValue(forKey: record.id) else {
             manage(record, hint: place, returning: true)
             return
         }
-        let takesFocus = !isStartingUp && kept.place.hadFocus && server.frontPID() == record.pid
-        guard treeUnpark(kept, record.info, geometry: record.facts.frame, focus: takesFocus) != nil else {
+        let takesFocus = !isStartingUp && agents[record.pid] == nil
+            && (reason == .minimized || (kept.place.hadFocus && server.frontPID() == record.pid))
+        let geometry = record.facts.isChangingFullscreen ? kept.con.geometry : record.facts.frame
+        let adoptFloatingFrame = reason == .minimized && kept.floatingContainer != nil
+            && record.facts.frame.width >= 1 && record.facts.frame.height >= 1
+        if adoptFloatingFrame, let wrapper = kept.floatingContainer {
+            let old = kept.con.windowRect
+            let leftInset = old.isEmpty ? 0 : old.minX - wrapper.rect.minX
+            let topInset = old.isEmpty ? 0 : old.minY - wrapper.rect.minY
+            let extraWidth = old.isEmpty ? 0 : wrapper.rect.width - old.width
+            let extraHeight = old.isEmpty ? 0 : wrapper.rect.height - old.height
+            wrapper.rect = CGRect(
+                x: record.facts.frame.minX - leftInset,
+                y: record.facts.frame.minY - topInset,
+                width: record.facts.frame.width + extraWidth,
+                height: record.facts.frame.height + extraHeight
+            )
+        }
+        guard treeUnpark(kept, record.info, geometry: geometry, focus: takesFocus) != nil else {
             manage(record, hint: kept.place, returning: true)
             return
         }
         record.stage = .managed
         record.deniedFocusAt = nil
-        ledger.invalidate(record.id)
+        if adoptFloatingFrame {
+            ledger.adopt(record.id, record.facts.frame)
+        } else {
+            ledger.invalidate(record.id)
+        }
+        if reason == .minimized, takesFocus, tree.focused === kept.con {
+            if adoptFloatingFrame {
+                if server.frontPID() == record.pid {
+                    handledFocus = .some(record.id)
+                    pendingFocus = (record.id, scheduler.now)
+                } else {
+                    unraisedFocus = record.id
+                }
+            }
+            scheduleFocusCheck()
+        }
     }
 
     private func noteLeaving(_ con: Con, window: UInt32) {

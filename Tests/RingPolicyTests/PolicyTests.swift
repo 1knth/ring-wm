@@ -28,6 +28,12 @@ import Testing
     #expect(WindowClassifier.presence(ServerFacts(pid: 10, isOnFullscreenSpace: true), ownPID: 1) == .suspended(.nativeFullscreen))
 }
 
+@Test func aWindowMacOSHidesToChangeItsFullScreenIsStillPresent() {
+    #expect(WindowClassifier.presence(ServerFacts(pid: 10, isVisible: false, isChangingFullscreen: true), ownPID: 1) == .present)
+    #expect(WindowClassifier.presence(ServerFacts(pid: 10, isVisible: false, isChangingFullscreen: true,
+                                                  isOnFullscreenSpace: true), ownPID: 1) == .present)
+}
+
 @Test func orderedOutWindowIsAbsentButInactiveTabIsOffSpace() {
     #expect(WindowClassifier.presence(ServerFacts(pid: 10, isVisible: false, spaceID: 5), ownPID: 1) == .absent)
     #expect(WindowClassifier.presence(ServerFacts(pid: 10, isVisible: false, spaceID: 0), ownPID: 1) == .offSpace)
@@ -221,18 +227,16 @@ private func twoStages() -> Stages {
     #expect(stages.space(workspace: 9, display: "X", shownInWorkspace: true, workspaceVisible: false) == nil)
 }
 
-@Test func theVisibleWorkspacesStageIsOnAndCurrentAndTheRestAway() {
+@Test func theVisibleWorkspacesStageIsOnAndCurrentStaysOnHome() {
     let stages = twoStages()
     var directions = stages.directions(visible: [1], displays: [display(5, [3, 5, 40, 41, 42])])
     #expect(directions.on == [41])
     #expect(directions.away == [42])
-    #expect(directions.current == ["D": 41])
+    #expect(directions.current.isEmpty)
     directions = stages.directions(visible: [2], displays: [display(41, [3, 5, 40, 41, 42])])
-    #expect(directions.on == [42] && directions.away == [41] && directions.current == ["D": 42])
-    // While the display shows a full-screen app nothing is on, and nothing is made current.
+    #expect(directions.on == [42] && directions.away == [41] && directions.current == ["D": 5])
     directions = stages.directions(visible: [1], displays: [display(90, [3, 5, 40, 41, 42], fullscreen: [90])])
     #expect(directions.on.isEmpty && directions.away == [41, 42] && directions.current.isEmpty)
-    // A visible workspace without a stage: the display goes back to the Dock's Space if it is on one of ring's.
     directions = stages.directions(visible: [9], displays: [display(41, [3, 5, 40, 41, 42])])
     #expect(directions.on.isEmpty && directions.current == ["D": 5])
     directions = stages.directions(visible: [9], displays: [display(3, [3, 5, 40, 41, 42])])
@@ -330,8 +334,8 @@ private func twoStages() -> Stages {
     // Its old Space stays on D, ready for the next workspace there.
     #expect(stages.spare == ["D": 42])
     stages.adopt(created: 60, on: "E", asStageOf: 2)
-    #expect(stages.directions(visible: [1, 2], displays: [d, DisplaySpaces(display: "E", shown: 7, spaces: [.init(id: 7), .init(id: 60)])]).current
-        == ["D": 41, "E": 60])
+    let dirs = stages.directions(visible: [1, 2], displays: [d, DisplaySpaces(display: "E", shown: 7, spaces: [.init(id: 7), .init(id: 60)])])
+    #expect(dirs.on == [41, 60] && dirs.current.isEmpty)
     // Display E is unplugged: macOS hands its Spaces to D, and the workspace is on D too. Nothing has to move.
     stages.update([display(41, [3, 5, 40, 41, 42, 43, 7, 60])])
     #expect(stages.display[60] == "D")

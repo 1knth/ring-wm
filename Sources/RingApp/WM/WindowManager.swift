@@ -85,12 +85,6 @@ final class WindowManager {
     var tidying: ScheduledWork?
     /// Displays the Dock itself took to a workspace's Space, until ring next tells them their current Space.
     var dockStages: Set<String> = []
-    /// The window kept on the Dock's Space rather than on its workspace's: the focused one, once it has had
-    /// focus for a moment. See `settleFocusedWindow`.
-    var homed: UInt32?
-    /// The focused window that is waiting to be moved there, and since when it has had focus.
-    var settling: (window: UInt32, since: TimeInterval)?
-    var settleTimer: ScheduledWork?
     /// The Space every managed window belongs on, as of the last commit.
     var wantedSpaces: [UInt32: UInt64] = [:]
     /// Where each of ring's own border and title bar windows is. See `placeOverlays`.
@@ -164,6 +158,7 @@ final class WindowManager {
     var focusedWindowWentAwayAt: TimeInterval = 0
     /// Focus has to be applied by the next commit whatever was applied before.
     var mustApplyFocus = false
+    var unraisedFocus: UInt32?
     /// The next thing macOS is seen to have focused becomes the tree's focus: after startup, the window the
     /// user was working in.
     var adoptsNextFocus = false
@@ -280,7 +275,6 @@ final class WindowManager {
         heartbeat?.cancel()
         stageCheck?.cancel()
         tidying?.cancel()
-        settleTimer?.cancel()
         retry?.cancel()
         missionControlCheck?.cancel()
         for (pid, app) in agents where app.assignedSpace != nil {

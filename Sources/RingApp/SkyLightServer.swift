@@ -163,7 +163,8 @@ final class SkyLightServer: WindowServer {
     private func facts(_ info: RNWindowInfo) -> ServerFacts {
         ServerFacts(exists: info.exists, pid: info.pid, level: Int(info.level), parentID: info.parentID,
                     isDocument: info.isDocument, isVisible: info.isVisible, isMinimized: info.isMinimized,
-                    isAppHidden: info.isAppHidden, spaceID: info.spaceID,
+                    isAppHidden: info.isAppHidden, isChangingFullscreen: info.isChangingFullscreen,
+                    spaceID: info.spaceID,
                     isOnFullscreenSpace: fullscreenSpaces.contains(info.spaceID),
                     frame: StageGeometry.actual(info.frame),
                     cornerRadius: CGFloat(info.cornerRadius))

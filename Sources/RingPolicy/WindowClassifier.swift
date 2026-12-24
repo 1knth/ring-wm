@@ -21,6 +21,7 @@ public struct ServerFacts: Equatable, Sendable {
     public var isMinimized: Bool
     /// Its app is hidden (Cmd-H).
     public var isAppHidden: Bool
+    public var isChangingFullscreen: Bool
     /// The Space it is on, 0 for none. An inactive tab of a native tab group is on no Space.
     public var spaceID: UInt64
     /// Whether that Space is a macOS full-screen Space.
@@ -29,8 +30,9 @@ public struct ServerFacts: Equatable, Sendable {
     public var cornerRadius: CGFloat?
 
     public init(exists: Bool = true, pid: Int32, level: Int = 0, parentID: UInt32 = 0, isDocument: Bool = true,
-                isVisible: Bool = true, isMinimized: Bool = false, isAppHidden: Bool = false, spaceID: UInt64 = 1,
-                isOnFullscreenSpace: Bool = false, frame: CGRect = .zero, cornerRadius: CGFloat? = nil) {
+                isVisible: Bool = true, isMinimized: Bool = false, isAppHidden: Bool = false,
+                isChangingFullscreen: Bool = false, spaceID: UInt64 = 1, isOnFullscreenSpace: Bool = false,
+                frame: CGRect = .zero, cornerRadius: CGFloat? = nil) {
         self.exists = exists
         self.pid = pid
         self.level = level
@@ -39,6 +41,7 @@ public struct ServerFacts: Equatable, Sendable {
         self.isVisible = isVisible
         self.isMinimized = isMinimized
         self.isAppHidden = isAppHidden
+        self.isChangingFullscreen = isChangingFullscreen
         self.spaceID = spaceID
         self.isOnFullscreenSpace = isOnFullscreenSpace
         self.frame = frame
@@ -121,6 +124,7 @@ public enum WindowClassifier {
               managedLevels.contains(facts.level) else { return .absent }
         if facts.isMinimized { return .suspended(.minimized) }
         if facts.isAppHidden { return .suspended(.appHidden) }
+        if facts.isChangingFullscreen { return .present }
         guard facts.isVisible else { return facts.spaceID == 0 ? .offSpace : .absent }
         // Shown but on no Space: on its way between two Spaces, where a move leaves it for a moment. It is
         // still a window to manage; taking it for gone would throw it out of the layout on every switch.

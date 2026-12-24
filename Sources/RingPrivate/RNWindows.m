@@ -45,6 +45,7 @@ static void derive(RNWindowInfo *info)
     info->isVisible = shown;
     info->isMinimized = rn_is_minimized(info->attributes, info->tags);
     info->isAppHidden = rn_is_app_hidden(info->attributes, info->tags);
+    info->isChangingFullscreen = !shown && (info->tags & RNTagChangingFullscreen);
     info->isDocument = rn_is_document(info->parentID, info->tags);
     bool notShownOtherwise = !shown && !info->isMinimized && !info->isAppHidden && !info->isOrderedIn;
     info->isOrderedOut = notShownOtherwise && info->spaceID != 0;
