@@ -106,6 +106,8 @@ protocol WindowServer: AnyObject {
     /// The process the desktop belongs to (the Finder), 0 if it is not running. With it in front and none of
     /// its windows key, the keyboard is the desktop's.
     func desktopPID() -> Int32
+    func dockPID() -> Int32?
+    func restartDock()
 
     /// Sends input to one window's app and to nothing else: the pointer, the front app and the key window
     /// stay as they are, wherever the window is. False when this macOS lacks what that takes.
