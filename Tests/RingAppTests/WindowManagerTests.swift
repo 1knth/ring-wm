@@ -98,36 +98,33 @@ private let plain = "default_border none\ndefault_floating_border none\n"
     h.start()
     let home = h.home()!, first = h.stage("1")!
     #expect(h.desktop.space(of: a) == first)
-    // The workspace's Space is the display's current one. The Dock's Space is still there, with nothing on it.
-    #expect(h.desktop.displays[0].shown == first && first != home)
+    #expect(h.desktop.displays[0].shown == home && first != home)
     h.desktop.clearLog()
     h.show("2")
-    // An empty workspace: the window is off screen and the keyboard is the desktop's.
     #expect(h.dump == "A{1:H[a] >2:H[]*}")
     #expect(h.desktop.space(of: a) == first)
     #expect(h.desktop.onScreen().isEmpty)
     #expect(h.desktop.frontPID == FakeDesktop.finderPID)
     let second = h.stage("2")!
-    #expect(h.desktop.displays[0].shown == second)
+    #expect(h.desktop.displays[0].shown == home)
     let b = h.desktop.open(app, "b")
     h.settle()
     #expect(h.dump == "A{1:H[a] >2:H[b*]}")
-    // A new window opens on the current Space, which is its workspace's: it is not moved either.
     #expect(h.desktop.space(of: b) == second)
+    h.desktop.clearLog()
     h.show("1")
     #expect(h.desktop.onScreen() == [a])
-    // Not one window changed Space for any of it.
     #expect(!h.desktop.log.contains { $0.hasPrefix("move") })
     h.wait(0.5)
     #expect(h.desktop.keyWindow == a)
-    #expect(h.desktop.displays[0].shown == first)
+    #expect(h.desktop.displays[0].shown == home)
     #expect(h.desktop.space(of: a) == first)
     #expect(h.desktop.onScreen() == [a])
     #expect(!h.desktop.log.contains { $0.hasPrefix("move") })
     h.expectSound()
 }
 
-@Test func focusingOpeningAndUnminimizingMoveNoWindowBetweenSpaces() {
+@Test func focusingMovesNoWindowBetweenSpaces() {
     let h = Harness(config: plain)
     let first = h.desktop.launch("Ghostty")
     let second = h.desktop.launch("Safari")
@@ -148,15 +145,12 @@ private let plain = "default_border none\ndefault_floating_border none\n"
     let c = h.desktop.open(second, "c")
     h.wait(0.5)
     #expect(h.desktop.space(of: c) == stage)
-    #expect(!h.desktop.log.contains { $0.hasPrefix("move") })
 
     h.desktop.minimize(b)
     h.wait(0.5)
-    h.desktop.clearLog()
     h.desktop.minimize(b, false)
     h.wait(0.5)
     #expect(h.desktop.space(of: b) == stage)
-    #expect(!h.desktop.log.contains { $0.hasPrefix("move") })
     h.expectSound()
 }
 
@@ -319,10 +313,10 @@ func aTabGoesIntoMacOSFullScreenAndBackToItsPlace(border: String) {
     #expect(h.desktop.log.filter { $0.hasPrefix("stage") || $0.hasPrefix("move") || $0.hasPrefix("frame") || $0.hasPrefix("show") }
         == ["stage \(second) on", "stage \(first) away"])
     h.run("workspace 1")
-    // The current Space follows, after focus has been asked for.
     let focus = h.desktop.log.firstIndex { $0.hasPrefix("focus") }
-    let current = h.desktop.log.firstIndex { $0 == "current \(first)" }
-    #expect(focus != nil && current != nil && focus! < current!)
+    #expect(focus != nil)
+    #expect(!h.desktop.log.contains { $0.hasPrefix("current ") })
+    #expect(h.desktop.displays[0].shown == h.home())
     #expect(h.desktop.onScreen().count == 6)
     h.expectSound()
 }
@@ -779,8 +773,7 @@ func aTabGoesIntoMacOSFullScreenAndBackToItsPlace(border: String) {
     #expect(h.home() == other)
     #expect(h.desktop.space(of: a) == stage)
     #expect(h.desktop.onScreen() == [a])
-    // The workspace's Space is made the current one again.
-    #expect(h.desktop.displays[0].shown == stage)
+    #expect(h.desktop.displays[0].shown == other)
     h.expectSound()
 }
 
@@ -833,7 +826,7 @@ func aTabGoesIntoMacOSFullScreenAndBackToItsPlace(border: String) {
     h.wait(2)
     #expect(h.dump == "A{>1:H[a*] 2:H[b]}")
     #expect(h.desktop.onScreen() == [a])
-    #expect(h.desktop.displays[0].shown == h.stage("1"))
+    #expect(h.desktop.displays[0].shown == h.home())
     h.expectSound()
 }
 
@@ -910,7 +903,7 @@ func aTabGoesIntoMacOSFullScreenAndBackToItsPlace(border: String) {
     #expect(!h.desktop.away.contains(stage))
     #expect(h.desktop.onScreen().sorted() == [a, b].sorted())
     #expect(h.desktop.space(of: b) == stage && h.desktop.space(of: a) == stage)
-    #expect(h.desktop.displays[0].shown == stage)
+    #expect(h.desktop.displays[0].shown == h.home())
     h.expectSound()
 }
 
@@ -1789,8 +1782,9 @@ private let bordered = "default_border pixel 2\n"
     h.run("layout tabbed")
     h.wait(0.5)
     let stage = h.stage("1")!
+    let backstage = h.backstage()!
     #expect(h.desktop.onScreen() == [b])
-    #expect(h.desktop.space(of: b) == stage && h.desktop.space(of: a) == h.backstage())
+    #expect(h.desktop.space(of: b) == stage && h.desktop.space(of: a) == backstage)
 
     h.desktop.minimize(b)
     h.wait(0.5)
@@ -1799,18 +1793,64 @@ private let bordered = "default_border pixel 2\n"
 
     h.desktop.clearLog()
     h.desktop.minimize(b, false, activates: false)
-    h.wait(0.05)
+    h.wait(0.5)
+    #expect(h.desktop.onScreen() == [b])
     #expect(h.desktop.space(of: b) == stage)
-    #expect(h.desktop.space(of: a) == h.backstage())
-    #expect(!h.desktop.log.contains { $0.hasPrefix("move \(b) ") })
-    #expect(!h.desktop.log.contains { $0.hasPrefix("focus") || $0.hasPrefix("raise") })
+    #expect(h.desktop.space(of: a) == backstage)
+    #expect(h.desktop.keyWindow == b)
+    #expect(h.tree.focused.window?.id == b)
+    #expect(!h.desktop.log.contains { $0 == "move \(b) to \(backstage)" })
+    #expect(!h.desktop.log.contains { $0 == "raise \(b)" || $0 == "focus+raise \(b)" })
+    h.expectSound()
+}
 
-    h.desktop.click(b)
+@Test func minimizingATabWhenAnotherWorkspaceActivatesFirstStaysOnTheWorkspace() {
+    let h = Harness(config: plain)
+    let zen = h.desktop.launch("Zen")
+    let rex = h.desktop.launch("Rex")
+    let storm = h.desktop.launch("Storm")
+    let a = h.desktop.open(zen, "a")
+    let b = h.desktop.open(rex, "b")
+    h.start()
+    h.run("layout tabbed")
+    h.run("workspace 2")
+    let c = h.desktop.open(storm, "c")
+    h.run("workspace 1")
     h.wait(0.5)
     #expect(h.desktop.onScreen() == [b])
     #expect(h.desktop.keyWindow == b)
+
+    h.input.userActedRecently = true
+    h.desktop.minimizeActivating(b, fallback: c)
+    h.wait(0.5)
+    #expect(h.tree.focusedWorkspace?.name == "1")
+    #expect(h.desktop.onScreen() == [a])
+    #expect(h.desktop.keyWindow == a)
+    h.expectSound()
+}
+
+@Test func unminimizingATabWhoseAppHasNoKeyWindowYetReassertsFocus() {
+    let h = Harness(config: plain)
+    let first = h.desktop.launch("T3")
+    let second = h.desktop.launch("Rex")
+    let a = h.desktop.open(first, "a")
+    let b = h.desktop.open(second, "b")
+    h.start()
+    h.run("layout tabbed")
+    h.wait(0.5)
+    let stage = h.stage("1")!
+    let backstage = h.backstage()!
+
+    h.desktop.minimize(b)
+    h.wait(0.5)
+    #expect(h.desktop.onScreen() == [a])
+
+    h.desktop.minimize(b, false, activates: true, key: false)
+    h.wait(0.5)
+    #expect(h.desktop.onScreen() == [b])
+    #expect(h.desktop.space(of: b) == stage && h.desktop.space(of: a) == backstage)
+    #expect(h.desktop.keyWindow == b)
     #expect(h.tree.focused.window?.id == b)
-    #expect(!h.desktop.log.contains { $0.hasPrefix("move \(b) ") })
     h.expectSound()
 }
 

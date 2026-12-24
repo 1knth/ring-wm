@@ -496,8 +496,14 @@ extension WindowManager {
             ledger.invalidate(record.id)
         }
         if reason == .minimized, takesFocus, tree.focused === kept.con {
-            handledFocus = .some(record.id)
-            pendingFocus = (record.id, scheduler.now)
+            if adoptFloatingFrame {
+                if server.frontPID() == record.pid {
+                    handledFocus = .some(record.id)
+                    pendingFocus = (record.id, scheduler.now)
+                } else {
+                    unraisedFocus = record.id
+                }
+            }
             scheduleFocusCheck()
         }
     }

@@ -41,14 +41,16 @@ import Testing
     h.wait(0.5)
 
     let strandedStages = h.wm.stages
+    let stage2 = try #require(h.stage("2"))
     #expect(!h.desktop.made.isEmpty)
-    #expect(h.desktop.displays[0].shown != 1)
 
     let stateURL = FileManager.default.temporaryDirectory.appendingPathComponent("ring-watchdog-test-\(UUID().uuidString).json")
     try Data("{}".utf8).write(to: stateURL)
     defer { try? FileManager.default.removeItem(at: stateURL) }
 
     h.wm.stop()
+    h.desktop.server.setCurrentSpace(stage2, forDisplay: "A")
+    #expect(h.desktop.displays[0].shown == stage2)
     h.desktop.clearLog()
 
     var recovered = false

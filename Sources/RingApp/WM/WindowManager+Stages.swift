@@ -234,6 +234,10 @@ extension WindowManager {
                 scheduleStageCheck()
                 continue
             }
+            if let window = lastRender?.focusedWindow, let pid = records[window]?.pid,
+               lastRender?.placement(of: window)?.outputUUID.flatMap({ spaceKeys[$0] }) == key {
+                server.setFrontApp(pid, ofSpace: space)
+            }
             server.setCurrentSpace(space, forDisplay: key)
             dockStages.remove(key)
             claimed[key] = (space, scheduler.now)

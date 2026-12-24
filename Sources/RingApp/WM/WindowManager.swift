@@ -158,6 +158,7 @@ final class WindowManager {
     var focusedWindowWentAwayAt: TimeInterval = 0
     /// Focus has to be applied by the next commit whatever was applied before.
     var mustApplyFocus = false
+    var unraisedFocus: UInt32?
     /// The next thing macOS is seen to have focused becomes the tree's focus: after startup, the window the
     /// user was working in.
     var adoptsNextFocus = false

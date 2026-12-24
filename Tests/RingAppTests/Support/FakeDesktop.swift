@@ -369,7 +369,7 @@ final class FakeDesktop {
         emit(.titleChanged(id, title: title))
     }
 
-    func minimize(_ id: UInt32, _ minimized: Bool = true, activates: Bool = true) {
+    func minimize(_ id: UInt32, _ minimized: Bool = true, activates: Bool = true, key: Bool = true) {
         guard let window = windows[id] else { return }
         windows[id]?.minimized = minimized
         if minimized, apps[window.pid]?.keyWindow == id {
@@ -377,7 +377,7 @@ final class FakeDesktop {
         } else if !minimized {
             if let display = displayIndex(ofSpace: window.space) ?? Optional(0) { windows[id]?.space = displays[display].shown }
             if activates {
-                apps[window.pid]?.keyWindow = id
+                apps[window.pid]?.keyWindow = key ? id : nil
                 activate(window.pid)
                 order.removeAll { $0 == id }
                 order.insert(id, at: 0)
@@ -385,6 +385,15 @@ final class FakeDesktop {
         }
         windowsChanged(window.pid)
         if activates || minimized { focusChanged(frontPID) }
+    }
+
+    func minimizeActivating(_ id: UInt32, fallback: UInt32) {
+        guard let window = windows[id], let other = windows[fallback] else { return }
+        windows[id]?.minimized = true
+        if apps[window.pid]?.keyWindow == id { apps[window.pid]?.keyWindow = nil }
+        activate(other.pid)
+        apps[other.pid]?.keyWindow = fallback
+        emit(.focusChanged(pid: other.pid, window: fallback))
     }
 
     /// An app takes a window off screen without closing it.
@@ -527,7 +536,7 @@ final class FakeDesktop {
         scheduler.after(Self.fullscreenStep) { [weak self] in
             guard let self, let asking = self.windows[id] else { return }
             let dock = self.displays[display].dock ?? self.displays[display].shown
-            guard !self.refusesFullscreen, asking.space == dock, !self.made.contains(dock) else {
+            guard !self.refusesFullscreen, asking.space == dock, self.displays[display].shown == dock, !self.made.contains(dock) else {
                 self.record("fullscreen refused \(id)")
                 self.endFullscreenChange(id, frame: window.frame)
                 return
