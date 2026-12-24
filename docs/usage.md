@@ -4,7 +4,7 @@
 
 ## Installation and permissions
 
-1. Install `ring.app` into `/Applications/ring.app` (see [Quick Start](../README.md#quick-start) or [docs/development.md](development.md#local-code-signing-and-reinstalling)).
+1. Install `ring.app` into `/Applications/ring.app` (see [Getting Started](../README.md#getting-started) or [docs/development.md](development.md#local-code-signing-and-reinstalling)).
 2. Optional: symlink the CLI binaries into your `PATH`:
 
    ```sh

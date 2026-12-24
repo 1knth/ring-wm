@@ -33,14 +33,55 @@ Measured on an **Apple M2 MacBook Air (macOS 15.7.7)** against upstream Dinky `0
 - **60 Hz frame budget**: a single display refresh is `16.7 ms` (`8.3 ms` at 120 Hz). `ring` completes 2-window and 6-window workspace switches inside a single frame.
 - **Measurement notes**: CLI query (`1.97 ms` median over 40 runs; full `get_tree` is `2.13 ms`), idle memory (`11.97 MB` footprint / `7.27 MB` RSS, `0.00/s` package-idle wakeups), and the 150-window `Release -O` microbenchmark (`188.3 µs`) were measured live on installed `ring` (`5c7fb2f`). \*Live desktop window timings come from the M2 `stages-2` `wmbench` capture taken before PR #2 slimmed `ring`'s AX open/close paths, so current `main` is at least as fast on switches and faster on open/close. †150-window microbenchmark baselines use `dinky/main` (`5dfcaca`) and AeroSpace `v0.19.2-Beta` compiled in `Release -O` on Swift 6.1.2.
 
-## Quick Start
+## Getting Started
 
-### Requirements
+Needs macOS 15.0 or later, on Apple silicon or Intel. Quit any other tiling window manager first.
 
-- macOS 15.0 or later
-- Xcode / Swift 6 toolchain (for building from source)
+### Install
 
-### Build and install
+1. Download the DMG from the [latest release](https://github.com/1knth/ring-wm/releases/latest), open it and drag **ring** into **Applications**.
+2. Eject the DMG, so only one copy of `ring.app` is on your system.
+3. Open ring. The release is not notarized by Apple, so macOS blocks the first launch: go to **System Settings → Privacy & Security**, click **Open Anyway** and confirm.
+4. Grant **Accessibility** access when asked, in **System Settings → Privacy & Security → Accessibility**.
+
+### First keys
+
+Your windows now tile themselves. The default modifier is Option (`⌥`):
+
+| Keys | What they do |
+| --- | --- |
+| `⌥ Return` | Open Terminal |
+| `⌥ H` `J` `K` `L` or `⌥` arrows | Focus the window to the left, below, above or right |
+| `⌥ ⇧ H` `J` `K` `L` or `⌥ ⇧` arrows | Move the window |
+| `⌥ 1` to `⌥ 0` | Switch to workspace 1 to 10 |
+| `⌥ ⇧ 1` to `⌥ ⇧ 0` | Send the window to a workspace |
+| `⌥ F` | Toggle fullscreen |
+| `⌥ ⇧ Space` | Float or tile the window |
+| `⌥ ⇧ Q` | Close the window |
+| `⌥ ⇧ E` | Exit ring and put windows back where they were |
+
+The rest are in the [usage guide](docs/usage.md#default-keybindings).
+
+### Make it yours
+
+On first launch, `ring` writes a starter config to `~/.config/ring/config`, in i3's format. Edit it, then press `⌥ ⇧ C` to reload. To start ring at login, add:
+
+```conf
+start_at_login yes
+```
+
+For the command line, link the bundled tools into a directory on your `PATH` and check your setup:
+
+```sh
+mkdir -p ~/.local/bin
+ln -sf /Applications/ring.app/Contents/MacOS/ring ~/.local/bin/ring
+ln -sf /Applications/ring.app/Contents/MacOS/ring-msg ~/.local/bin/ring-msg
+ring doctor
+```
+
+### Build from source
+
+Needs Xcode with the Swift 6 toolchain.
 
 ```sh
 # Build a local arm64/native release bundle (set UNIVERSAL=1 for arm64 + x86_64)
@@ -55,20 +96,12 @@ ln -sf /Applications/ring.app/Contents/MacOS/ring-msg ~/.local/bin/ring-msg
 
 > **Tip:** To keep macOS Accessibility permissions across rebuilds, create a self-signed code-signing certificate named `Ring Local Signing` in your login keychain. `scripts/bundle.sh` automatically signs with it when present. See [docs/development.md](docs/development.md#local-code-signing-and-reinstalling) for details.
 
-### First run
-
-1. Open `/Applications/ring.app` (or run `ring`).
-2. Grant **Accessibility** access when prompted in **System Settings → Privacy & Security → Accessibility**.
-3. On first launch, `ring` creates `~/.config/ring/config` with an i3-style starter configuration (`Mod1` = Option, `Mod4` = Command).
-4. Verify your setup:
-
-```sh
-ring doctor
-ring -C
-```
-
 ## Documentation
 
 - **[Usage Guide](docs/usage.md)** — configuration, keybindings, ring-specific directives, CLI & `ring-msg`, IPC, and troubleshooting.
 - **[Development Guide](docs/development.md)** — architecture, module map, building, running headless/live/soak tests, local signing, and debugging.
 - **[Contributing](CONTRIBUTING.md)** — code style, testing requirements, PR workflow, and macOS/SIP design rules.
+
+## License
+
+[MIT](LICENSE). Portions come from [Dinky](https://github.com/mikker/Dinky), also MIT.
