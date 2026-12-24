@@ -61,6 +61,8 @@ public enum CommandLineTool {
         case "--get-socketpath":
             print(IPCSocketPath.resolve())
             return 0
+        case "--watchdog":
+            return Watchdog.run(arguments: rest)
         case "doctor":
             return Doctor.run(configPath: configPath ?? optionValue("-c", in: rest))
         case "msg":

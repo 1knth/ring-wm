@@ -141,6 +141,7 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
     private var statusItem: StatusItem!
     private var borderCustomizer: BorderCustomizer?
     private var displayMonitor: DisplayMonitor?
+    private var watchdog: WatchdogClient?
     private var observers: [NSObjectProtocol] = []
     private var signals: [DispatchSourceSignal] = []
     private var pendingSave: ScheduledWork?
@@ -253,7 +254,9 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
             statusItem.refresh()
         }
         if !server.start() { Log.warn("WindowServer notifications are not available; windows are found by looking only") }
+        watchdog = WatchdogClient(statePath: stateFile.url.path, stages: wm.stages)
         wm.start(restored: initial ? restoredState() : nil)
+        watchdog?.update(stages: wm.stages)
         keepTap()
         watchTheSystem()
         let startAtLogin = loaded.config.startAtLogin
@@ -311,6 +314,7 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         }
         wm.onTreeEvents = { [unowned self] events in self.relay.relay(events) }
         wm.onCommit = { [unowned self] in
+            self.watchdog?.update(stages: self.wm.stages)
             self.scheduleStatusRefresh()
             self.scheduleSave()
             Trace.mark("menu")
@@ -549,6 +553,8 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
     private func handOver(change: String) {
         guard beginShutDown(change) else { return }
         save()
+        watchdog?.disarm()
+        watchdog = nil
         wm.stop()
         input.stop()
         overlays.removeAll()
@@ -574,6 +580,8 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         server.stop()
         ipc.stop()
         wm.release { [unowned self] in
+            self.watchdog?.disarm()
+            self.watchdog = nil
             self.accessibility.stop()
             self.tearDown()
             self.isShuttingDown = false
