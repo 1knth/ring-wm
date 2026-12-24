@@ -1726,10 +1726,56 @@ private let bordered = "default_border pixel 2\n"
     h.desktop.minimize(a)
     h.wait(0.5)
     #expect(h.dump == "A{>1:H[b*]}")
+    h.desktop.clearLog()
     h.desktop.minimize(a, false)
     h.wait(0.5)
     #expect(h.con(a).floating == .userOn && h.con(a).floatingWrapper?.rect == rect)
+    #expect(!h.desktop.log.contains { $0 == "raise \(a)" || $0 == "focus+raise \(a)" || $0.hasPrefix("frame \(a) ") })
     _ = b
+    h.expectSound()
+}
+
+@Test func unminimizingAFocusedFloatingWindowDoesNotRaiseOrRewriteItsFrame() {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Ghostty")
+    let other = h.desktop.launch("Safari")
+    let a = h.desktop.open(app, "a")
+    let b = h.desktop.open(other, "b")
+    h.start()
+    h.run("[title=\"^b$\"] floating enable, resize set 600 400, move position 120 140")
+    h.wait(0.5)
+    let expected = h.desktop.frame(of: b)
+    h.desktop.minimize(b)
+    h.wait(0.5)
+    h.desktop.clearLog()
+    h.desktop.minimize(b, false)
+    h.wait(0.5)
+    #expect(h.con(b).floating == .userOn)
+    #expect(h.desktop.frame(of: b) == expected)
+    #expect(!h.desktop.log.contains { $0 == "raise \(b)" || $0 == "focus+raise \(b)" || $0.hasPrefix("frame \(b) ") })
+    _ = a
+    h.expectSound()
+}
+
+@Test func aMinimizedFloatingWindowStaysParkedAcrossATransientHiddenFrame() {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    let b = h.desktop.open(app, "b")
+    h.start()
+    h.run("[title=\"^b$\"] floating enable, resize set 500 320, move position 150 160")
+    h.wait(0.5)
+    let expected = h.desktop.frame(of: b)
+    h.desktop.minimize(b)
+    h.wait(0.5)
+    h.desktop.orderOut(b)
+    h.desktop.minimize(b, false)
+    h.wait(0.05)
+    h.desktop.orderIn(b)
+    h.wait(0.5)
+    #expect(h.con(b).floating == .userOn)
+    #expect(h.desktop.frame(of: b) == expected)
+    _ = a
     h.expectSound()
 }
 

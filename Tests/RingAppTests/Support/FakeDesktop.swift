@@ -393,6 +393,12 @@ final class FakeDesktop {
         windowsChanged(window.pid)
     }
 
+    func orderIn(_ id: UInt32) {
+        guard let window = windows[id] else { return }
+        windows[id]?.orderedIn = true
+        windowsChanged(window.pid)
+    }
+
     /// The user clicks in a window.
     func click(_ id: UInt32) {
         guard let window = windows[id] else { return }
