@@ -20,20 +20,25 @@ SIGN_FLAGS="${SIGN_FLAGS:-}"  # release packaging adds --options runtime --times
 CONFIG=release
 [[ "${1:-}" == "--debug" ]] && CONFIG=debug
 
-BUILD_FLAGS=(-c "$CONFIG")
-if [[ "$CONFIG" == release && "${UNIVERSAL:-1}" == 1 ]]; then
-  BUILD_FLAGS+=(--arch arm64 --arch x86_64)
-fi
-swift build "${BUILD_FLAGS[@]}" --product ring
-# ring-msg is `ring msg` as a small program of its own, for scripts and bars.
-swift build "${BUILD_FLAGS[@]}" --product ring-msg
+ARCHS=("$(uname -m)")
+[[ "$CONFIG" == release && "${UNIVERSAL:-1}" == 1 ]] && ARCHS=(arm64 x86_64)
+RING_BINARIES=()
+RING_MSG_BINARIES=()
+for arch in "${ARCHS[@]}"; do
+  BUILD_FLAGS=(-c "$CONFIG" --triple "$arch-apple-macosx15.0")
+  swift build "${BUILD_FLAGS[@]}" --product ring
+  # ring-msg is `ring msg` as a small program of its own, for scripts and bars.
+  swift build "${BUILD_FLAGS[@]}" --product ring-msg
+  BIN="$(swift build "${BUILD_FLAGS[@]}" --show-bin-path)"
+  RING_BINARIES+=("$BIN/ring")
+  RING_MSG_BINARIES+=("$BIN/ring-msg")
+done
 
 APP=build/ring.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-BIN="$(swift build "${BUILD_FLAGS[@]}" --show-bin-path)"
-cp "$BIN/ring" "$APP/Contents/MacOS/ring"
-cp "$BIN/ring-msg" "$APP/Contents/MacOS/ring-msg"
+lipo -create "${RING_BINARIES[@]}" -output "$APP/Contents/MacOS/ring"
+lipo -create "${RING_MSG_BINARIES[@]}" -output "$APP/Contents/MacOS/ring-msg"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 plutil -replace CFBundleShortVersionString -string "$VERSION" "$APP/Contents/Info.plist"
 plutil -replace CFBundleVersion -string "$BUILD" "$APP/Contents/Info.plist"

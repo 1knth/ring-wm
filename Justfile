@@ -40,3 +40,7 @@ install: bundle
 # Build, sign with Developer ID, notarize, staple and zip into dist/.
 package version:
     scripts/package-release.sh {{quote(version)}}
+
+# Build a universal dist/Ring-X.Y.dmg with the local signing identity, without notarizing.
+dmg version:
+    scripts/package-dmg.sh {{quote(version)}}

@@ -52,6 +52,7 @@ Application & Binaries
 | Build local release bundle (native arch) | — | `UNIVERSAL=0 scripts/bundle.sh` |
 | Build universal release bundle | `just bundle` | `scripts/bundle.sh` |
 | Build + notarize release zip | `just package 0.1` | `scripts/package-release.sh 0.1` |
+| Build unnotarized universal DMG | `just dmg 0.2` | `scripts/package-dmg.sh 0.2` |
 
 Run a single test quickly:
 
