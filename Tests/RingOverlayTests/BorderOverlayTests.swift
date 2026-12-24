@@ -164,37 +164,6 @@ private func makeOverlay(levels: [CGWindowID: Int] = [1: 0, 2: 0, 3: 0, 4: 0]) -
 }
 
 @MainActor
-@Test func oneRingAtATimeIsHeldAboveItsTarget() {
-    let (overlay, _) = makeOverlay()
-    defer { overlay.removeAll() }
-    overlay.update([ring(1, frameA, stacking: .above), ring(2, frameB, stacking: .above), ring(3, frameC, stacking: .below)])
-    let levels = { [1, 2, 3].map { overlay.panel(for: $0)?.level.rawValue } }
-    overlay.holdAbove(1)
-    #expect(levels() == [1, 0, 0])
-    overlay.holdAbove(2)
-    #expect(levels() == [0, 1, 0])
-    overlay.holdAbove(3)
-    #expect(levels() == [0, 0, 0])
-    overlay.holdAbove(1)
-    overlay.holdAbove(nil)
-    #expect(levels() == [0, 0, 0])
-}
-
-@MainActor
-@Test func restackLeavesTheRingOfAHiddenWindowDown() {
-    let (overlay, _) = makeOverlay()
-    defer { overlay.removeAll() }
-    var spec = ring(1, frameA)
-    overlay.update([spec])
-    spec.isOnScreen = false
-    overlay.update([spec])
-    overlay.hideAll()
-    overlay.showAll()
-    overlay.restack(1)
-    #expect(!overlay.isShown(1))
-}
-
-@MainActor
 @Test func fastPathMovesWithoutRedrawingOrReordering() throws {
     let (overlay, server) = makeOverlay()
     defer { overlay.removeAll() }

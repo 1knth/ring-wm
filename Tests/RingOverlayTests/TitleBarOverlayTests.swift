@@ -187,20 +187,6 @@ private let frame2 = CGRect(x: 500, y: 50, width: 200, height: 60)
 }
 
 @MainActor
-@Test func restackLeavesTheBarOfAHiddenWindowDown() {
-    let (overlay, _) = makeOverlay()
-    defer { overlay.removeAll() }
-    var spec = tabbedBar(1, frame1)
-    overlay.update([spec])
-    spec.isOnScreen = false
-    overlay.update([spec])
-    overlay.hideAll()
-    overlay.showAll()
-    overlay.restack(5)
-    #expect(!overlay.isShown(1))
-}
-
-@MainActor
 @Test func barsWithUnusableFramesAreAbsent() {
     let (overlay, _) = makeOverlay()
     defer { overlay.removeAll() }

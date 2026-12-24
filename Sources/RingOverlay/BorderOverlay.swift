@@ -8,8 +8,9 @@ import AppKit
 /// missing from the set is removed. While the user drags a window, `move(_:to:)` follows it
 /// without any redrawing or reordering.
 ///
-/// Every panel is transparent inside the ring, ignores the mouse so clicks reach the window
-/// underneath, and is stacked directly below (or above) its target.
+/// Every panel covers its target's frame grown by the border widths, is transparent inside the
+/// ring, ignores the mouse so clicks reach the window underneath, and is stacked directly below
+/// (or above) its target at the target's window level.
 ///
 /// All methods must be called on the main thread.
 @MainActor
@@ -40,7 +41,6 @@ public final class BorderOverlay {
 
     private let panels: OverlayPanels<RingView>
     private var entries: [CGWindowID: Entry] = [:]
-    private var heldAbove: CGWindowID?
 
     /// Whether `hideAll()` hid the rings. Updates while hidden keep the rings current without
     /// showing them; `showAll()` puts them back.
@@ -96,7 +96,8 @@ public final class BorderOverlay {
 
     /// Shows exactly the given rings.
     ///
-    /// A spec with nothing to show counts as absent. When several specs name the same window, the
+    /// A spec without any edge of positive width, or with a frame that is empty or not finite,
+    /// has nothing to show and counts as absent. When several specs name the same window, the
     /// last one wins.
     ///
     /// - Parameter restack: Re-assert the stacking of every ring against its target. Without it,
@@ -163,16 +164,8 @@ public final class BorderOverlay {
     /// Orders a window's ring directly below or above it again, for when the window was raised.
     public func restack(_ windowNumber: CGWindowID) {
         assertMainThread()
-        guard let slot = entries[windowNumber]?.slot, slot.isShown else { return }
-        stack([slot])
-    }
-
-    public func holdAbove(_ windowNumber: CGWindowID?) {
-        assertMainThread()
-        if let heldAbove { restack(heldAbove) }
-        heldAbove = windowNumber
-        guard let windowNumber, let slot = entries[windowNumber]?.slot, slot.stacking == .above else { return }
-        slot.panel.level = NSWindow.Level(rawValue: slot.panel.level.rawValue + 1)
+        guard !isHidden, let entry = entries[windowNumber] else { return }
+        stack([entry.slot])
     }
 
     /// Takes down every ring and closes all panels, for when the overlay is disabled.

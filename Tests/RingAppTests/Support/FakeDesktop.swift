@@ -45,7 +45,6 @@ final class FakeDesktop {
         var parentID: UInt32 = 0
         var isDocument = true
         var orderedIn = true
-        var changingFullscreen = false
         var minimized = false
         var role = "AXWindow"
         var canBecomeKey = true
@@ -59,7 +58,9 @@ final class FakeDesktop {
         /// Windows with the same group are tabs of one native tab group.
         var tabGroup: Int?
         var askedAboutByAccessibility = true
+        /// The Space the window was on before it went to a full-screen Space, and the one the Dock was on.
         var spaceBeforeFullscreen: UInt64?
+        var dockSpaceBeforeFullscreen: UInt64?
     }
 
     static let finderPID: Int32 = 1
@@ -190,8 +191,7 @@ final class FakeDesktop {
         return ServerFacts(exists: true, pid: window.pid, level: window.level, parentID: window.parentID,
                            isDocument: window.isDocument,
                            isVisible: window.orderedIn && !window.minimized && !app.hidden,
-                           isMinimized: window.minimized, isAppHidden: app.hidden,
-                           isChangingFullscreen: window.changingFullscreen, spaceID: window.space,
+                           isMinimized: window.minimized, isAppHidden: app.hidden, spaceID: window.space,
                            isOnFullscreenSpace: kind == .fullscreen, frame: window.frame)
     }
 
@@ -398,7 +398,6 @@ final class FakeDesktop {
         activate(window.pid)
         order.removeAll { $0 == id }
         order.insert(id, at: 0)
-        emit(.windowReordered(id))
         focusChanged(window.pid)
     }
 
@@ -485,70 +484,42 @@ final class FakeDesktop {
         emit(.windowsChanged)
     }
 
-    static let fullscreenStep: TimeInterval = 0.015
-    static let fullscreenAnimation: TimeInterval = 0.4
-    var refusesFullscreen = false
-
-    private func beginFullscreenChange(_ id: UInt32) {
-        guard let window = windows[id] else { return }
-        windows[id]?.orderedIn = false
-        windows[id]?.changingFullscreen = true
-        windowsChanged(window.pid)
-    }
-
-    private func endFullscreenChange(_ id: UInt32, frame: CGRect) {
-        guard let window = windows[id] else { return }
-        windows[id]?.orderedIn = true
-        windows[id]?.changingFullscreen = false
-        setFrame(id, frame)
-        windowsChanged(window.pid)
-    }
-
     /// A window asks for macOS full screen: its green button, the menu, or the app itself. macOS grants it only
     /// from the Space the Dock is on (measured on macOS 15.7.7) and says nothing when it does not.
-    func enterNativeFullscreen(_ id: UInt32) {
-        guard let window = windows[id], let display = displayIndex(ofSpace: window.space) else { return }
-        beginFullscreenChange(id)
-        setFrame(id, displays[display].frame)
-        scheduler.after(Self.fullscreenStep) { [weak self] in
-            guard let self, let asking = self.windows[id] else { return }
-            let dock = self.displays[display].dock ?? self.displays[display].shown
-            guard !self.refusesFullscreen, asking.space == dock, !self.made.contains(dock) else {
-                self.record("fullscreen refused \(id)")
-                self.endFullscreenChange(id, frame: window.frame)
-                return
-            }
-            let fullscreen = self.addSpace(display: display, kind: .fullscreen)
-            self.windows[id]?.spaceBeforeFullscreen = dock
-            self.windows[id]?.space = fullscreen
-            self.windowsChanged(window.pid)
-            self.finishFullscreenChange(id, display: display, dockGoesTo: fullscreen, frame: self.displays[display].frame)
+    @discardableResult func enterNativeFullscreen(_ id: UInt32) -> Bool {
+        guard let window = windows[id], let display = displayIndex(ofSpace: window.space) else { return false }
+        guard window.space == displays[display].dock ?? displays[display].shown, !made.contains(window.space) else {
+            record("fullscreen refused \(id)")
+            return false
         }
+        nextSpace += 1
+        displays[display].spaces.append(SpaceEntry(id: nextSpace, kind: .fullscreen))
+        windows[id]?.spaceBeforeFullscreen = window.space
+        windows[id]?.dockSpaceBeforeFullscreen = displays[display].dock ?? displays[display].shown
+        windows[id]?.space = nextSpace
+        windows[id]?.frame = displays[display].frame
+        dockGoes(to: nextSpace, display: display)
+        emit(.spacesChanged)
+        windowsChanged(window.pid)
+        return true
     }
 
     func exitNativeFullscreen(_ id: UInt32, restoredFrame: CGRect) {
         guard let window = windows[id], let display = displayIndex(ofSpace: window.space),
               let before = window.spaceBeforeFullscreen else { return }
-        let desktop = displayIndex(ofSpace: before) == display ? before : displays[display].spaces[0].id
-        beginFullscreenChange(id)
-        scheduler.after(Self.fullscreenStep) { [weak self] in
-            guard let self else { return }
-            self.windows[id]?.space = desktop
-            self.windows[id]?.spaceBeforeFullscreen = nil
-            self.windowsChanged(window.pid)
-            self.finishFullscreenChange(id, display: display, dockGoesTo: desktop, removing: window.space, frame: restoredFrame)
-        }
-    }
-
-    private func finishFullscreenChange(_ id: UInt32, display: Int, dockGoesTo space: UInt64, removing gone: UInt64? = nil,
-                                        frame: CGRect) {
-        scheduler.after(Self.fullscreenAnimation) { [weak self] in
-            guard let self else { return }
-            self.dockGoes(to: space, display: display)
-            self.displays[display].spaces.removeAll { $0.id == gone }
-            self.emit(.spacesChanged)
-            self.scheduler.after(Self.fullscreenStep) { [weak self] in self?.endFullscreenChange(id, frame: frame) }
-        }
+        let fullscreen = window.space
+        func exists(_ space: UInt64?) -> Bool { space.map { id in displays[display].spaces.contains { $0.id == id } } ?? false }
+        // The Dock goes back to the Space it was on, and the window to the one it was on. They are the same
+        // unless the window manager kept the window on a Space of its own.
+        let dock = exists(window.dockSpaceBeforeFullscreen) ? window.dockSpaceBeforeFullscreen! : displays[display].spaces[0].id
+        windows[id]?.space = exists(before) ? before : dock
+        windows[id]?.frame = restoredFrame
+        windows[id]?.spaceBeforeFullscreen = nil
+        windows[id]?.dockSpaceBeforeFullscreen = nil
+        displays[display].spaces.removeAll { $0.id == fullscreen }
+        dockGoes(to: dock, display: display)
+        emit(.spacesChanged)
+        windowsChanged(window.pid)
     }
 
     func setMissionControl(_ showing: Bool) {
@@ -565,7 +536,6 @@ final class FakeDesktop {
             return true
         }
         record("move \(ids.map(String.init).joined(separator: ",")) > \(space)")
-        for id in ids where facts(id)?.isOnFullscreenSpace == true { violation("took window \(id) off its full-screen Space") }
         let land = { [weak self] in
             guard let self else { return }
             for id in ids where self.windows[id] != nil { self.windows[id]?.space = space }
@@ -621,17 +591,6 @@ final class FakeDesktop {
 
     /// The app WindowServer has in front on each Space.
     private(set) var spaceFront: [UInt64: Int32] = [:]
-    private(set) var spaceShapes: [UInt64: SpaceShapeSpec] = [:]
-
-    fileprivate func setSpaceShape(_ space: UInt64, shape: SpaceShapeSpec?) {
-        guard capabilities.spaceShape else { return violation("set a Space's shape on a macOS that cannot") }
-        guard displayIndex(ofSpace: space) != nil else { return violation("set shape on a Space that does not exist: \(space)") }
-        if let shape, !shape.clips.isEmpty {
-            spaceShapes[space] = shape
-        } else {
-            spaceShapes.removeValue(forKey: space)
-        }
-    }
 
     fileprivate func setFront(_ pid: Int32, space: UInt64) {
         guard capabilities.stages else { return violation("set a Space's front app on a macOS that cannot") }
@@ -690,7 +649,6 @@ final class FakeDesktop {
             return
         }
         if !isShown(window.space) { violation("focused window \(id), which is not on screen") }
-        if window.changingFullscreen { violation("focused window \(id) while macOS changes its full screen") }
         record(raise ? "focus+raise \(id)" : "focus \(id)")
         apps[pid]?.keyWindow = id
         activate(pid)
@@ -717,7 +675,6 @@ final class FakeDesktop {
 
     fileprivate func write(frame: CGRect, to id: UInt32) -> CGRect? {
         guard var window = windows[id] else { return nil }
-        if window.changingFullscreen { violation("moved window \(id) while macOS changes its full screen") }
         var actual = frame
         if window.resizable {
             actual.size.width = max(frame.width, window.minSize.width)
@@ -791,7 +748,6 @@ final class FakeWindowServer: WindowServer {
     func hide(_ spaces: [UInt64]) { desktop.undraw(spaces) }
     func setCurrentSpace(_ space: UInt64, forDisplay key: String) { desktop.setCurrent(space, display: key) }
     func setFrontApp(_ pid: Int32, ofSpace space: UInt64) { desktop.setFront(pid, space: space) }
-    func setSpaceShape(_ space: UInt64, shape: SpaceShapeSpec?) { desktop.setSpaceShape(space, shape: shape) }
     func frontPID() -> Int32 { desktop.frontPID }
     func focus(_ window: UInt32, pid: Int32, raise: Bool, previous: UInt32?) { desktop.focus(window, pid: pid, raise: raise) }
     func focusDesktop(ofScreen frame: CGRect) { desktop.focusDesktop() }
@@ -916,16 +872,14 @@ final class FakeOverlays: Overlays {
     /// A border's own window has the number of the window it surrounds plus this.
     static let borderOffset: UInt32 = 10_000
     var windows: [OverlayWindow] {
-        guard pinsToSpaces else { return [] }
-        return borders.filter { $0.isOnScreen || up.contains($0.window) }
-            .map { OverlayWindow(id: $0.window + Self.borderOffset, target: $0.window, isBorder: true) }
+        borders.filter { $0.isOnScreen || up.contains($0.window) }
+            .map { OverlayWindow(id: $0.window + Self.borderOffset, target: $0.window) }
     }
     /// The windows whose border has been on screen.
     private var up: Set<UInt32> = []
     private var fresh: [UInt32] = []
     func takeFreshWindows() -> [UInt32] {
         defer { fresh = [] }
-        guard pinsToSpaces else { return [] }
         return fresh.map { $0 + Self.borderOffset }
     }
 
@@ -949,10 +903,7 @@ final class FakeOverlays: Overlays {
         guard let index = titleBars.firstIndex(where: { $0.con == bar.con }) else { return }
         titleBars[index] = bar
     }
-    private(set) var restacked: [UInt32] = []
-    private(set) var heldAbove: UInt32?
-    func restack(_ window: UInt32) { restacked.append(window) }
-    func holdAbove(_ window: UInt32?) { heldAbove = window }
+    func restack(_ window: UInt32) {}
     func setHidden(_ hidden: Bool) { isHidden = hidden }
 }
 

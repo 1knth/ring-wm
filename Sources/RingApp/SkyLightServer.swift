@@ -14,7 +14,7 @@ final class SkyLightServer: WindowServer {
     private var cachedFinderPID: Int32 = 0
 
     private static let wantedEventKinds: [RNEventKind] = [
-        .windowClose, .windowMove, .windowResize, .windowReorder, .windowLevel,
+        .windowClose, .windowMove, .windowResize, .windowLevel,
         .windowUnhide, .windowHide, .windowCreate, .windowDestroy,
         .spaceCreated, .spaceDestroyed, .spaceChange, .frontAppChange,
         .missionControlEnter,
@@ -26,8 +26,7 @@ final class SkyLightServer: WindowServer {
         capabilities = ServerCapabilities(moveToSpace: found.spaces && found.bridgedMove,
                                           createSpace: found.spaces && found.spaceCreate,
                                           destroySpace: found.spaces && found.spaceDestroy,
-                                          focus: found.focus, stages: found.stages,
-                                          spaceShape: found.spaceShape)
+                                          focus: found.focus, stages: found.stages)
     }
 
     /// Starts WindowServer notifications. False when none could be registered.
@@ -58,8 +57,6 @@ final class SkyLightServer: WindowServer {
             onEvent?(.windowsChanged)
         case .windowMove, .windowResize:
             onEvent?(.frameChanged(event.windowID))
-        case .windowReorder:
-            onEvent?(.windowReordered(event.windowID))
         case .spaceCreated, .spaceDestroyed:
             // Mission Control makes a Space of its own for as long as it is open, and there is no other word
             // from WindowServer that it opened or closed.
@@ -161,36 +158,12 @@ final class SkyLightServer: WindowServer {
         if status != .success { Log.debug("making Space \(space) current on \(key) failed: status \(status.rawValue)") }
     }
 
-    func setSpaceShape(_ space: UInt64, shape: SpaceShapeSpec?) {
-        guard let shape, !shape.clips.isEmpty else {
-            let status = rn_space_set_rounded_clip(space, nil, 0, nil, 0)
-            if status != .success { Log.debug("clearing Space \(space) shape failed: status \(status.rawValue)") }
-            return
-        }
-        let clips = shape.clips.map { clip in
-            RNRoundedClip(windowID: clip.window, frame: clip.frame,
-                          topLeft: Double(clip.topLeft), topRight: Double(clip.topRight),
-                          bottomRight: Double(clip.bottomRight), bottomLeft: Double(clip.bottomLeft),
-                          borderTop: Double(clip.borderTop), borderRight: Double(clip.borderRight),
-                          borderBottom: Double(clip.borderBottom), borderLeft: Double(clip.borderLeft))
-        }
-        let windows = shape.windows.map { RNSpaceWindowRect(windowID: $0.window, frame: $0.frame) }
-        let status = clips.withUnsafeBufferPointer { clipBuffer in
-            windows.withUnsafeBufferPointer { windowBuffer in
-                rn_space_set_rounded_clip(space, clipBuffer.baseAddress, clipBuffer.count,
-                                          windowBuffer.baseAddress, windowBuffer.count)
-            }
-        }
-        if status != .success { Log.debug("setting Space \(space) shape failed: status \(status.rawValue)") }
-    }
-
     // MARK: Windows
 
     private func facts(_ info: RNWindowInfo) -> ServerFacts {
         ServerFacts(exists: info.exists, pid: info.pid, level: Int(info.level), parentID: info.parentID,
                     isDocument: info.isDocument, isVisible: info.isVisible, isMinimized: info.isMinimized,
-                    isAppHidden: info.isAppHidden, isChangingFullscreen: info.isChangingFullscreen,
-                    spaceID: info.spaceID,
+                    isAppHidden: info.isAppHidden, spaceID: info.spaceID,
                     isOnFullscreenSpace: fullscreenSpaces.contains(info.spaceID),
                     frame: StageGeometry.actual(info.frame),
                     cornerRadius: CGFloat(info.cornerRadius))

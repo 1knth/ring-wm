@@ -9,7 +9,7 @@ import Testing
     let source = """
     set $mod Mod1
     default_border none
-    corner_radius 20
+    smart_borders off
     """
     let loaded = ConfigLoader.parse(source, path: "/config", fileSystem: .inMemory([:]))
     let current = BorderCustomization(config: loaded.config)
@@ -23,7 +23,7 @@ import Testing
 
     default_border none
     default_floating_border none
-    corner_radius 20
+    smart_borders off
 
     gaps inner 8
     bindsym $mod+1 workspace number 1
@@ -37,29 +37,29 @@ import Testing
     let original = BorderCustomization(config: loaded.config)
     var updated = original
     updated.defaultBorder = BorderSetting(style: .pixel, width: 3)
-    updated.cornerRadius = 16
+    updated.smartBorders = .on
 
     let patched = BorderConfigPatcher.patch(source, from: original, to: updated)
     #expect(patched.contains("default_border pixel 3\n"))
     #expect(patched.contains("default_floating_border none\n"))
-    #expect(patched.contains("corner_radius 16\n"))
+    #expect(patched.contains("smart_borders on\n"))
     #expect(patched.contains("# header comment\n"))
     #expect(patched.contains("gaps inner 8\n"))
     #expect(patched.contains("    default_border pixel 99\n"))
     #expect(!patched.contains("client.focused"))
-    #expect(!patched.contains("smart_borders"))
+    #expect(!patched.contains("hide_edge_borders"))
 
     let reparsed = ConfigLoader.parse(patched, path: "/config", fileSystem: .inMemory([:]))
     #expect(reparsed.config.defaultBorder == BorderSetting(style: .pixel, width: 3))
     #expect(reparsed.config.defaultFloatingBorder == BorderSetting(style: .none, width: 0))
-    #expect(reparsed.config.cornerRadius == 16)
+    #expect(reparsed.config.smartBorders == .on)
 }
 
 @Test func patcherInsertsMissingDirectivesNearBorderBlockAndRoundTrips() {
     let source = """
     # config
     default_border none
-    corner_radius 20
+    default_floating_border none
     gaps inner 8
     """
     let loaded = ConfigLoader.parse(source, path: "/config", fileSystem: .inMemory([:]))
@@ -75,12 +75,12 @@ import Testing
 
     let patched = BorderConfigPatcher.patch(source, from: original, to: updated)
     let lines = patched.components(separatedBy: "\n")
-    let radiusIndex = lines.firstIndex(of: "corner_radius 20")
+    let borderIndex = lines.firstIndex(of: "default_floating_border none")
     let gapsIndex = lines.firstIndex(of: "gaps inner 8")
     let focusedIndex = lines.firstIndex { $0.hasPrefix("client.focused ") }
-    #expect(radiusIndex != nil && gapsIndex != nil && focusedIndex != nil)
-    if let radiusIndex, let gapsIndex, let focusedIndex {
-        #expect(focusedIndex > radiusIndex && focusedIndex < gapsIndex)
+    #expect(borderIndex != nil && gapsIndex != nil && focusedIndex != nil)
+    if let borderIndex, let gapsIndex, let focusedIndex {
+        #expect(focusedIndex > borderIndex && focusedIndex < gapsIndex)
     }
 
     let reparsed = ConfigLoader.parse(patched, path: "/config", fileSystem: .inMemory([:]))
@@ -115,7 +115,7 @@ import Testing
 }
 
 @Test func applyBordersUpdatesExistingWindowsAndRestoresOnRevert() {
-    let source = "default_border none\ndefault_floating_border none\ncorner_radius 0\n"
+    let source = "default_border none\ndefault_floating_border none\nsmart_borders off\n"
     let h = Harness(config: source)
     let app = h.desktop.launch("Ghostty")
     let tiled = h.desktop.open(app, "tiled")
@@ -136,7 +136,7 @@ import Testing
     var updated = baseline
     updated.defaultBorder = BorderSetting(style: .pixel, width: 4)
     updated.defaultFloatingBorder = BorderSetting(style: .normal, width: 2)
-    updated.cornerRadius = 18
+    updated.smartBorders = .on
     updated.focused.childBorder = Color(red: 0xff, green: 0x55, blue: 0x00)
 
     var updatedLoaded = h.wm.loaded
@@ -149,7 +149,7 @@ import Testing
     #expect(floatingCon.borderStyle == .normal)
     #expect(floatingCon.borderWidth == -1)
     #expect(h.wm.tree.settings.defaultBorderWidth == 4)
-    #expect(h.wm.tree.settings.cornerRadius == 18)
+    #expect(h.wm.tree.settings.smartBorders == .on)
     #expect(h.wm.theme.focused.childBorder == RGBA(red: 1, green: 0x55 / 255.0, blue: 0, alpha: 1))
 
     var revertedLoaded = h.wm.loaded
@@ -161,5 +161,5 @@ import Testing
     #expect(tiledCon.borderWidth == -1)
     #expect(floatingCon.borderStyle == .pixel)
     #expect(floatingCon.borderWidth == 7)
-    #expect(h.wm.tree.settings.cornerRadius == 0)
+    #expect(h.wm.tree.settings.smartBorders == .off)
 }

@@ -101,7 +101,6 @@ final class WindowManager {
     var overlayChecks = 0
     /// The stacking order each workspace's borders and title bars were last put in, by workspace.
     var drawnStacking: [ConID: [UInt32]] = [:]
-    var appliedSpaceShapes: [UInt64: SpaceShapeSpec] = [:]
     var ledger = FrameLedger()
     var tabs = TabTracker()
     /// The containers of suspended windows (minimized, or their app hidden), kept whole outside the tree
@@ -246,9 +245,6 @@ final class WindowManager {
 
         syncOutputs()
         refreshSpaces()
-        if !roundsCorners && server.capabilities.spaceShape {
-            for space in stages.home.values.sorted() { server.setSpaceShape(space, shape: nil) }
-        }
         if restored == nil {
             stages.adoptLeftovers(displaySpaces)
             planImport()
@@ -290,7 +286,6 @@ final class WindowManager {
             server.assign(pid, toSpace: 0)
             agents[pid]?.assignedSpace = nil
         }
-        clearSpaceShapes()
         overlays.show(borders: [], titleBars: [], font: theme.font, fontSize: theme.fontSize, restack: false)
         server.onEvent = nil
         apps.onEvent = nil
@@ -353,9 +348,7 @@ final class WindowManager {
         }
         isMissionControlActive = showing
         overlays.setHidden(showing)
-        if showing {
-            clearSpaceShapes()
-        } else {
+        if !showing {
             // What comes back on screen comes back on the current Space.
             forgetStageState()
             scheduleSync()
@@ -431,8 +424,6 @@ final class WindowManager {
             scheduleSync()
         case .frameChanged(let window):
             frameChanged(window)
-        case .windowReordered(let window):
-            overlays.restack(window)
         case .spacesChanged:
             handleSpacesChanged()
         case .frontAppChanged:

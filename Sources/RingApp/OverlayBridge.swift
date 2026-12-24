@@ -56,8 +56,8 @@ final class OverlayBridge: Overlays {
 
     var windows: [OverlayWindow] {
         MainActor.assumeIsolated {
-            borders.panelNumbers.map { OverlayWindow(id: $0.value, target: $0.key, isBorder: true) }
-                + titleBars.panelNumbers.map { OverlayWindow(id: $0.panel, target: $0.target, isBorder: false) }
+            borders.panelNumbers.map { OverlayWindow(id: $0.value, target: $0.key) }
+                + titleBars.panelNumbers.map { OverlayWindow(id: $0.panel, target: $0.target) }
         }
     }
 
@@ -76,15 +76,12 @@ final class OverlayBridge: Overlays {
             if !drawings.isEmpty || hadBorders {
                 hadBorders = !drawings.isEmpty
                 borders.update(drawings.map { drawing in
-                    let roundsCorners = drawing.roundedRadius > drawing.radius
-                    return BorderSpec(windowNumber: drawing.window, frame: drawing.frame,
-                                      widths: EdgeWidths(top: drawing.widths[0], right: drawing.widths[1],
-                                                         bottom: drawing.widths[2], left: drawing.widths[3]),
-                                      colors: EdgeColors(top: color(drawing.colors[0]), right: color(drawing.colors[1]),
-                                                         bottom: color(drawing.colors[2]), left: color(drawing.colors[3])),
-                                      cornerRadius: drawing.radius,
-                                      roundedRadius: roundsCorners ? drawing.roundedRadius : drawing.radius,
-                                      stacking: roundsCorners ? .above : .below, isOnScreen: drawing.isOnScreen)
+                    BorderSpec(windowNumber: drawing.window, frame: drawing.frame,
+                               widths: EdgeWidths(top: drawing.widths[0], right: drawing.widths[1],
+                                                  bottom: drawing.widths[2], left: drawing.widths[3]),
+                               colors: EdgeColors(top: color(drawing.colors[0]), right: color(drawing.colors[1]),
+                                                  bottom: color(drawing.colors[2]), left: color(drawing.colors[3])),
+                               cornerRadius: drawing.radius, stacking: .below, isOnScreen: drawing.isOnScreen)
                 }, restack: restack)
             }
             if !bars.isEmpty || hadTitleBars {
@@ -117,10 +114,6 @@ final class OverlayBridge: Overlays {
             borders.restack(window)
             titleBars.restack(window)
         }
-    }
-
-    func holdAbove(_ window: UInt32?) {
-        MainActor.assumeIsolated { borders.holdAbove(window) }
     }
 
     func setHidden(_ hidden: Bool) {

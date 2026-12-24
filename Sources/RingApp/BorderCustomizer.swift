@@ -31,8 +31,6 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     private let styleControl = NSSegmentedControl(labels: ["None", "Pixel", "Normal"], trackingMode: .selectOne, target: nil, action: nil)
     private let widthSlider = NSSlider(value: 2, minValue: 1, maxValue: 12, target: nil, action: nil)
     private let widthValueLabel = NSTextField(labelWithString: "2 pt")
-    private let radiusSlider = NSSlider(value: 0, minValue: 0, maxValue: 32, target: nil, action: nil)
-    private let radiusValueLabel = NSTextField(labelWithString: "0 pt")
     private let floatingPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let floatingWidthStepper = NSStepper()
     private let floatingWidthLabel = NSTextField(labelWithString: "2 pt")
@@ -166,7 +164,6 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         previewView.heightAnchor.constraint(equalToConstant: 78).isActive = true
 
         let widthRow = sliderRow(slider: widthSlider, readout: widthValueLabel)
-        let radiusRow = sliderRow(slider: radiusSlider, readout: radiusValueLabel)
 
         let floatingRow = NSStackView(views: [floatingPopup, floatingWidthLabel, floatingWidthStepper])
         floatingRow.orientation = .horizontal
@@ -204,7 +201,6 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
             previewView,
             labeledRow("Style", styleControl),
             labeledRow("Width", widthRow),
-            labeledRow("Radius", radiusRow),
             labeledRow("Floating", floatingRow),
             separator(),
             colorRows,
@@ -238,19 +234,12 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         widthSlider.target = self
         widthSlider.action = #selector(widthChanged)
 
-        radiusSlider.controlSize = .small
-        radiusSlider.isContinuous = true
-        radiusSlider.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        radiusSlider.target = self
-        radiusSlider.action = #selector(radiusChanged)
-
-        for label in [widthValueLabel, radiusValueLabel, floatingWidthLabel] {
+        for label in [widthValueLabel, floatingWidthLabel] {
             label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
             label.textColor = .secondaryLabelColor
             label.alignment = .right
         }
         widthValueLabel.widthAnchor.constraint(equalToConstant: 36).isActive = true
-        radiusValueLabel.widthAnchor.constraint(equalToConstant: 36).isActive = true
         floatingWidthLabel.widthAnchor.constraint(equalToConstant: 32).isActive = true
 
         floatingPopup.controlSize = .small
@@ -401,11 +390,6 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
             widthSlider.doubleValue = Double(min(max(lastTiledWidth, 1), maxWidth))
             widthValueLabel.stringValue = "—"
         }
-
-        let maxRadius = max(32, current.cornerRadius)
-        radiusSlider.maxValue = Double(maxRadius)
-        radiusSlider.doubleValue = Double(min(max(current.cornerRadius, 0), maxRadius))
-        radiusValueLabel.stringValue = "\(current.cornerRadius) pt"
 
         let matchesTiled = current.defaultFloatingBorder == current.defaultBorder
         if matchesTiled {
@@ -575,15 +559,6 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         let floatingMatched = current.defaultFloatingBorder == current.defaultBorder
         next.defaultBorder.width = width
         if floatingMatched { next.defaultFloatingBorder = next.defaultBorder }
-        applyChange(next)
-    }
-
-    @objc private func radiusChanged() {
-        guard !isSyncingControls else { return }
-        let radius = Int(radiusSlider.doubleValue.rounded())
-        guard radius != current.cornerRadius else { return }
-        var next = current
-        next.cornerRadius = radius
         applyChange(next)
     }
 
@@ -832,7 +807,7 @@ private final class BorderPreviewView: NSView {
         let leftWidth = (hideVertical && outerLeft) ? 0 : baseWidth
         let rightWidth = (hideVertical && outerRight) ? 0 : baseWidth
 
-        let innerRadius = min(CGFloat(max(0, customization.cornerRadius)) * 0.5, min(rect.width, rect.height) * 0.34)
+        let innerRadius: CGFloat = 6
         let outerRadius = baseWidth > 0 ? min(innerRadius + baseWidth * 0.65, min(rect.width, rect.height) * 0.45) : innerRadius
         let outerPath = CGPath(roundedRect: rect, cornerWidth: outerRadius, cornerHeight: outerRadius, transform: nil)
 

@@ -263,7 +263,7 @@ struct ConfigReader {
         "ipc_socket", "ipc-socket", "ipc_kill_timeout", "restart_state", "popup_during_fullscreen", "tiling_drag",
         "exec_always", "exec", "client.background", "client.focused_inactive", "client.focused_tab_title",
         "client.focused", "client.unfocused", "client.urgent", "client.placeholder", "gaps", "smart_borders",
-        "smart_gaps", "output", "on", "start_at_login", "hide_method", "tab_bars", "corner_radius")
+        "smart_gaps", "output", "on", "start_at_login", "hide_method", "tab_bars")
 
     /// One top-level directive. Returns whether the line is done (an end token was read).
     private mutating func initial(_ s: inout Scanner, _ line: LineContext,
@@ -433,8 +433,6 @@ struct ConfigReader {
             config.startAtLogin = isTrueWord(try literal(&s, trueWords + falseWords))
         case "tab_bars":
             config.tabBars = isTrueWord(try literal(&s, trueWords + falseWords))
-        case "corner_radius":
-            config.cornerRadius = try number(&s)
         default: // hide_method
             config.hideMethod = HideMethod(rawValue: try literal(&s, "auto", "stage", "space", "corner")) ?? .auto
         }

@@ -28,12 +28,6 @@ import Testing
     #expect(WindowClassifier.presence(ServerFacts(pid: 10, isOnFullscreenSpace: true), ownPID: 1) == .suspended(.nativeFullscreen))
 }
 
-@Test func aWindowMacOSHidesToChangeItsFullScreenIsStillPresent() {
-    #expect(WindowClassifier.presence(ServerFacts(pid: 10, isVisible: false, isChangingFullscreen: true), ownPID: 1) == .present)
-    #expect(WindowClassifier.presence(ServerFacts(pid: 10, isVisible: false, isChangingFullscreen: true,
-                                                  isOnFullscreenSpace: true), ownPID: 1) == .present)
-}
-
 @Test func orderedOutWindowIsAbsentButInactiveTabIsOffSpace() {
     #expect(WindowClassifier.presence(ServerFacts(pid: 10, isVisible: false, spaceID: 5), ownPID: 1) == .absent)
     #expect(WindowClassifier.presence(ServerFacts(pid: 10, isVisible: false, spaceID: 0), ownPID: 1) == .offSpace)
@@ -243,18 +237,6 @@ private func twoStages() -> Stages {
     #expect(directions.on.isEmpty && directions.current == ["D": 5])
     directions = stages.directions(visible: [9], displays: [display(3, [3, 5, 40, 41, 42])])
     #expect(directions.current.isEmpty)
-}
-
-@Test func currentOnHomeKeepsCurrentSpaceOffClippedStages() {
-    let stages = twoStages()
-    var directions = stages.directions(visible: [1], displays: [display(5, [3, 5, 40, 41, 42])], currentOnHome: true)
-    #expect(directions.on == [41] && directions.away == [42] && directions.current.isEmpty)
-
-    directions = stages.directions(visible: [1], displays: [display(41, [3, 5, 40, 41, 42])], currentOnHome: true)
-    #expect(directions.on == [41] && directions.away == [42] && directions.current == ["D": 5])
-
-    directions = stages.directions(visible: [1], displays: [display(90, [3, 5, 40, 41, 42], fullscreen: [90])], currentOnHome: true)
-    #expect(directions.on.isEmpty && directions.away == [41, 42] && directions.current.isEmpty)
 }
 
 @Test func aWorkspaceThatIsGoneLeavesItsStageAsTheSpare() {

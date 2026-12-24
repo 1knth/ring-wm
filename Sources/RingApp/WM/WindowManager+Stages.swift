@@ -38,8 +38,6 @@ extension WindowManager {
         stageAway = stageAway.filter { stages.display[$0.key] != nil }
         shownStages = shownStages.filter { stages.display[$0] != nil }
         drawnLast = drawnLast.filter { stages.display[$0.value] != nil }
-        let knownSpaces = Set(displaySpaces.flatMap(\.spaces).map(\.id))
-        appliedSpaceShapes = appliedSpaceShapes.filter { knownSpaces.contains($0.key) }
 
         var unexpectedChange = previous.isEmpty || previous.count != listed.count
         if !unexpectedChange {
@@ -87,7 +85,6 @@ extension WindowManager {
                 var directions = StageDirections()
                 directions.current = wantedCurrent
                 settleFocusedWindow(result, directions: directions)
-                if roundsCorners { updateSpaceShapes(result) }
             }
         }
         return unexpectedChange
@@ -101,7 +98,6 @@ extension WindowManager {
         shownStages.removeAll()
         drawnLast.removeAll()
         drawnStacking.removeAll()
-        appliedSpaceShapes.removeAll()
     }
 
     /// How long a request to change a display's current Space is given before it is taken for lost.
@@ -141,8 +137,8 @@ extension WindowManager {
         // And not where the Dock itself is on the workspace's Space (a macOS on which it knows the Spaces ring
         // made, and the user walked into one): that Space is then the one full screen works from.
         let dockIsThere = key.map(dockStages.contains) ?? false
-        if claiming || dockIsThere || roundsCorners { homed = nil }
-        guard usesStages, !roundsCorners, !claiming, !dockIsThere, let focused, focused != homed else {
+        if claiming || dockIsThere { homed = nil }
+        guard usesStages, !claiming, !dockIsThere, let focused, focused != homed else {
             settling = nil
             return
         }
@@ -220,8 +216,9 @@ extension WindowManager {
     }
 
     /// Has each display's anchor be the Space it drew last again, after another one was drawn. Asking for a
-    /// Space that is drawn already changes nothing, so the anchor is taken down and drawn anew. It is taken
-    /// down even when ring believes it is not drawn: after `forgetStageState` that belief may be wrong.
+    /// Space that is drawn already changes nothing, so the anchor is taken down and drawn anew; with nothing
+    /// on it that costs next to nothing. It is taken down even when ring believes it is not drawn: after
+    /// `forgetStageState` that belief may be wrong.
     private func raiseAnchors() {
         for (key, anchor) in stages.anchor.sorted(by: { $0.key < $1.key }) where drawnLast[key] != anchor {
             if stageAway[anchor] != false {
@@ -291,10 +288,6 @@ extension WindowManager {
                 scheduleStageCheck()
                 continue
             }
-            if roundsCorners, let window = lastRender?.focusedWindow, let pid = records[window]?.pid,
-               lastRender?.placement(of: window)?.outputUUID.flatMap({ spaceKeys[$0] }) == key {
-                server.setFrontApp(pid, ofSpace: space)
-            }
             server.setCurrentSpace(space, forDisplay: key)
             dockStages.remove(key)
             claimed[key] = (space, scheduler.now)
@@ -326,7 +319,6 @@ extension WindowManager {
                 stages.forget(space: space)
                 stageAway[space] = nil
                 shownStages.remove(space)
-                appliedSpaceShapes.removeValue(forKey: space)
                 Log.debug("removed Space \(space)")
             }
         }

@@ -49,7 +49,6 @@ typedef struct RNCapabilities {
     /// display's current one (SLSBridgedShowSpacesOperation), and a display can be told which Space is current
     /// without the Dock (SLSBridgedManagedDisplaySetCurrentSpaceOperation).
     bool stages;
-    bool spaceShape;
     /// SLSRegisterNotifyProc and SLSRequestNotificationsForWindows: rn_events_start.
     bool notifyProcs;
     /// SLSRegisterConnectionNotifyProc, used for the Mission Control event 1204.

@@ -5,7 +5,6 @@ import RingModel
 struct BorderCustomization: Equatable {
     var defaultBorder: BorderSetting
     var defaultFloatingBorder: BorderSetting
-    var cornerRadius: Int
     var smartBorders: TreeSettings.SmartBorders
     var hideEdgeBorders: TreeSettings.HideEdgeBorders
     var focused: ColorClass
@@ -17,7 +16,6 @@ struct BorderCustomization: Equatable {
     init(config: Config) {
         defaultBorder = config.defaultBorder
         defaultFloatingBorder = config.defaultFloatingBorder
-        cornerRadius = max(0, config.cornerRadius)
         smartBorders = config.smartBorders
         hideEdgeBorders = config.hideEdgeBorders
         focused = config.colors.focused
@@ -29,7 +27,6 @@ struct BorderCustomization: Equatable {
         var next = config
         next.defaultBorder = defaultBorder
         next.defaultFloatingBorder = defaultFloatingBorder
-        next.cornerRadius = max(0, cornerRadius)
         next.smartBorders = smartBorders
         next.hideEdgeBorders = hideEdgeBorders
         next.colors.focused = focused
@@ -43,7 +40,6 @@ enum BorderConfigPatcher {
     private enum Directive: CaseIterable {
         case defaultBorder
         case defaultFloatingBorder
-        case cornerRadius
         case smartBorders
         case hideEdgeBorders
         case clientFocused
@@ -54,7 +50,6 @@ enum BorderConfigPatcher {
             switch keyword.lowercased() {
             case "default_border", "new_window": .defaultBorder
             case "default_floating_border", "new_float": .defaultFloatingBorder
-            case "corner_radius": .cornerRadius
             case "smart_borders": .smartBorders
             case "hide_edge_borders": .hideEdgeBorders
             case "client.focused": .clientFocused
@@ -68,7 +63,6 @@ enum BorderConfigPatcher {
             switch self {
             case .defaultBorder: original.defaultBorder != updated.defaultBorder
             case .defaultFloatingBorder: original.defaultFloatingBorder != updated.defaultFloatingBorder
-            case .cornerRadius: original.cornerRadius != updated.cornerRadius
             case .smartBorders: original.smartBorders != updated.smartBorders
             case .hideEdgeBorders: original.hideEdgeBorders != updated.hideEdgeBorders
             case .clientFocused: original.focused != updated.focused
@@ -83,8 +77,6 @@ enum BorderConfigPatcher {
                 return "default_border " + BorderConfigPatcher.formatBorder(value.defaultBorder)
             case .defaultFloatingBorder:
                 return "default_floating_border " + BorderConfigPatcher.formatBorder(value.defaultFloatingBorder)
-            case .cornerRadius:
-                return "corner_radius \(max(0, value.cornerRadius))"
             case .smartBorders:
                 return "smart_borders " + BorderConfigPatcher.formatSmartBorders(value.smartBorders)
             case .hideEdgeBorders:

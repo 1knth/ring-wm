@@ -20,30 +20,6 @@ struct ServerCapabilities: Equatable {
     /// A Space can be slid off screen and drawn beside the current one, and a display told which Space is
     /// current: what a workspace needs to live on a Space of its own.
     var stages = true
-    var spaceShape = true
-}
-
-struct SpaceClip: Equatable {
-    var window: UInt32
-    var frame: CGRect
-    var topLeft: CGFloat
-    var topRight: CGFloat
-    var bottomRight: CGFloat
-    var bottomLeft: CGFloat
-    var borderTop: CGFloat
-    var borderRight: CGFloat
-    var borderBottom: CGFloat
-    var borderLeft: CGFloat
-}
-
-struct SpaceWindowRect: Equatable {
-    var window: UInt32
-    var frame: CGRect
-}
-
-struct SpaceShapeSpec: Equatable {
-    var clips: [SpaceClip]
-    var windows: [SpaceWindowRect]
 }
 
 /// What WindowServer reports. Every case is a hint to look at the present state, never the state itself.
@@ -53,7 +29,6 @@ enum ServerEvent: Equatable {
     /// A window came up on a Space: opened, shown again, or moved there.
     case windowAppeared(UInt32, pid: Int32)
     case frameChanged(UInt32)
-    case windowReordered(UInt32)
     /// A display shows another Space, or a Space was added or removed.
     case spacesChanged
     case frontAppChanged
@@ -120,7 +95,6 @@ protocol WindowServer: AnyObject {
     /// Tells WindowServer which app is in front on a Space. It brings that app forward whenever the Space
     /// becomes current, so it has to be the app of the window that has focus there.
     func setFrontApp(_ pid: Int32, ofSpace space: UInt64)
-    func setSpaceShape(_ space: UInt64, shape: SpaceShapeSpec?)
 
     func frontPID() -> Int32
     /// Makes a window key. `raise` also brings it to the front; without it the stacking order is kept.
@@ -233,12 +207,11 @@ struct RGBA: Equatable {
 /// A border ring around one window. Widths and colours run top, right, bottom, left.
 struct BorderDrawing: Equatable {
     var window: UInt32
-    /// The window's own frame.
+    /// The window's own frame; the ring is drawn outside it.
     var frame: CGRect
     var widths: [CGFloat]
     var colors: [RGBA]
     var radius: CGFloat
-    var roundedRadius: CGFloat = 0
     /// The window is on screen. A window of a hidden workspace keeps the border it was given while it was.
     var isOnScreen = true
 }
@@ -304,7 +277,6 @@ struct OverlayWindow: Equatable {
     var id: UInt32
     /// The window it is stacked against.
     var target: UInt32
-    var isBorder: Bool
 }
 
 /// Where one of ring's own windows is, as far as ring knows.
@@ -318,6 +290,8 @@ struct OverlayPlace: Equatable {
 
 protocol Overlays: AnyObject {
     var onTitleBar: ((TitleBarEvent) -> Void)? { get set }
+    /// Whether every border and title bar is a window on one Space, which the window manager keeps on the
+    /// Space of the window it decorates. Otherwise they are on all Spaces at once.
     var pinsToSpaces: Bool { get set }
     /// The borders and title bars that are up.
     var windows: [OverlayWindow] { get }
@@ -333,7 +307,6 @@ protocol Overlays: AnyObject {
     func follow(_ bar: TitleBarDrawing)
     /// A window was raised: put its border back next to it.
     func restack(_ window: UInt32)
-    func holdAbove(_ window: UInt32?)
     func setHidden(_ hidden: Bool)
 }
 

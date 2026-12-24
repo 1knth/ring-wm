@@ -259,17 +259,6 @@ Class rn_set_front_operation_class(void)
     return cls;
 }
 
-Class rn_set_shape_operation_class(void)
-{
-    static Class cls;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        cls = class_with_selectors("SLSBridgedSpaceSetShapeOperation", @selector(initWithSpaceID:shape:),
-                                   @selector(performWithWMBridgeDelegate));
-    });
-    return cls;
-}
-
 #pragma mark - Capabilities
 
 RNCapabilities rn_capabilities(void)
@@ -295,10 +284,6 @@ RNCapabilities rn_capabilities(void)
         resolved.stages = resolved.spaces && rn_transform_operation_class() && rn_show_operation_class()
             && rn_hide_operation_class() && rn_set_current_operation_class() && rn_set_front_operation_class()
             && f->GetProcessForPID;
-        const RNOptionalFunctions *opt = rn_opt_fn();
-        resolved.spaceShape = resolved.spaces && rn_set_shape_operation_class()
-            && opt->CGSNewRegionWithRect && opt->CGSNewRegionWithRectList && opt->CGSReleaseRegion
-            && opt->CGRegionCreateDifferenceWithRegion && opt->CGRegionCreateUnionWithRegion;
         resolved.notifyProcs = f->SLSRegisterNotifyProc && f->SLSRequestNotificationsForWindows;
         resolved.connectionNotifyProcs = f->SLSRegisterConnectionNotifyProc != NULL;
         resolved.focus = f->_SLPSSetFrontProcessWithOptions && f->SLPSPostEventRecordTo && f->_SLPSGetFrontProcess

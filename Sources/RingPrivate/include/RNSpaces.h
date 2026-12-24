@@ -139,7 +139,7 @@ RNStatus rn_destroy_space(uint64_t spaceID);
 RNStatus rn_space_set_offset(uint64_t spaceID, double dx, double dy);
 
 /// Has a display draw Spaces besides its current one (SLSBridgedShowSpacesOperation): the windows on them
-/// come on screen, and stay until the Spaces are hidden again. The Dock's idea of
+/// come on screen, below the current Space's, and stay until the Spaces are hidden again. The Dock's idea of
 /// the current Space does not change. Asynchronous. Needs AppKit set up in this process.
 RNStatus rn_show_spaces(const uint64_t *spaceIDs, size_t count);
 RNStatus rn_hide_spaces(const uint64_t *spaceIDs, size_t count);
@@ -163,28 +163,6 @@ RNStatus rn_space_set_front_process(uint64_t spaceID, pid_t pid);
 /// to its app's window: it came up on the assigned Space with no moment on the current one, and on the
 /// current one again after the assignment was ended.
 RNStatus rn_process_assign_to_space(pid_t pid, uint64_t spaceID);
-
-typedef struct RNRoundedClip {
-    uint32_t windowID;
-    CGRect frame;
-    double topLeft;
-    double topRight;
-    double bottomRight;
-    double bottomLeft;
-    double borderTop;
-    double borderRight;
-    double borderBottom;
-    double borderLeft;
-} RNRoundedClip;
-
-typedef struct RNSpaceWindowRect {
-    uint32_t windowID;
-    CGRect frame;
-} RNSpaceWindowRect;
-
-RNStatus rn_space_set_rounded_clip(uint64_t spaceID,
-                                   const RNRoundedClip *_Nullable clips, size_t clipCount,
-                                   const RNSpaceWindowRect *_Nullable windows, size_t windowCount);
 
 CF_ASSUME_NONNULL_END
 CF_EXTERN_C_END

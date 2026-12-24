@@ -141,7 +141,6 @@ extension WindowManager {
         }
         if record.stage != previousStage { return true }
         if record.stage == .managed {
-            if facts.isChangingFullscreen != previous.isChangingFullscreen { return true }
             if facts.spaceID != previous.spaceID || facts.frame != previous.frame { return true }
             if let wanted = wantedSpaces[id], facts.spaceID != wanted { return true }
         }
@@ -228,7 +227,6 @@ extension WindowManager {
     private func bringOnScreenIfStranded(_ record: WindowRecord) -> Bool {
         let space = record.facts.spaceID
         guard usesSpaces, stages.owns(space), agents[record.pid] == nil, let key = stages.display[space],
-              stageAway[space] != false,
               let shown = displaySpaces.first(where: { $0.display == key })?.shown, shown != space,
               server.move([record.id], toSpace: shown) else { return false }
         Log.info("\(record.appName) opened window \(record.id) on Space \(space), which ring keeps out of sight; moved it to Space \(shown)")
@@ -473,8 +471,7 @@ extension WindowManager {
             return
         }
         let takesFocus = !isStartingUp && kept.place.hadFocus && server.frontPID() == record.pid
-        let geometry = record.facts.isChangingFullscreen ? kept.con.geometry : record.facts.frame
-        guard treeUnpark(kept, record.info, geometry: geometry, focus: takesFocus) != nil else {
+        guard treeUnpark(kept, record.info, geometry: record.facts.frame, focus: takesFocus) != nil else {
             manage(record, hint: kept.place, returning: true)
             return
         }
