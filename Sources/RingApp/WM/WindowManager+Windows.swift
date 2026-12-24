@@ -466,7 +466,8 @@ extension WindowManager {
             manage(record, hint: place, returning: true)
             return
         }
-        let takesFocus = !isStartingUp && kept.place.hadFocus && server.frontPID() == record.pid
+        let takesFocus = !isStartingUp && agents[record.pid] == nil
+            && (reason == .minimized || (kept.place.hadFocus && server.frontPID() == record.pid))
         let geometry = record.facts.isChangingFullscreen ? kept.con.geometry : record.facts.frame
         let adoptFloatingFrame = reason == .minimized && kept.floatingContainer != nil
             && record.facts.frame.width >= 1 && record.facts.frame.height >= 1
@@ -496,6 +497,7 @@ extension WindowManager {
         }
         if reason == .minimized, takesFocus, tree.focused === kept.con {
             handledFocus = .some(record.id)
+            pendingFocus = (record.id, scheduler.now)
             scheduleFocusCheck()
         }
     }

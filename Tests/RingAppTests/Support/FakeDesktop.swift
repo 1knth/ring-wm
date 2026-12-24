@@ -369,20 +369,22 @@ final class FakeDesktop {
         emit(.titleChanged(id, title: title))
     }
 
-    func minimize(_ id: UInt32, _ minimized: Bool = true) {
+    func minimize(_ id: UInt32, _ minimized: Bool = true, activates: Bool = true) {
         guard let window = windows[id] else { return }
         windows[id]?.minimized = minimized
         if minimized, apps[window.pid]?.keyWindow == id {
             apps[window.pid]?.keyWindow = nil
         } else if !minimized {
-            apps[window.pid]?.keyWindow = id
             if let display = displayIndex(ofSpace: window.space) ?? Optional(0) { windows[id]?.space = displays[display].shown }
-            activate(window.pid)
-            order.removeAll { $0 == id }
-            order.insert(id, at: 0)
+            if activates {
+                apps[window.pid]?.keyWindow = id
+                activate(window.pid)
+                order.removeAll { $0 == id }
+                order.insert(id, at: 0)
+            }
         }
         windowsChanged(window.pid)
-        focusChanged(frontPID)
+        if activates || minimized { focusChanged(frontPID) }
     }
 
     /// An app takes a window off screen without closing it.

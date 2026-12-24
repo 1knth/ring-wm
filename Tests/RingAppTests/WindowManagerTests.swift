@@ -1779,6 +1779,41 @@ private let bordered = "default_border pixel 2\n"
     h.expectSound()
 }
 
+@Test func unminimizingATabBeforeAppActivationKeepsItVisibleAndFocused() {
+    let h = Harness(config: plain)
+    let first = h.desktop.launch("T3")
+    let second = h.desktop.launch("Rex")
+    let a = h.desktop.open(first, "a")
+    let b = h.desktop.open(second, "b")
+    h.start()
+    h.run("layout tabbed")
+    h.wait(0.5)
+    let stage = h.stage("1")!
+    #expect(h.desktop.onScreen() == [b])
+    #expect(h.desktop.space(of: b) == stage && h.desktop.space(of: a) == h.backstage())
+
+    h.desktop.minimize(b)
+    h.wait(0.5)
+    #expect(h.desktop.onScreen() == [a])
+    #expect(h.desktop.keyWindow == a)
+
+    h.desktop.clearLog()
+    h.desktop.minimize(b, false, activates: false)
+    h.wait(0.05)
+    #expect(h.desktop.space(of: b) == stage)
+    #expect(h.desktop.space(of: a) == h.backstage())
+    #expect(!h.desktop.log.contains { $0.hasPrefix("move \(b) ") })
+    #expect(!h.desktop.log.contains { $0.hasPrefix("focus") || $0.hasPrefix("raise") })
+
+    h.desktop.click(b)
+    h.wait(0.5)
+    #expect(h.desktop.onScreen() == [b])
+    #expect(h.desktop.keyWindow == b)
+    #expect(h.tree.focused.window?.id == b)
+    #expect(!h.desktop.log.contains { $0.hasPrefix("move \(b) ") })
+    h.expectSound()
+}
+
 @Test func aWindowThatClosesWhileMinimizedLeavesNothingBehind() {
     let h = Harness(config: plain)
     let app = h.desktop.launch("Ghostty")
