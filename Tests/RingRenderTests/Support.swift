@@ -14,7 +14,7 @@ final class Fixture {
     let tree: Tree
     private var lastWindow: WindowID = 100
 
-    init(settings: TreeSettings = TreeSettings()) {
+    init(settings: TreeSettings) {
         tree = Tree(settings: settings)
     }
 
@@ -164,8 +164,9 @@ struct Lottery {
 
 extension Fixture {
     /// A fixture whose tree has these settings.
-    convenience init(_ configure: (inout TreeSettings) -> Void) {
+    convenience init(_ configure: (inout TreeSettings) -> Void = { _ in }) {
         var settings = TreeSettings()
+        settings.tabBars = true
         configure(&settings)
         self.init(settings: settings)
     }

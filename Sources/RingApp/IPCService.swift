@@ -11,7 +11,7 @@ import Foundation
 protocol IPCResponder: AnyObject {
     /// Runs a command string and replies with one result per command, as i3's RUN_COMMAND reply: before it
     /// returns, or later for a command that has to wait for something.
-    func runCommand(_ text: String, reply: @escaping ([[String: Any]]) -> Void)
+    func runCommand(_ text: String, client: UInt64, reply: @escaping ([[String: Any]]) -> Void)
     var tree: Tree { get }
     func barConfig(id: String) -> [String: Any]?
     var barIDs: [String] { get }
@@ -38,12 +38,16 @@ final class IPCService {
     func start(responder: IPCResponder) throws {
         self.responder = responder
         let server = try IPCServer(path: path)
-        server.start(queue: .main) { [weak self] type, payload, reply in
+        server.start(queue: .main, onDisconnect: { [weak self] client in
+            guard let responder = self?.responder,
+                  responder.tree.clientReserved.removeValue(forKey: client) != nil else { return }
+            responder.flush()
+        }) { [weak self] type, payload, client, reply in
             guard let self, let responder = self.responder, IPCMessageType(rawValue: type) == .runCommand else {
                 return reply(self?.answer(type, payload) ?? Data("{\"success\":false}".utf8))
             }
             Trace.begin("ipc")
-            responder.runCommand(String(decoding: payload, as: UTF8.self)) { reply(self.json($0)) }
+            responder.runCommand(String(decoding: payload, as: UTF8.self), client: client) { reply(self.json($0)) }
             Trace.mark("command")
             responder.flushIfNeeded()
         }

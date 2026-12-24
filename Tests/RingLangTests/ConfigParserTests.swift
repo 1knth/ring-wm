@@ -141,7 +141,8 @@ func parseConfig(_ text: String, files: [String: String] = [:],
     #expect(config("tab_bars no").tabBars == false)
     #expect(config("tab_bars no").treeSettings.tabBars == false)
     #expect(config("tab_bars yes").tabBars)
-    #expect(Config().treeSettings.tabBars)
+    #expect(config("tab_bars yes").treeSettings.tabBars)
+    #expect(Config().treeSettings.tabBars == false)
     #expect(config("focus_on_window_activation none").focusOnWindowActivation == .none)
     #expect(config("FONT pango:Menlo 9").font == "pango:Menlo 9")
 }

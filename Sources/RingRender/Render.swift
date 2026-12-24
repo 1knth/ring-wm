@@ -193,7 +193,7 @@ private struct RenderPass {
     private mutating func render(output: Con, info: OutputInfo) {
         let frame = IntRect(info.frame)
         let visibleFrame = IntRect(info.visibleFrame)
-        let usable = usableFrame(of: output, info: info, settings: settings)
+        let usable = usableFrame(of: output, info: info, tree: tree)
         output.rect = frame.cgRect
         output.windowRect = .zero
         output.decoRect = .zero

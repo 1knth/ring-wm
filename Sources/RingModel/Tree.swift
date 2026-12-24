@@ -69,7 +69,7 @@ public struct TreeSettings: Sendable, Equatable {
     /// ring's `tab_bars`: whether tabbed and stacked containers draw their row of titles. Without it their
     /// children are laid out in the whole container and drawn with a border on all four sides, and an
     /// external bar can show the tabs from the IPC tree.
-    public var tabBars = true
+    public var tabBars = false
     public var showMarks = true
 
     public init() {}
@@ -106,6 +106,7 @@ public final class Tree {
     /// Before the first output is added it is the root.
     public var focused: Con
     public var settings: TreeSettings
+    public var clientReserved: [UInt64: Gaps] = [:]
     /// Appended to by the operations, drained by the app.
     public var events: [TreeEvent] = []
     /// The workspace `workspace back_and_forth` returns to.

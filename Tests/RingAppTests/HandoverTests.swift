@@ -24,7 +24,7 @@ import Testing
 
     private func serve(_ path: String) throws -> IPCServer {
         let server = try IPCServer(path: path)
-        server.start(queue: DispatchQueue(label: "test.handover")) { _, payload, reply in reply(payload) }
+        server.start(queue: DispatchQueue(label: "test.handover")) { _, payload, _, reply in reply(payload) }
         return server
     }
 

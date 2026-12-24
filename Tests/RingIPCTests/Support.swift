@@ -117,7 +117,7 @@ final class Harness: @unchecked Sendable {
     init(
         configuration: IPCServer.Configuration = IPCServer.Configuration(),
         queue: DispatchQueue = DispatchQueue(label: "test.handler"),
-        handler: @escaping IPCServer.Handler
+        handler: @escaping (UInt32, Data, @escaping IPCServer.Reply) -> Void
     ) throws {
         directory = try TestDirectory()
         path = directory.file("s")
@@ -127,7 +127,7 @@ final class Harness: @unchecked Sendable {
             directory.remove()
             throw error
         }
-        server.start(queue: queue, handler: handler)
+        server.start(queue: queue) { type, payload, _, reply in handler(type, payload, reply) }
     }
 
     /// A server whose handler answers every request with its own payload.

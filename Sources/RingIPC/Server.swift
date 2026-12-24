@@ -19,7 +19,9 @@ public final class IPCServer: @unchecked Sendable {
 
     /// Receives every request except SUBSCRIBE. `type` is the raw number from the wire, so message
     /// types this package has no name for arrive here too.
-    public typealias Handler = (_ type: UInt32, _ payload: Data, _ reply: @escaping Reply) -> Void
+    public typealias Handler = (_ type: UInt32, _ payload: Data, _ client: UInt64, _ reply: @escaping Reply) -> Void
+
+    public typealias DisconnectHandler = (_ client: UInt64) -> Void
 
     public struct Configuration: Equatable, Sendable {
         /// The largest request payload accepted. A client announcing more is disconnected.
@@ -82,8 +84,9 @@ public final class IPCServer: @unchecked Sendable {
     ///
     /// The server keeps the handler until `stop()`, so a handler that captures the server strongly
     /// keeps it alive until then.
-    public func start(queue: DispatchQueue = .main, handler: @escaping Handler) {
-        core.start(queue: queue, handler: handler)
+    public func start(queue: DispatchQueue = .main, onDisconnect: @escaping DisconnectHandler = { _ in },
+                      handler: @escaping Handler) {
+        core.start(queue: queue, onDisconnect: onDisconnect, handler: handler)
     }
 
     /// Closes every client and the listening socket and removes the socket file. Everything is
@@ -144,6 +147,7 @@ private final class ServerCore: @unchecked Sendable {
     private var started = false
     private var stopped = false
     private var handler: IPCServer.Handler?
+    private var onDisconnect: IPCServer.DisconnectHandler?
     private var handlerQueue: DispatchQueue?
     private var listenSource: DispatchSourceRead?
     private var listenPaused = false
@@ -166,12 +170,14 @@ private final class ServerCore: @unchecked Sendable {
 
     // MARK: Entry points, callable from any thread
 
-    func start(queue handlerQueue: DispatchQueue, handler: @escaping IPCServer.Handler) {
+    func start(queue handlerQueue: DispatchQueue, onDisconnect: @escaping IPCServer.DisconnectHandler,
+               handler: @escaping IPCServer.Handler) {
         queue.sync {
             precondition(!started, "IPCServer.start(queue:handler:) was called more than once")
             started = true
             guard !stopped else { return }
             self.handler = handler
+            self.onDisconnect = onDisconnect
             self.handlerQueue = handlerQueue
 
             let source = DispatchSource.makeReadSource(fileDescriptor: socket.descriptor, queue: queue)
@@ -188,14 +194,14 @@ private final class ServerCore: @unchecked Sendable {
     }
 
     func stop() {
-        var retired: IPCServer.Handler?
+        var retired: (IPCServer.Handler?, IPCServer.DisconnectHandler?)
         stopLock.lock()
         if !finished {
             stopFlag.set()
-            retired = queue.sync { () -> IPCServer.Handler? in
-                let handler = self.handler
+            retired = queue.sync {
+                let handlers = (handler, onDisconnect)
                 shutDown()
-                return handler
+                return handlers
             }
             // Descriptors are closed by the cancel handlers of their sources.
             teardown.wait()
@@ -241,6 +247,7 @@ private final class ServerCore: @unchecked Sendable {
     private func shutDown() {
         stopped = true
         handler = nil
+        onDisconnect = nil
         handlerQueue = nil
         socket.unlinkSocketFile()
         if let source = listenSource {
@@ -385,7 +392,7 @@ private final class ServerCore: @unchecked Sendable {
         }
         handlerQueue.async { [stopFlag] in
             guard !stopFlag.isSet else { return }
-            handler(type, payload) { token.reply($0) }
+            handler(type, payload, connectionID) { token.reply($0) }
         }
     }
 
@@ -512,6 +519,12 @@ private final class ServerCore: @unchecked Sendable {
             connection.writer = nil
             writer.cancel()
             if !connection.writeArmed { writer.resume() }
+        }
+        guard let onDisconnect, let handlerQueue else { return }
+        let connectionID = connection.id
+        handlerQueue.async { [stopFlag] in
+            guard !stopFlag.isSet else { return }
+            onDisconnect(connectionID)
         }
     }
 }
