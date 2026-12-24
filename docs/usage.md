@@ -93,8 +93,8 @@ hide_method auto
 output * reserve bottom 30
 output dell reserve top 34
 
-# Show or hide ring's tabbed/stacked title bar overlays.
-tab_bars no
+# Show a row of window titles above tabbed and stacked containers. Off by default.
+tab_bars yes
 
 # Run a shell command whenever an IPC event fires:
 # events: workspace, window, output, mode, binding, shutdown, tick
@@ -177,7 +177,7 @@ reserve top 0 bottom 30
 
 ### QuickZsh
 
-[QuickZsh](https://github.com/1knth/quickzsh) finds and connects to `ring` by itself; neither side needs any config. Bars should reserve their space with `reserve`, not `gaps`, which overwrites your own gaps and stays behind if the bar crashes. If your bar shows the tabs of tabbed and stacked containers, you can hide ring's own with `tab_bars no`.
+[QuickZsh](https://github.com/1knth/quickzsh) finds and connects to `ring` by itself; neither side needs any config. Bars should reserve their space with `reserve`, not `gaps`, which overwrites your own gaps and stays behind if the bar crashes. If your bar shows the tabs of tabbed and stacked containers, leave ring's own off (`tab_bars no`, the default).
 
 ### Isolated agent workspaces (`agent` commands)
 

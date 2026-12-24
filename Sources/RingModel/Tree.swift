@@ -69,7 +69,7 @@ public struct TreeSettings: Sendable, Equatable {
     /// ring's `tab_bars`: whether tabbed and stacked containers draw their row of titles. Without it their
     /// children are laid out in the whole container and drawn with a border on all four sides, and an
     /// external bar can show the tabs from the IPC tree.
-    public var tabBars = true
+    public var tabBars = false
     public var showMarks = true
 
     public init() {}
