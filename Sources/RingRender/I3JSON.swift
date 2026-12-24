@@ -625,7 +625,7 @@ public enum I3JSON {
     }
 
     private static func writeContentNode(of output: Con, in tree: Tree, anyUrgent: Bool, into writer: inout ByteWriter) {
-        let area = output.output.map { usableFrame(of: output, info: $0, settings: tree.settings).cgRect } ?? .zero
+        let area = output.output.map { usableFrame(of: output, info: $0, tree: tree).cgRect } ?? .zero
         writer.appendStatic(
             "{\"border\":\"normal\",\"current_border_width\":-1,\"deco_rect\":{\"height\":0,\"width\":0,\"x\":0,\"y\":0},\"floating\":\"auto_off\",\"floating_nodes\":[],\"focus\":[")
         for (idx, child) in output.focusOrder.enumerated() {
@@ -981,7 +981,7 @@ public enum I3JSON {
 
     /// i3's `content` container: the one child of an output, holding its workspaces.
     private static func content(of output: Con, in tree: Tree) -> [String: Any] {
-        let area = output.output.map { usableFrame(of: output, info: $0, settings: tree.settings).cgRect } ?? .zero
+        let area = output.output.map { usableFrame(of: output, info: $0, tree: tree).cgRect } ?? .zero
         let zero = rect(.zero)
         return [
             "id": contentID(for: output),

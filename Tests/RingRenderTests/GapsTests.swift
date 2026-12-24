@@ -196,6 +196,17 @@ import Testing
     #expect(two.rect == rect(1005, 5, 775, 565))
 }
 
+@Test func theLargestReserveOnEachSideOfEachOutputCounts() {
+    let fixture = Fixture { $0.reserved = ["Left": Gaps(top: 30, bottom: 10)] }
+    fixture.output("Left", frame: rect(0, 0, 1000, 600))
+    fixture.output("Right", frame: rect(1000, 0, 800, 600), primary: false)
+    fixture.tree.clientReserved = [1: Gaps(top: 20, bottom: 25), 2: Gaps(right: 5, bottom: 15, left: 7)]
+    let result = fixture.render()
+
+    #expect(result.outputs[0].usableFrame == rect(7, 30, 988, 545))
+    #expect(result.outputs[1].usableFrame == rect(1007, 20, 788, 555))
+}
+
 @Test func floatingContainersHaveNoGaps() {
     let fixture = Fixture { $0.gaps = Gaps(inner: 10, top: 10, right: 10, bottom: 10, left: 10) }
     let workspace = fixture.singleWorkspace()

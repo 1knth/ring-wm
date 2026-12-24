@@ -74,7 +74,7 @@ final class Engine {
 
     /// Parses and runs a command string. The reply is i3's: one object per command, or a single parse error.
     /// It is given before this returns, except after `agent launch` and `agent shot`, which take a moment.
-    func run(_ text: String, reply: @escaping ([[String: Any]]) -> Void) {
+    func run(_ text: String, client: UInt64? = nil, reply: @escaping ([[String: Any]]) -> Void) {
         let list: CommandList
         do {
             list = try CommandParser.parse(text)
@@ -85,7 +85,7 @@ final class Engine {
         }
         let late = LateOutcomes()
         self.late = late
-        var outcomes = run(list)
+        var outcomes = run(list, client: client)
         self.late = nil
         late.finish = {
             for (index, outcome) in late.outcomes { outcomes[index] = outcome }
@@ -111,7 +111,7 @@ final class Engine {
     /// Runs parsed commands. With `con`, commands without criteria act on that container instead of the
     /// focused one, as for the window a `for_window` rule matched.
     @discardableResult
-    func run(_ list: CommandList, on con: Con? = nil) -> [CommandOutcome] {
+    func run(_ list: CommandList, on con: Con? = nil, client: UInt64? = nil) -> [CommandOutcome] {
         var outcomes: [CommandOutcome] = []
         for group in list.groups {
             // Each command of a group starts from the same containers: the ones the criteria matched when the
@@ -154,7 +154,7 @@ final class Engine {
             }
             for command in group.commands {
                 late?.index = outcomes.count
-                let outcome = execute(command, targets: targets)
+                let outcome = execute(command, targets: targets, client: client)
                 if let error = outcome.error { Log.debug("command '\(command)': \(error)") }
                 outcomes.append(outcome)
             }
@@ -165,7 +165,7 @@ final class Engine {
 
     // MARK: One command
 
-    private func execute(_ command: Command, targets: [Con]?) -> CommandOutcome {
+    private func execute(_ command: Command, targets: [Con]?, client: UInt64?) -> CommandOutcome {
         switch command {
         case .exec(let line, _):
             exec(line)
@@ -204,6 +204,12 @@ final class Engine {
             return .failed("append_layout is not supported")
         case .kill(let mode):
             return kill(mode, targets: targets)
+        case .reserve(let space):
+            guard let client else {
+                return .failed("reserve lasts as long as the IPC connection that sends it, so it does not work from a key binding or the config")
+            }
+            tree.clientReserved[client] = space
+            return .ok
         case .agent(let command):
             return agent(command, targets: targets)
         default:

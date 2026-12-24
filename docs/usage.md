@@ -161,6 +161,24 @@ Supported IPC types: `command`, `get_workspaces`, `get_outputs`, `get_tree`, `ge
 
 Socket resolution order: `$RINGSOCK`, then `$I3SOCK`, then `<TMPDIR>/ring-<uid>/ipc.sock`.
 
+### Reserving space for a bar (`reserve`)
+
+A bar that keeps an IPC connection open can keep windows clear of itself without touching your gaps or config:
+
+```text
+reserve top 0 bottom 30
+```
+
+- It applies to every output. Sides are `top`, `right`, `bottom` and `left`, in pixels. Each `reserve` replaces the connection's previous one, sides left out are 0, and `reserve` alone clears it.
+- It lasts until the connection closes. It survives `reload`; after `restart` the bar has to reconnect and send it again.
+- When several bars, or `output ... reserve` in the config, ask for the same side, the largest value counts, not the sum.
+- From a key binding or the config it fails with an error. `ring reserve ...` and `ring-msg reserve ...` succeed but have no lasting effect, because they disconnect as soon as they have the reply.
+- Versions of `ring` without `reserve` reply `"success": false` with `"parse_error": true`.
+
+### QuickZsh
+
+[QuickZsh](https://github.com/1knth/quickzsh) finds and connects to `ring` by itself; neither side needs any config. Bars should reserve their space with `reserve`, not `gaps`, which overwrites your own gaps and stays behind if the bar crashes. If your bar shows the tabs of tabbed and stacked containers, you can hide ring's own with `tab_bars no`.
+
 ### Isolated agent workspaces (`agent` commands)
 
 `ring` includes built-in `agent` commands for launching and driving apps off-screen without disturbing your active workspace or pointer:

@@ -86,6 +86,29 @@ import Testing
         #expect(try client.request(.runCommand, "") == "42")
     }
 
+    @Test func aDisconnectNamesTheClientAfterItsLastRequest() throws {
+        let directory = try TestDirectory()
+        defer { directory.remove() }
+        let server = try IPCServer(path: directory.file("s"))
+        defer { server.stop() }
+        let log = Locked<[String]>([])
+        server.start(queue: DispatchQueue(label: "h"), onDisconnect: { client in
+            log.withLock { $0.append("\(client) gone") }
+        }) { _, payload, client, reply in
+            log.withLock { $0.append("\(client) \(payload.text)") }
+            reply(payload)
+        }
+        let staying = try IPCClient(path: server.path, timeout: patience)
+        #expect(try staying.request(.runCommand, "a") == "a")
+        let leaving = try RawSocket(path: server.path)
+        leaving.write(IPCMessage(type: .runCommand, payload: "b".data).encoded())
+        #expect(leaving.readMessage()?.payload.text == "b")
+        leaving.write(IPCMessage(type: .runCommand, payload: "c".data).encoded())
+        leaving.close()
+        #expect(eventually { log.current.count == 4 })
+        #expect(log.current == ["1 a", "2 b", "2 c", "2 gone"])
+    }
+
     @Test func broadcastsReachOnlySubscribersInOrder() throws {
         let harness = try Harness()
         defer { harness.stop() }
@@ -422,7 +445,7 @@ import Testing
         #expect(server.clientCount == 0)
         server.stop()
         server.broadcast(event: .workspace, payload: "{}".data)
-        server.start(queue: DispatchQueue(label: "late")) { _, _, _ in }
+        server.start(queue: DispatchQueue(label: "late")) { _, _, _, _ in }
         #expect(!fileExists(directory.file("s")))
     }
 }
@@ -455,7 +478,7 @@ import Testing
 
         let server = try IPCServer(path: path)
         defer { server.stop() }
-        server.start(queue: DispatchQueue(label: "h")) { _, payload, reply in reply(payload) }
+        server.start(queue: DispatchQueue(label: "h")) { _, payload, _, reply in reply(payload) }
         let client = try IPCClient(path: path, timeout: patience)
         #expect(try client.request(.runCommand, "hi") == "hi")
     }
@@ -508,7 +531,7 @@ import Testing
         let path = directory.file("s")
         for round in 0 ..< 3 {
             let server = try IPCServer(path: path)
-            server.start(queue: DispatchQueue(label: "h")) { _, payload, reply in reply(payload) }
+            server.start(queue: DispatchQueue(label: "h")) { _, payload, _, reply in reply(payload) }
             let client = try IPCClient(path: path, timeout: patience)
             #expect(try client.request(.runCommand, "\(round)") == "\(round)")
             server.stop()
@@ -538,7 +561,7 @@ import Testing
         defer { directory.remove() }
         let path = directory.file("s")
         var server: IPCServer? = try IPCServer(path: path)
-        server?.start(queue: DispatchQueue(label: "h")) { _, payload, reply in reply(payload) }
+        server?.start(queue: DispatchQueue(label: "h")) { _, payload, _, reply in reply(payload) }
         let client = try IPCClient(path: path, timeout: patience)
         #expect(try client.request(.runCommand, "x") == "x")
         server = nil

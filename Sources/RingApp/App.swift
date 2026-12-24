@@ -709,7 +709,9 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
 
     // MARK: IPC
 
-    func runCommand(_ text: String, reply: @escaping ([[String: Any]]) -> Void) { engine.run(text, reply: reply) }
+    func runCommand(_ text: String, client: UInt64, reply: @escaping ([[String: Any]]) -> Void) {
+        engine.run(text, client: client, reply: reply)
+    }
 
     var tree: Tree { wm.tree }
 

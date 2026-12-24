@@ -106,6 +106,7 @@ public final class Tree {
     /// Before the first output is added it is the root.
     public var focused: Con
     public var settings: TreeSettings
+    public var clientReserved: [UInt64: Gaps] = [:]
     /// Appended to by the operations, drained by the app.
     public var events: [TreeEvent] = []
     /// The workspace `workspace back_and_forth` returns to.

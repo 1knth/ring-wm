@@ -270,6 +270,7 @@ public enum Command: Sendable, Equatable {
     case open
     case swap(SwapTarget)
     case gaps(GapsType, GapsScope, GapsMode, Int)
+    case reserve(Gaps)
     case titleFormat(String)
     case titleWindowIcon(TitleWindowIcon)
     case barMode(BarModeChange, barID: String?)
@@ -454,6 +455,8 @@ extension Command: CustomStringConvertible {
             }
         case .gaps(let type, let scope, let mode, let pixels):
             return "gaps \(type.rawValue) \(scope.rawValue) \(mode.rawValue) \(pixels)"
+        case .reserve(let space):
+            return "reserve top \(space.top) right \(space.right) bottom \(space.bottom) left \(space.left)"
         case .titleFormat(let format):
             return "title_format \(CommandSyntax.argument(format))"
         case .titleWindowIcon(let icon):

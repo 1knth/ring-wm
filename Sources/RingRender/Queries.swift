@@ -139,9 +139,15 @@ func fullscreenContainer(of workspace: Con) -> Con? {
     return firstOutput
 }
 
-/// An output's area for workspaces: its visible frame without the space the config reserves for a bar.
-func usableFrame(of output: Con, info: OutputInfo, settings: TreeSettings) -> IntRect {
-    let reserve = settings.reserved[info.name] ?? settings.reserved[output.name] ?? settings.reserved["*"] ?? .zero
+func usableFrame(of output: Con, info: OutputInfo, tree: Tree) -> IntRect {
+    let configured = tree.settings.reserved
+    var reserve = configured[info.name] ?? configured[output.name] ?? configured["*"] ?? .zero
+    for client in tree.clientReserved.values {
+        reserve.top = max(reserve.top, client.top)
+        reserve.right = max(reserve.right, client.right)
+        reserve.bottom = max(reserve.bottom, client.bottom)
+        reserve.left = max(reserve.left, client.left)
+    }
     return IntRect(info.visibleFrame)
         .inset(top: max(reserve.top, 0), left: max(reserve.left, 0),
                bottom: max(reserve.bottom, 0), right: max(reserve.right, 0))

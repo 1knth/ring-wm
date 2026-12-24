@@ -59,8 +59,8 @@ struct CommandReader {
     static let commandKeywords = [
         "move", "exec", "exit", "restart", "reload", "shmlog", "debuglog", "border", "layout", "append_layout",
         "workspace", "focus", "kill", "open", "fullscreen", "sticky", "split", "floating", "mark", "unmark",
-        "resize", "rename", "nop", "scratchpad", "swap", "title_format", "title_window_icon", "mode", "bar", "gaps",
-        "agent",
+        "resize", "rename", "reserve", "nop", "scratchpad", "swap", "title_format", "title_window_icon", "mode", "bar",
+        "gaps", "agent",
     ]
     static let initial: [Token] = [.end, .literal("[")] + Token.literals(commandKeywords)
 
@@ -218,6 +218,7 @@ struct CommandReader {
         case "title_window_icon": return try titleWindowIcon()
         case "mode": return .mode(try string())
         case "bar": return try bar()
+        case "reserve": return .reserve(try reserve())
         case "agent": return .agent(try agent())
         default: return try gaps()
         }
@@ -503,6 +504,20 @@ struct CommandReader {
         let digits = value.lowercased().hasSuffix("px") ? String(value.dropLast(2)) : value
         guard let pixels = Lex.wholeNumber(digits) else { throw invalid("Expected a number of pixels, got \"\(value)\"") }
         return .gaps(type, scope, mode, pixels)
+    }
+
+    private mutating func reserve() throws(ScanError) -> Gaps {
+        var space = Gaps.zero
+        while let side = try keyword(["top", "right", "bottom", "left"], orEnd: true) {
+            let pixels = try number()
+            switch side {
+            case "top": space.top = pixels
+            case "right": space.right = pixels
+            case "bottom": space.bottom = pixels
+            default: space.left = pixels
+            }
+        }
+        return space
     }
 
     private mutating func agent() throws(ScanError) -> AgentCommand {
