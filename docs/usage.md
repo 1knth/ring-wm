@@ -1,0 +1,183 @@
+# Using ring
+
+`ring` is an i3-compatible tiling window manager for macOS 15+. If you already know i3, most of the [i3 User's Guide](https://i3wm.org/docs/userguide.html) applies directly.
+
+## Installation and permissions
+
+1. Install `ring.app` into `/Applications/ring.app` (see [Quick Start](../README.md#quick-start) or [docs/development.md](development.md#local-code-signing-and-reinstalling)).
+2. Optional: symlink the CLI binaries into your `PATH`:
+
+   ```sh
+   mkdir -p ~/.local/bin
+   ln -sf /Applications/ring.app/Contents/MacOS/ring ~/.local/bin/ring
+   ln -sf /Applications/ring.app/Contents/MacOS/ring-msg ~/.local/bin/ring-msg
+   ```
+
+3. Launch `/Applications/ring.app` and grant **Accessibility** access in **System Settings → Privacy & Security → Accessibility**.
+   - **Screen Recording** is only needed if you use `ring agent shot` / `ring agent record`.
+4. Run `ring doctor` to verify permissions, config parsing, and macOS Space capabilities.
+
+> **Important:** Keep only one copy of `ring.app` registered on your system. Duplicate `.app` copies under the same bundle identifier (`com.knth.ring`) can confuse macOS LaunchServices and break Accessibility/event-tap grants.
+
+## Configuration
+
+`ring` reads `$XDG_CONFIG_HOME/ring/config`, falling back to `~/.config/ring/config`. If no config exists on first launch, `ring` writes a macOS-adapted i3 starter config automatically.
+
+Check your config at any time without reloading:
+
+```sh
+ring -C
+ring -C -c /path/to/config
+```
+
+Apply edits live:
+
+- **Reload config:** `ring reload` (default `$mod+Shift+c`)
+- **Restart in place (preserves layout):** `ring restart` (default `$mod+Shift+r`)
+- **Menu bar panel:** Click the `ring` menu bar icon → **Customize Borders…** to live-edit border styles, widths, floating rules, edge/smart border rules, and colors; changes patch `~/.config/ring/config` in place without disturbing comments or bindings.
+
+### Modifiers
+
+macOS modifiers map onto i3 names as follows:
+
+| Config name | Aliases | macOS key |
+| --- | --- | --- |
+| `Mod1` | `Alt`, `Option`, `Opt` | Option (`⌥`) |
+| `Mod4` | `Cmd`, `Command`, `Super`, `Win` | Command (`⌘`) |
+| `Shift` | — | Shift (`⇧`) |
+| `Control` | `Ctrl` | Control (`⌃`) |
+
+The default config sets `set $mod Mod1` (Option).
+
+### Default keybindings
+
+| Shortcut | Action |
+| --- | --- |
+| `$mod+Return` | Open Terminal |
+| `$mod+Shift+q` | Close focused window |
+| `$mod+h / j / k / l` (or arrows) | Focus left / down / up / right |
+| `$mod+Shift+h / j / k / l` (or arrows) | Move window left / down / up / right |
+| `$mod+b` / `$mod+v` | Split horizontal / vertical |
+| `$mod+f` | Toggle fullscreen |
+| `$mod+s` / `$mod+w` / `$mod+e` | Stacking / tabbed / toggle split layout |
+| `$mod+Shift+space` | Toggle floating |
+| `$mod+space` | Toggle focus between tiling and floating |
+| `$mod+a` | Focus parent container |
+| `$mod+1` .. `$mod+0` | Switch to workspace 1–10 |
+| `$mod+Shift+1` .. `$mod+Shift+0` | Move container to workspace 1–10 |
+| `$mod+Shift+minus` / `$mod+minus` | Move to / toggle scratchpad |
+| `$mod+r` | Enter `resize` mode (`h/j/k/l` or arrows; `Enter`/`Esc` to exit) |
+| `$mod+Shift+c` | Reload config |
+| `$mod+Shift+r` | Restart `ring` in place |
+| `$mod+Shift+e` | Exit `ring` (restores windows cleanly) |
+
+Mouse dragging: hold `floating_modifier` (default `$mod`) and drag floating windows, or drag tiled windows to swap/drop them when `tiling_drag` includes `modifier` or `titlebar`.
+
+### Ring-specific config directives
+
+In addition to standard i3 directives (`bindsym`, `bindcode`, `mode`, `gaps`, `default_border`, `default_floating_border`, `smart_borders`, `smart_gaps`, `hide_edge_borders`, `client.*`, `for_window`, `assign`, `no_focus`, `exec`, `exec_always`, `include`, `bar`, `workspace ... output`, `focus_follows_mouse`, `mouse_warping`, `workspace_auto_back_and_forth`), `ring` adds macOS-specific directives:
+
+```conf
+# Start ring automatically at macOS login.
+start_at_login yes
+
+# How hidden workspaces are taken off screen:
+#   auto   - per-workspace native Spaces ("stages"), falling back to space, then corner
+#   stage  - per-workspace native Spaces
+#   space  - one hidden Space for all inactive workspaces
+#   corner - park hidden windows at a screen corner (no private Space APIs)
+hide_method auto
+
+# Reserve screen edges for custom status bars (e.g. SketchyBar).
+# Use `*` for all displays, `primary`, or a substring of the display name.
+output * reserve bottom 30
+output dell reserve top 34
+
+# Show or hide ring's tabbed/stacked title bar overlays.
+tab_bars no
+
+# Run a shell command whenever an IPC event fires:
+# events: workspace, window, output, mode, binding, shutdown, tick
+# Hook environment variables: RING_EVENT, RING_CHANGE, RING_WORKSPACE, RING_PREV_WORKSPACE, RING_OUTPUT
+on workspace exec sketchybar --trigger ring_workspace
+```
+
+### Window rules and criteria
+
+Use `for_window`, `assign`, and `no_focus` with regular-expression criteria. On macOS, `app_id` matches the app's bundle identifier (for example `com.apple.systempreferences`) and `class` matches the application name:
+
+```conf
+for_window [app_id="^com\.apple\.systempreferences$"] floating enable
+for_window [title="Picture-in-Picture"] floating enable, sticky enable
+assign [app_id="^com\.mitchellh\.ghostty$"] workspace number 1
+no_focus [window_role="AXSheet"]
+```
+
+Supported criteria keys: `app_id`, `class`, `instance`, `title`, `window_role`, `window_type`, `workspace`, `id`, `con_id`, `pid`, `con_mark`, `tiling`, `floating`, `floating_from`, `tiling_from`, `urgent`, `machine`.
+
+Find bundle IDs and window IDs of open windows with:
+
+```sh
+ring list-windows --all
+```
+
+## CLI, `ring-msg`, and IPC
+
+### `ring` commands
+
+```sh
+ring [-c <config>] [-V]      # Start the window manager
+ring --replace               # Replace a running ring, preserving layout
+ring <command>               # Send an i3 command to the running ring (e.g. `ring workspace 3`)
+ring doctor [-c <config>]    # Check config, Accessibility, and macOS Space support
+ring -C [-c <config>]        # Validate config syntax and keybindings
+ring --get-socketpath        # Print the active IPC socket path
+ring --version
+```
+
+Formatted listing helpers (useful in scripts and fuzzy pickers):
+
+```sh
+ring list-workspaces [--all | --focused | --visible] [--output <name>] [--empty yes|no] [--format <format>]
+ring list-windows [--all | --focused] [--workspace <name>|focused|visible]... [--output <name>] [--app-id <bundle-id>] [--scratchpad] [--format <format>]
+ring list-outputs [--focused] [--format <format>]
+```
+
+### `ring-msg` (fast C IPC client)
+
+Prefer `ring-msg` over `ring msg` inside status bars, keybinding helpers, and tight loops. `ring-msg` is a standalone C binary with no Swift or AppKit startup cost (~2 ms end-to-end):
+
+```sh
+ring-msg [-q] [-v] [-h] [-s <socket>] [-t <type>] [-m] [-r] [<message>...]
+
+# Examples
+ring-msg workspace number 2
+ring-msg -t get_workspaces
+ring-msg -t get_tree
+ring-msg -t subscribe -m '["workspace", "window", "mode"]'
+```
+
+Supported IPC types: `command`, `get_workspaces`, `get_outputs`, `get_tree`, `get_marks`, `get_bar_config`, `get_version`, `get_binding_modes`, `get_config`, `send_tick`, `subscribe`, `get_binding_state`, `sync`.
+
+Socket resolution order: `$RINGSOCK`, then `$I3SOCK`, then `<TMPDIR>/ring-<uid>/ipc.sock`.
+
+### Isolated agent workspaces (`agent` commands)
+
+`ring` includes built-in `agent` commands for launching and driving apps off-screen without disturbing your active workspace or pointer:
+
+```sh
+ring-msg 'agent launch com.apple.TextEdit'
+ring-msg 'agent windows'
+ring-msg 'agent shot /tmp/window.png'
+ring-msg 'agent click 200 120'
+ring-msg 'agent type "hello"'
+ring-msg 'agent release'
+```
+
+## Troubleshooting
+
+- **Run diagnostics first:** `ring doctor` checks config syntax, Accessibility permission, active socket, and available SkyLight capabilities.
+- **Check logs:** When launched as an app bundle, `ring` writes logs to `~/Library/Logs/ring.log` (keeping the previous log alongside it).
+- **Verbose logging:** Run from a terminal with `ring -V` or set `RING_DEBUG=1` in the environment.
+- **Permission broke after a rebuild:** Ensure you signed with the same certificate (`Ring Local Signing`) and have no stale duplicate `ring.app` copies registered in LaunchServices (see [docs/development.md](development.md#local-code-signing-and-reinstalling)).
+- **Other tiling WMs:** Disable AeroSpace, yabai, or Amethyst while running `ring` so two managers do not fight over window frames.
