@@ -118,9 +118,10 @@ public struct Stages: Codable, Equatable, Sendable {
     /// Spaces ring made itself. They are removed when ring quits.
     public private(set) var created: Set<UInt64> = []
     public private(set) var createdUUIDs: Set<String> = []
+    public var dockStartedAt: TimeInterval?
 
     private enum CodingKeys: String, CodingKey {
-        case home, backstage, stage, spare, anchor, display, created, createdUUIDs
+        case home, backstage, stage, spare, anchor, display, created, createdUUIDs, dockStartedAt
     }
 
     public init() {}
@@ -140,6 +141,7 @@ public struct Stages: Codable, Equatable, Sendable {
         display = try container.decode([UInt64: String].self, forKey: .display)
         created = try container.decode(Set<UInt64>.self, forKey: .created)
         createdUUIDs = try container.decodeIfPresent(Set<String>.self, forKey: .createdUUIDs) ?? []
+        dockStartedAt = try container.decodeIfPresent(TimeInterval.self, forKey: .dockStartedAt)
     }
 
     /// From what a ring without stages kept: each display's home and its one hidden Space.

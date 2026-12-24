@@ -247,6 +247,7 @@ final class WindowManager {
         refreshSpaces()
         if restored == nil {
             stages.adoptLeftovers(displaySpaces)
+            stages.dockStartedAt = server.dockPID().flatMap(processStart)
             planImport()
         }
         scheduleHeartbeat()

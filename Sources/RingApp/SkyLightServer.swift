@@ -240,6 +240,15 @@ final class SkyLightServer: WindowServer {
         return pid
     }
 
+    func dockPID() -> Int32? {
+        NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first?.processIdentifier
+    }
+
+    func restartDock() {
+        guard let pid = dockPID() else { return }
+        kill(pid, SIGTERM)
+    }
+
     func focusDesktop(ofScreen frame: CGRect) {
         let pid = desktopPID()
         guard pid > 0 else { return }

@@ -1405,6 +1405,69 @@ private let bordered = "default_border pixel 2\n"
     #expect(left)
 }
 
+@Test func leavingRestartsTheDockWhenItStartedOnOneOfRingsSpaces() throws {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Zen")
+    let video = h.desktop.open(app, "video")
+    h.start()
+    h.wait(1)
+    h.desktop.restartDock()
+    h.wait(1)
+    let saved = try h.saved()
+    h.wm.stop()
+
+    let next = Harness(continuing: h, config: plain)
+    next.wm.start(restored: try next.restored(saved))
+    next.wait(1)
+    next.desktop.clearLog()
+    next.wm.release {}
+    next.wait(2)
+
+    #expect(next.desktop.log.filter { $0 == "restart dock" }.count == 1)
+    #expect(next.desktop.log.last == "restart dock")
+    #expect(next.desktop.enterNativeFullscreen(video))
+}
+
+@Test func leavingKeepsTheDockThatWasThereBeforeRing() throws {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Zen")
+    let video = h.desktop.open(app, "video")
+    h.start()
+    h.wait(1)
+    let saved = try h.saved()
+    h.wm.stop()
+
+    let next = Harness(continuing: h, config: plain)
+    next.wm.start(restored: try next.restored(saved))
+    next.wait(1)
+    next.wm.release {}
+    next.wait(2)
+
+    #expect(!next.desktop.log.contains("restart dock"))
+    #expect(next.desktop.enterNativeFullscreen(video))
+}
+
+@Test func leavingKeepsTheDockWhenRingMadeNoSpaces() {
+    let h = Harness(config: plain + "hide_method corner\n")
+    h.start()
+    h.desktop.restartDock()
+    h.desktop.clearLog()
+    h.wm.release {}
+
+    #expect(!h.desktop.log.contains("restart dock"))
+}
+
+@Test func handingOverKeepsTheDockEvenWhenItIsStale() {
+    let h = Harness(config: plain)
+    h.start()
+    h.desktop.restartDock()
+    h.desktop.clearLog()
+    h.wm.stop()
+    h.wait(2)
+
+    #expect(!h.desktop.log.contains("restart dock"))
+}
+
 // MARK: The scratchpad
 
 @Test func aHiddenScratchpadWindowWhoseAppIsHiddenAndShownStaysInTheScratchpad() {

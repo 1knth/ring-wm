@@ -353,7 +353,8 @@ extension WindowManager {
     func release(limit: TimeInterval = 1.5, done: @escaping () -> Void) {
         guard isRunning else { return done() }
         stop()
-        var state = Release(done: done, deadline: scheduler.now + limit)
+        let dockKnowsStages = !stages.created.isEmpty && server.dockPID().flatMap(processStart) != stages.dockStartedAt
+        var state = Release(done: done, dockKnowsStages: dockKnowsStages, deadline: scheduler.now + limit)
         // A window parked at a corner goes back to its place in the layout.
         for id in records.keys.sorted() {
             guard let record = records[id], record.stage == .managed, tree.con(window: id) != nil,
@@ -378,6 +379,10 @@ extension WindowManager {
         }
         releasing = nil
         if !waiting.isEmpty { Log.warn("leaving before the desktop was all put back: \(waiting.joined(separator: ", "))") }
+        if state.dockKnowsStages {
+            Log.info("restarting the Dock, which started while ring's Spaces were there")
+            server.restartDock()
+        }
         state.done()
     }
 
@@ -451,6 +456,7 @@ extension WindowManager {
 /// The way out, while it is under way.
 struct Release {
     var done: () -> Void
+    var dockKnowsStages: Bool
     /// When to stop waiting, on the scheduler's clock.
     var deadline: TimeInterval
     /// Frame writes the apps have not answered yet.

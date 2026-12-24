@@ -64,10 +64,14 @@ final class FakeDesktop {
     }
 
     static let finderPID: Int32 = 1
+    static let dockPID: Int32 = 2
 
     let scheduler: VirtualScheduler
     private(set) var displays: [Display]
-    private(set) var apps: [Int32: App] = [finderPID: App(pid: finderPID, name: "Finder", bundleID: "com.apple.finder")]
+    private(set) var apps: [Int32: App] = [
+        finderPID: App(pid: finderPID, name: "Finder", bundleID: "com.apple.finder"),
+        dockPID: App(pid: dockPID, name: "Dock", bundleID: "com.apple.dock"),
+    ]
     private(set) var windows: [UInt32: Window] = [:]
     /// Front to back.
     private(set) var order: [UInt32] = []
@@ -83,7 +87,6 @@ final class FakeDesktop {
     private(set) var drawOrder: [UInt64] = []
     /// Spaces slid off screen.
     private(set) var away: Set<UInt64> = []
-    /// Spaces made through the window manager. The Dock does not know them and never goes to one.
     private(set) var made: Set<UInt64> = []
 
     /// "When switching to an application, switch to a Space with open windows".
@@ -472,6 +475,12 @@ final class FakeDesktop {
         emit(.spacesChanged)
     }
 
+    func restartDock() {
+        record("restart dock")
+        apps[Self.dockPID]?.startedAt = scheduler.now
+        for display in displays.indices { displays[display].dock = nil }
+    }
+
     /// The user removes a Space in Mission Control: its windows go to the Space the display shows.
     func removeSpace(_ space: UInt64) {
         guard let display = displayIndex(ofSpace: space), displays[display].spaces.count > 1 else { return }
@@ -752,6 +761,8 @@ final class FakeWindowServer: WindowServer {
     func focus(_ window: UInt32, pid: Int32, raise: Bool, previous: UInt32?) { desktop.focus(window, pid: pid, raise: raise) }
     func focusDesktop(ofScreen frame: CGRect) { desktop.focusDesktop() }
     func desktopPID() -> Int32 { FakeDesktop.finderPID }
+    func dockPID() -> Int32? { FakeDesktop.dockPID }
+    func restartDock() { desktop.restartDock() }
 
     func window(at point: CGPoint) -> UInt32? {
         desktop.displays.indices.flatMap { desktop.onScreen($0) }.first { desktop.frame(of: $0).contains(point) }
