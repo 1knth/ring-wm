@@ -2,35 +2,172 @@ import AppKit
 import Testing
 @testable import RingApp
 
+private func renderBitmap(_ image: NSImage) throws -> NSBitmapImageRep {
+    let width = Int(image.size.width * 2)
+    let height = Int(image.size.height * 2)
+    let bitmap = try #require(NSBitmapImageRep(
+        bitmapDataPlanes: nil,
+        pixelsWide: width,
+        pixelsHigh: height,
+        bitsPerSample: 8,
+        samplesPerPixel: 4,
+        hasAlpha: true,
+        isPlanar: false,
+        colorSpaceName: .deviceRGB,
+        bytesPerRow: 0,
+        bitsPerPixel: 0
+    ))
+    bitmap.size = image.size
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+    image.draw(in: NSRect(origin: .zero, size: image.size))
+    NSGraphicsContext.restoreGraphicsState()
+    return bitmap
+}
+
+private func alpha(in bitmap: NSBitmapImageRep, at point: NSPoint) -> CGFloat {
+    let x = min(max(Int(round(point.x * 2)), 0), bitmap.pixelsWide - 1)
+    let y = min(max(bitmap.pixelsHigh - 1 - Int(round(point.y * 2)), 0), bitmap.pixelsHigh - 1)
+    return bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0
+}
+
 @MainActor
-@Test func statusTitleReflectsRunState() {
-    var running = StatusSnapshot(
+@Test func statusPresentationReflectsRunStateAndViewModes() throws {
+    var state = StatusSnapshot(
         runState: .running,
         workspaces: [
             .init(name: "1", output: "Main", isVisible: true, isFocused: true, isUrgent: false),
             .init(name: "2", output: "Main", isVisible: false, isFocused: false, isUrgent: false),
+            .init(name: "3", output: "Main", isVisible: false, isFocused: false, isUrgent: false),
         ],
         focusedOutput: "Main",
         mode: "resize",
         version: "1.0"
     )
-    #expect(StatusItem.attributedTitle(for: running).string == "1 2  resize")
 
-    running.runState = .stopped
-    let stoppedTitle = StatusItem.attributedTitle(for: running)
-    #expect(stoppedTitle.string == "ring")
-    #expect((stoppedTitle.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor) == .secondaryLabelColor)
+    let all = StatusItem.presentation(for: state, viewMode: .allWorkspaces)
+    #expect(all.image == nil)
+    #expect(all.attributedTitle.string == "1 2 3  resize")
 
-    running.warnings = ["Another ring is already running"]
-    #expect(StatusItem.attributedTitle(for: running).string == "ring !")
+    let active = StatusItem.presentation(for: state, viewMode: .activeWorkspace)
+    #expect(active.image == nil)
+    #expect(active.attributedTitle.string == "1  resize")
 
-    running.runState = .stopping
-    running.warnings = []
-    #expect(StatusItem.attributedTitle(for: running).string == "ring")
+    let badge = StatusItem.presentation(for: state, viewMode: .workspaceBadge)
+    let badgeImage = try #require(badge.image)
+    #expect(badgeImage.isTemplate)
+    #expect(badgeImage.size == NSSize(width: 15, height: 16))
+    #expect(badge.attributedTitle.string == " resize")
+    let badgeBitmap = try renderBitmap(badgeImage)
+    #expect(alpha(in: badgeBitmap, at: NSPoint(x: 2, y: 8)) > 0.9)
+    var minCenterAlpha: CGFloat = 1
+    for x in 8...22 {
+        for y in 8...24 {
+            minCenterAlpha = min(minCenterAlpha, badgeBitmap.colorAt(x: x, y: y)?.alphaComponent ?? 1)
+        }
+    }
+    #expect(minCenterAlpha < 0.05)
+
+    var wideState = state
+    wideState.workspaces[0].name = "10"
+    let wideBadge = try #require(StatusItem.presentation(for: wideState, viewMode: .workspaceBadge).image)
+    #expect(wideBadge.size.width > 15)
+
+    state.mode = "default"
+    let dots = StatusItem.presentation(for: state, viewMode: .dots)
+    let dotsImage = try #require(dots.image)
+    #expect(dotsImage.isTemplate)
+    #expect(dotsImage.size == NSSize(width: 34, height: 16))
+    #expect(dots.attributedTitle.string.isEmpty)
+    let dotsBitmap = try renderBitmap(dotsImage)
+    #expect(alpha(in: dotsBitmap, at: NSPoint(x: 7, y: 8)) > 0.9)
+    #expect(alpha(in: dotsBitmap, at: NSPoint(x: 17, y: 8)) > 0.2)
+    #expect(alpha(in: dotsBitmap, at: NSPoint(x: 17, y: 8)) < 0.6)
+
+    let icon = StatusItem.presentation(for: state, viewMode: .iconOnly)
+    let iconImage = try #require(icon.image)
+    #expect(iconImage.isTemplate)
+    #expect(iconImage.size == NSSize(width: 16, height: 16))
+    #expect(icon.attributedTitle.string.isEmpty)
+    let activeIconBitmap = try renderBitmap(iconImage)
+    #expect(alpha(in: activeIconBitmap, at: NSPoint(x: 8, y: 8)) < 0.05)
+    #expect(alpha(in: activeIconBitmap, at: NSPoint(x: 8, y: 14.25)) > 0.8)
+
+    state.runState = .stopped
+    let stoppedText = StatusItem.presentation(for: state, viewMode: .allWorkspaces)
+    #expect(stoppedText.image == nil)
+    #expect(stoppedText.attributedTitle.string == "ring")
+    #expect((stoppedText.attributedTitle.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor) == .secondaryLabelColor)
+
+    let stoppedIcon = StatusItem.presentation(for: state, viewMode: .iconOnly)
+    let dimmedImage = try #require(stoppedIcon.image)
+    #expect(stoppedIcon.attributedTitle.string.isEmpty)
+    let dimmedBitmap = try renderBitmap(dimmedImage)
+    #expect(alpha(in: dimmedBitmap, at: NSPoint(x: 8, y: 14.25)) > 0.2)
+    #expect(alpha(in: dimmedBitmap, at: NSPoint(x: 8, y: 14.25)) < 0.6)
+
+    state.warnings = ["Another ring is already running"]
+    #expect(StatusItem.presentation(for: state, viewMode: .allWorkspaces).attributedTitle.string == "ring !")
+    #expect(StatusItem.presentation(for: state, viewMode: .iconOnly).attributedTitle.string == " !")
+
+    state.runState = .stopping
+    state.warnings = []
+    #expect(StatusItem.presentation(for: state, viewMode: .activeWorkspace).attributedTitle.string == "ring")
+}
+
+@MainActor
+@Test func statusMenuSwitchesViewModeAndPersistsPreference() throws {
+    let suite = "ring.tests.status-item.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+
+    let state = StatusSnapshot(runState: .running, version: "1.0")
+    let statusItem = StatusItem(
+        snapshot: { state },
+        run: { _ in },
+        openBorders: { _ in },
+        toggleRunning: {},
+        quit: {},
+        defaults: defaults,
+        attachToStatusBar: false
+    )
+    #expect(statusItem.viewMode == .allWorkspaces)
+
+    let menu = NSMenu()
+    statusItem.menuNeedsUpdate(menu)
+    let viewMenu = try #require(menu.items.first { $0.title == "Menu Bar" }?.submenu)
+    #expect(viewMenu.items.map(\.title) == StatusItem.ViewMode.allCases.map(\.title))
+    #expect(viewMenu.items.first { $0.title == "All Workspaces" }?.state == .on)
+
+    let iconItem = try #require(viewMenu.items.first { $0.title == "Icon Only" })
+    let target = try #require(iconItem.target as? NSObject)
+    let selector = try #require(iconItem.action)
+    _ = target.perform(selector, with: iconItem)
+    #expect(statusItem.viewMode == .iconOnly)
+
+    statusItem.menuNeedsUpdate(menu)
+    let refreshedViewMenu = try #require(menu.items.first { $0.title == "Menu Bar" }?.submenu)
+    #expect(refreshedViewMenu.items.first { $0.title == "Icon Only" }?.state == .on)
+    #expect(refreshedViewMenu.items.first { $0.title == "All Workspaces" }?.state == .off)
+
+    let restored = StatusItem(
+        snapshot: { state },
+        run: { _ in },
+        openBorders: { _ in },
+        toggleRunning: {},
+        quit: {},
+        defaults: defaults,
+        attachToStatusBar: false
+    )
+    #expect(restored.viewMode == .iconOnly)
 }
 
 @MainActor
 @Test func statusMenuTogglesBetweenStopStoppingAndStart() throws {
+    let suite = "ring.tests.status-toggle.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+
     var state = StatusSnapshot(
         runState: .running,
         workspaces: [
@@ -50,6 +187,7 @@ import Testing
         openBorders: { _ in },
         toggleRunning: { toggleCalls += 1 },
         quit: { quitCalls += 1 },
+        defaults: defaults,
         attachToStatusBar: false
     )
 
@@ -64,6 +202,7 @@ import Testing
     let runningTitles = menu.items.map(\.title)
     #expect(runningTitles.contains("Stop ring"))
     #expect(!runningTitles.contains("Start ring"))
+    #expect(runningTitles.contains("Menu Bar"))
     #expect(runningTitles.contains("Workspace 1"))
     #expect(runningTitles.contains("Layout"))
     #expect(runningTitles.contains("Customize Borders…"))
@@ -82,6 +221,7 @@ import Testing
     #expect(stoppingTitles.contains("Stopping ring…"))
     #expect(!stoppingTitles.contains("Stop ring"))
     #expect(!stoppingTitles.contains("Start ring"))
+    #expect(stoppingTitles.contains("Menu Bar"))
     #expect(!stoppingTitles.contains("Layout"))
     #expect(!stoppingTitles.contains("Workspace 1"))
     let stoppingItem = try #require(menu.items.first { $0.title == "Stopping ring…" })
@@ -94,6 +234,7 @@ import Testing
     #expect(stoppedTitles.contains("Another ring is already running"))
     #expect(stoppedTitles.contains("Start ring"))
     #expect(!stoppedTitles.contains("Stop ring"))
+    #expect(stoppedTitles.contains("Menu Bar"))
     #expect(!stoppedTitles.contains("Layout"))
     #expect(!stoppedTitles.contains("Workspace 1"))
     #expect(stoppedTitles.contains("Open Config"))

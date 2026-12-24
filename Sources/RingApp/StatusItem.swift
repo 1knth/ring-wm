@@ -1,8 +1,5 @@
 import AppKit
-
-// The menu bar item: ring's stand-in for i3bar's workspace buttons and binding mode indicator. The title lists
-// the focused output's workspaces with the visible one emphasised; the menu runs commands exactly as a key
-// binding or `ring msg` would.
+import CoreText
 
 struct StatusSnapshot: Equatable {
     enum RunState: Equatable {
@@ -32,14 +29,41 @@ struct StatusSnapshot: Equatable {
 }
 
 final class StatusItem: NSObject, NSMenuDelegate {
+    enum ViewMode: String, CaseIterable, Equatable {
+        case allWorkspaces = "all-workspaces"
+        case activeWorkspace = "active-workspace"
+        case workspaceBadge = "workspace-badge"
+        case dots = "dots"
+        case iconOnly = "icon-only"
+
+        var title: String {
+            switch self {
+            case .allWorkspaces: return "All Workspaces"
+            case .activeWorkspace: return "Active Workspace"
+            case .workspaceBadge: return "Workspace Badge"
+            case .dots: return "Dots"
+            case .iconOnly: return "Icon Only"
+            }
+        }
+    }
+
+    struct Presentation {
+        var image: NSImage?
+        var attributedTitle: NSAttributedString
+    }
+
+    private static let viewModeKey = "status-item-view-mode"
+
     private let item: NSStatusItem?
     private let snapshot: () -> StatusSnapshot
     private let run: (String) -> Void
     private let openBorders: (NSStatusBarButton?) -> Void
     private let toggleRunning: () -> Void
     private let quit: () -> Void
-    /// What the title was last drawn from.
+    private let defaults: UserDefaults
+    private(set) var viewMode: ViewMode
     private var drawn: StatusSnapshot?
+    private var drawnViewMode: ViewMode?
 
     init(
         snapshot: @escaping () -> StatusSnapshot,
@@ -47,6 +71,7 @@ final class StatusItem: NSObject, NSMenuDelegate {
         openBorders: @escaping (NSStatusBarButton?) -> Void,
         toggleRunning: @escaping () -> Void,
         quit: @escaping () -> Void,
+        defaults: UserDefaults = .standard,
         attachToStatusBar: Bool = true
     ) {
         self.snapshot = snapshot
@@ -54,6 +79,8 @@ final class StatusItem: NSObject, NSMenuDelegate {
         self.openBorders = openBorders
         self.toggleRunning = toggleRunning
         self.quit = quit
+        self.defaults = defaults
+        self.viewMode = defaults.string(forKey: Self.viewModeKey).flatMap(ViewMode.init(rawValue:)) ?? .allWorkspaces
         self.item = attachToStatusBar ? NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength) : nil
         super.init()
         if let item {
@@ -66,44 +93,169 @@ final class StatusItem: NSObject, NSMenuDelegate {
 
     private static let regularFont = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
     private static let boldFont = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .bold)
+    private static let badgeFont = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .bold)
+    private static let activeRingIcon = makeRingIcon(alpha: 1)
+    private static let dimmedRingIcon = makeRingIcon(alpha: 0.38)
 
     func refresh() {
         let state = snapshot()
-        guard state != drawn else { return }
+        guard state != drawn || viewMode != drawnViewMode else { return }
         drawn = state
-        item?.button?.attributedTitle = Self.attributedTitle(for: state)
+        drawnViewMode = viewMode
+        guard let button = item?.button else { return }
+        let presentation = Self.presentation(for: state, viewMode: viewMode)
+        button.image = presentation.image
+        button.attributedTitle = presentation.attributedTitle
+        if presentation.image == nil {
+            button.imagePosition = .noImage
+        } else if presentation.attributedTitle.length == 0 {
+            button.imagePosition = .imageOnly
+        } else {
+            button.imagePosition = .imageLeft
+        }
     }
 
-    static func attributedTitle(for state: StatusSnapshot) -> NSAttributedString {
+    static func presentation(for state: StatusSnapshot, viewMode: ViewMode) -> Presentation {
         let font = Self.regularFont
         let bold = Self.boldFont
         let title = NSMutableAttributedString()
+
         if state.runState != .running {
-            title.append(NSAttributedString(string: "ring", attributes: [.font: font, .foregroundColor: NSColor.secondaryLabelColor]))
+            let image: NSImage?
+            switch viewMode {
+            case .allWorkspaces, .activeWorkspace:
+                image = nil
+                title.append(NSAttributedString(string: "ring", attributes: [.font: font, .foregroundColor: NSColor.secondaryLabelColor]))
+            case .workspaceBadge, .dots, .iconOnly:
+                image = dimmedRingIcon
+            }
             if !state.warnings.isEmpty {
                 title.append(NSAttributedString(string: " !", attributes: [.font: bold, .foregroundColor: NSColor.systemRed]))
             }
-            return title
+            return Presentation(image: image, attributedTitle: title)
         }
+
         let shown = state.workspaces.filter { $0.output == state.focusedOutput }
-        for (index, workspace) in shown.enumerated() {
-            if index > 0 { title.append(NSAttributedString(string: " ", attributes: [.font: font])) }
-            var attributes: [NSAttributedString.Key: Any] = [.font: workspace.isVisible ? bold : font]
-            if workspace.isUrgent {
-                attributes[.foregroundColor] = NSColor.systemRed
-            } else if !workspace.isVisible {
-                attributes[.foregroundColor] = NSColor.secondaryLabelColor
+        let active = shown.first(where: \.isFocused) ?? shown.first(where: \.isVisible)
+        let image: NSImage?
+
+        switch viewMode {
+        case .allWorkspaces:
+            image = nil
+            for (index, workspace) in shown.enumerated() {
+                if index > 0 { title.append(NSAttributedString(string: " ", attributes: [.font: font])) }
+                var attributes: [NSAttributedString.Key: Any] = [.font: workspace.isVisible ? bold : font]
+                if workspace.isUrgent {
+                    attributes[.foregroundColor] = NSColor.systemRed
+                } else if !workspace.isVisible {
+                    attributes[.foregroundColor] = NSColor.secondaryLabelColor
+                }
+                title.append(NSAttributedString(string: workspace.name, attributes: attributes))
             }
-            title.append(NSAttributedString(string: workspace.name, attributes: attributes))
+            if shown.isEmpty { title.append(NSAttributedString(string: "ring", attributes: [.font: font])) }
+        case .activeWorkspace:
+            image = nil
+            if let active {
+                var attributes: [NSAttributedString.Key: Any] = [.font: bold]
+                if active.isUrgent { attributes[.foregroundColor] = NSColor.systemRed }
+                title.append(NSAttributedString(string: active.name, attributes: attributes))
+            } else {
+                title.append(NSAttributedString(string: "ring", attributes: [.font: font]))
+            }
+        case .workspaceBadge:
+            image = active.map { badgeImage(text: $0.name) } ?? activeRingIcon
+        case .dots:
+            image = shown.isEmpty ? activeRingIcon : dotsImage(for: shown)
+        case .iconOnly:
+            image = activeRingIcon
         }
-        if shown.isEmpty { title.append(NSAttributedString(string: "ring", attributes: [.font: font])) }
+
         if state.mode != "default" {
-            title.append(NSAttributedString(string: "  \(state.mode)", attributes: [.font: bold, .foregroundColor: NSColor.systemOrange]))
+            let prefix = image == nil ? "  " : " "
+            title.append(NSAttributedString(string: "\(prefix)\(state.mode)", attributes: [.font: bold, .foregroundColor: NSColor.systemOrange]))
         }
         if !state.configErrors.isEmpty || !state.warnings.isEmpty {
             title.append(NSAttributedString(string: " !", attributes: [.font: bold, .foregroundColor: NSColor.systemRed]))
         }
-        return title
+        return Presentation(image: image, attributedTitle: title)
+    }
+
+    private static func makeRingIcon(alpha: CGFloat) -> NSImage {
+        let image = NSImage(size: NSSize(width: 16, height: 16), flipped: false) { bounds in
+            let diameter: CGFloat = 12.5
+            let inset = (bounds.width - diameter) / 2
+            let path = NSBezierPath(ovalIn: NSRect(x: inset, y: inset, width: diameter, height: diameter))
+            path.lineWidth = 1.6
+            NSColor.black.withAlphaComponent(alpha).setStroke()
+            path.stroke()
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }
+
+    private static func badgeImage(text: String) -> NSImage {
+        let attributed = NSAttributedString(string: text, attributes: [
+            .font: badgeFont,
+            .foregroundColor: NSColor.black,
+        ])
+        let line = CTLineCreateWithAttributedString(attributed)
+        let glyphBounds = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+        let height: CGFloat = 16
+        let badgeHeight: CGFloat = 15
+        let badgeWidth = max(badgeHeight, ceil(glyphBounds.width) + 7)
+        let image = NSImage(size: NSSize(width: badgeWidth, height: height), flipped: false) { bounds in
+            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+            let badgeRect = NSRect(
+                x: 0,
+                y: (bounds.height - badgeHeight) / 2,
+                width: badgeWidth,
+                height: badgeHeight
+            )
+            context.beginTransparencyLayer(auxiliaryInfo: nil)
+            NSColor.black.setFill()
+            NSBezierPath(roundedRect: badgeRect, xRadius: 3.5, yRadius: 3.5).fill()
+            context.setBlendMode(.destinationOut)
+            let x = badgeRect.minX + (badgeRect.width - glyphBounds.width) / 2 - glyphBounds.origin.x
+            let y = badgeRect.minY + (badgeRect.height - glyphBounds.height) / 2 - glyphBounds.origin.y
+            context.textMatrix = .identity
+            context.textPosition = CGPoint(x: x, y: y)
+            CTLineDraw(line, context)
+            context.endTransparencyLayer()
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }
+
+    private static func dotsImage(for workspaces: [StatusSnapshot.Workspace]) -> NSImage {
+        let height: CGFloat = 16
+        let step: CGFloat = 10
+        let padding: CGFloat = 2
+        let width = CGFloat(workspaces.count) * step + padding * 2
+        let image = NSImage(size: NSSize(width: width, height: height), flipped: false) { bounds in
+            for (index, workspace) in workspaces.enumerated() {
+                let centerX = padding + CGFloat(index) * step + step / 2
+                let centerY = bounds.midY
+                if workspace.isUrgent {
+                    let diameter: CGFloat = 6.5
+                    let rect = NSRect(x: centerX - diameter / 2, y: centerY - diameter / 2, width: diameter, height: diameter)
+                    let ring = NSBezierPath(ovalIn: rect)
+                    ring.lineWidth = 1.5
+                    NSColor.black.setStroke()
+                    ring.stroke()
+                } else {
+                    let diameter: CGFloat = workspace.isVisible ? 6 : 4.5
+                    let alpha: CGFloat = workspace.isVisible ? 1 : 0.35
+                    let rect = NSRect(x: centerX - diameter / 2, y: centerY - diameter / 2, width: diameter, height: diameter)
+                    NSColor.black.withAlphaComponent(alpha).setFill()
+                    NSBezierPath(ovalIn: rect).fill()
+                }
+            }
+            return true
+        }
+        image.isTemplate = true
+        return image
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -121,6 +273,7 @@ final class StatusItem: NSObject, NSMenuDelegate {
         if state.runState != .running {
             menu.addItem(state.runState == .stopped ? action("Start ring", #selector(toggleRing)) : note("Stopping ring…"))
             menu.addItem(.separator())
+            menu.addItem(viewModeMenu())
             menu.addItem(action("Open Config", #selector(openConfig)))
             menu.addItem(action("Show Log", #selector(openLog)))
             menu.addItem(.separator())
@@ -154,6 +307,7 @@ final class StatusItem: NSObject, NSMenuDelegate {
         menu.addItem(.separator())
 
         menu.addItem(action("Customize Borders…", #selector(customizeBorders)))
+        menu.addItem(viewModeMenu())
         menu.addItem(action("Open Config", #selector(openConfig)))
         menu.addItem(command("Reload Config", "reload"))
         menu.addItem(command("Restart ring", "restart"))
@@ -196,6 +350,19 @@ final class StatusItem: NSObject, NSMenuDelegate {
         return parent
     }
 
+    private func viewModeMenu() -> NSMenuItem {
+        let menu = NSMenu()
+        for mode in ViewMode.allCases {
+            let entry = action(mode.title, #selector(selectViewMode(_:)))
+            entry.representedObject = mode
+            entry.state = mode == viewMode ? .on : .off
+            menu.addItem(entry)
+        }
+        let parent = NSMenuItem(title: "Menu Bar", action: nil, keyEquivalent: "")
+        parent.submenu = menu
+        return parent
+    }
+
     /// A workspace name as an i3 command argument.
     private func quoted(_ name: String) -> String {
         "\"" + name.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
@@ -208,6 +375,13 @@ final class StatusItem: NSObject, NSMenuDelegate {
 
     @objc private func customizeBorders() {
         openBorders(item?.button)
+    }
+
+    @objc private func selectViewMode(_ sender: NSMenuItem) {
+        guard let mode = sender.representedObject as? ViewMode, mode != viewMode else { return }
+        viewMode = mode
+        defaults.set(mode.rawValue, forKey: Self.viewModeKey)
+        refresh()
     }
 
     @objc private func toggleRing() {
