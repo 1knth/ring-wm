@@ -76,16 +76,9 @@ extension WindowManager {
             scheduleCommit()
         }
 
-        if claimLanded {
-            if claimed.isEmpty {
-                stageCheck?.cancel()
-                stageCheck = nil
-            }
-            if !unexpectedChange, isRunning, !isStartingUp, let result = lastRender {
-                var directions = StageDirections()
-                directions.current = wantedCurrent
-                settleFocusedWindow(result, directions: directions)
-            }
+        if claimLanded, claimed.isEmpty {
+            stageCheck?.cancel()
+            stageCheck = nil
         }
         return unexpectedChange
     }
@@ -111,53 +104,6 @@ extension WindowManager {
             self.stageCheck = nil
             self.refreshSpaces()
             self.scheduleCommit()
-        }
-    }
-
-    // MARK: The focused window
-
-    /// How long a window has focus before it is moved to the Dock's Space.
-    static let settleDelay: TimeInterval = 0.25
-
-    /// macOS takes a window into full screen only from the Space the Dock is on (measured on macOS 15.7.7: from
-    /// anywhere else the request does nothing, and nothing says so). A workspace's own Space is not that one.
-    /// So the focused window, the one a full-screen button, shortcut or video player acts on, is kept on the
-    /// Dock's Space instead, which is drawn just the same: moving it there changes nothing on screen. It goes
-    /// there once it has had focus for a moment, so that flipping through workspaces moves no window, and
-    /// back to its workspace's Space when it loses focus or its workspace is hidden.
-    func settleFocusedWindow(_ result: RenderResult, directions: StageDirections) {
-        let focused = result.focusedWindow.flatMap { records[$0]?.stage == .managed ? $0 : nil }
-        // A window in macOS full screen is out of the tree for the while; it comes back to where it left from.
-        if let window = homed, window != focused, records[window].map({ $0.stage == .managed }) ?? true { homed = nil }
-        let key = tree.focusedOutput?.output.flatMap { spaceKeys[$0.uuid] }
-        let display = displaySpaces.first { $0.display == key }
-        // Not while the display is about to be told its current Space. WindowServer then brings an app with a
-        // window on that Space forward, and if the focused window is not on it, that is some other app.
-        let claiming = key.flatMap { directions.current[$0] }.map { $0 != display?.shown } ?? false
-        // And not where the Dock itself is on the workspace's Space (a macOS on which it knows the Spaces ring
-        // made, and the user walked into one): that Space is then the one full screen works from.
-        let dockIsThere = key.map(dockStages.contains) ?? false
-        if claiming || dockIsThere { homed = nil }
-        guard usesStages, !claiming, !dockIsThere, let focused, focused != homed else {
-            settling = nil
-            return
-        }
-        if let key, let home = stages.home[key], records[focused]?.facts.spaceID == home {
-            // It is there already: left there by the ring before this one, or just back from full screen.
-            settling = nil
-            homed = focused
-            return
-        }
-        if settling?.window != focused {
-            settling = (focused, scheduler.now)
-            settleTimer?.cancel()
-            settleTimer = scheduler.after(Self.settleDelay) { [weak self] in
-                guard let self, self.isRunning, let waiting = self.settling, waiting.window == focused,
-                      self.lastRender?.focusedWindow == focused else { return }
-                self.settling = nil
-                self.homed = focused
-                self.scheduleCommit()
-            }
         }
     }
 

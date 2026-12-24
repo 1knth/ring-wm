@@ -28,6 +28,12 @@ import Testing
     #expect(WindowClassifier.presence(ServerFacts(pid: 10, isOnFullscreenSpace: true), ownPID: 1) == .suspended(.nativeFullscreen))
 }
 
+@Test func aWindowMacOSHidesToChangeItsFullScreenIsStillPresent() {
+    #expect(WindowClassifier.presence(ServerFacts(pid: 10, isVisible: false, isChangingFullscreen: true), ownPID: 1) == .present)
+    #expect(WindowClassifier.presence(ServerFacts(pid: 10, isVisible: false, isChangingFullscreen: true,
+                                                  isOnFullscreenSpace: true), ownPID: 1) == .present)
+}
+
 @Test func orderedOutWindowIsAbsentButInactiveTabIsOffSpace() {
     #expect(WindowClassifier.presence(ServerFacts(pid: 10, isVisible: false, spaceID: 5), ownPID: 1) == .absent)
     #expect(WindowClassifier.presence(ServerFacts(pid: 10, isVisible: false, spaceID: 0), ownPID: 1) == .offSpace)

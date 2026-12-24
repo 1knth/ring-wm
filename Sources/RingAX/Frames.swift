@@ -66,6 +66,13 @@ extension AXApplication {
 
     private func write(_ target: WriteTarget, to window: CGWindowID) throws -> AXFrameResult {
         try withElement(window) { element in
+            if case .frame(let frame, let current?) = target,
+               Self.approx(current.origin, frame.origin), Self.approx(current.size, frame.size) {
+                let actual = try readFrame(element)
+                if Self.approx(actual.origin, frame.origin), Self.approx(actual.size, frame.size) {
+                    return AXFrameResult(windowID: window, requested: frame, actual: actual)
+                }
+            }
             try suspendEnhancedUI()
             lock.withLock { counters.frameWrites += 1 }
             switch target {

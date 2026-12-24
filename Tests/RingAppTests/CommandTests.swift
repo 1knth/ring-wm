@@ -264,8 +264,7 @@ private func threeWindows(config: String = plain) -> (Harness, a: UInt32, b: UIn
     #expect(h.desktop.keyWindow == b)
     #expect(h.run("move left"))
     #expect(h.dump == "L{>1:H[a b*]} R{>2:H[]}")
-    // The focused window is on the Dock's Space of its display, the other on its workspace's.
-    #expect(h.desktop.space(of: b) == h.home("L") && h.desktop.space(of: a) == h.stage("1"))
+    #expect(h.desktop.space(of: b) == h.stage("1") && h.desktop.space(of: a) == h.stage("1"))
     #expect(h.desktop.frame(of: b) == rect(500, 0, 500, 800))
     // Each display has Spaces of its own.
     #expect(h.backstage("L") != nil && h.backstage("R") != nil && h.backstage("L") != h.backstage("R"))
@@ -275,6 +274,6 @@ private func threeWindows(config: String = plain) -> (Harness, a: UInt32, b: UIn
     #expect(h.tree.output(named: "R")?.nodes.map(\.name).contains("1") == true)
     // The workspace is on the other display now, and so is its Space.
     #expect(h.stage("1").flatMap { h.desktop.displayIndex(ofSpace: $0) } == 1)
-    #expect(h.desktop.space(of: a) == h.stage("1") && h.desktop.space(of: b) == h.home("R"))
+    #expect(h.desktop.space(of: a) == h.stage("1") && h.desktop.space(of: b) == h.stage("1"))
     h.expectSound()
 }

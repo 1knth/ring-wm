@@ -121,42 +121,184 @@ private let plain = "default_border none\ndefault_floating_border none\n"
     h.wait(0.5)
     #expect(h.desktop.keyWindow == a)
     #expect(h.desktop.displays[0].shown == first)
-    // Once it has had focus for a moment, the focused window is on the Dock's Space, from where macOS takes a
-    // window into full screen. It is on screen there just the same.
-    #expect(h.desktop.space(of: a) == home)
+    #expect(h.desktop.space(of: a) == first)
     #expect(h.desktop.onScreen() == [a])
+    #expect(!h.desktop.log.contains { $0.hasPrefix("move") })
     h.expectSound()
 }
 
-@Test func theFocusedWindowCanGoIntoMacOSFullScreen() {
+@Test func focusingOpeningAndUnminimizingMoveNoWindowBetweenSpaces() {
+    let h = Harness(config: plain)
+    let first = h.desktop.launch("Ghostty")
+    let second = h.desktop.launch("Safari")
+    let a = h.desktop.open(first, "a")
+    let b = h.desktop.open(second, "b")
+    h.start()
+    h.wait(0.5)
+    let stage = h.stage("1")!
+    #expect(h.desktop.space(of: a) == stage && h.desktop.space(of: b) == stage)
+
+    h.desktop.clearLog()
+    h.desktop.click(a)
+    h.wait(0.5)
+    #expect(h.desktop.keyWindow == a)
+    #expect(h.desktop.space(of: a) == stage && h.desktop.space(of: b) == stage)
+    #expect(!h.desktop.log.contains { $0.hasPrefix("move") })
+
+    let c = h.desktop.open(second, "c")
+    h.wait(0.5)
+    #expect(h.desktop.space(of: c) == stage)
+    #expect(!h.desktop.log.contains { $0.hasPrefix("move") })
+
+    h.desktop.minimize(b)
+    h.wait(0.5)
+    h.desktop.clearLog()
+    h.desktop.minimize(b, false)
+    h.wait(0.5)
+    #expect(h.desktop.space(of: b) == stage)
+    #expect(!h.desktop.log.contains { $0.hasPrefix("move") })
+    h.expectSound()
+}
+
+@Test func aWindowCanGoIntoMacOSFullScreenAndBackToItsStage() {
     let h = Harness(config: plain)
     let app = h.desktop.launch("Safari")
     let a = h.desktop.open(app, "a")
     let b = h.desktop.open(app, "b")
     h.start()
     h.wait(0.5)
-    // macOS takes a window into full screen from the Dock's Space only. The focused window is there.
-    #expect(h.desktop.space(of: b) == h.home() && h.desktop.space(of: a) == h.stage("1"))
-    #expect(h.desktop.enterNativeFullscreen(a) == false)
-    #expect(h.desktop.enterNativeFullscreen(b))
-    h.wait(0.5)
+    let stage = h.stage("1")!
+    #expect(h.desktop.space(of: b) == stage && h.desktop.space(of: a) == stage)
+    h.desktop.enterNativeFullscreen(b)
+    h.wait(0.6)
+    #expect(h.desktop.facts(b)?.isOnFullscreenSpace == true)
     #expect(h.dump == "A{>1:H[a*]}")
     h.desktop.exitNativeFullscreen(b, restoredFrame: rect(100, 100, 600, 400))
     h.wait(1)
     #expect(h.dump == "A{>1:H[a b*]}")
     #expect(h.desktop.onScreen().sorted() == [a, b].sorted())
-    // Focus moves on: the window that had it goes back to its workspace's Space, the new one follows.
+    #expect(h.desktop.space(of: b) == stage && h.desktop.space(of: a) == stage)
+
+    h.desktop.clearLog()
     h.run("focus left")
-    #expect(h.desktop.space(of: b) == h.stage("1"))
     h.wait(0.5)
-    #expect(h.desktop.space(of: a) == h.home())
-    // Leaving the workspace takes the focused window off the Dock's Space before the next one slides in.
+    #expect(h.desktop.space(of: a) == stage && h.desktop.space(of: b) == stage)
+    #expect(!h.desktop.log.contains { $0.hasPrefix("move") })
+
     h.desktop.clearLog()
     h.run("workspace 2")
     #expect(h.desktop.log.filter { $0.hasPrefix("move") || $0.hasPrefix("stage") }
-        == ["move \(a) > \(h.stage("1")!)", "stage \(h.stage("2")!) on", "stage \(h.stage("1")!) away"])
+        == ["stage \(h.stage("2")!) on", "stage \(stage) away"])
     #expect(h.desktop.onScreen().isEmpty)
     h.expectSound()
+}
+
+private struct FullscreenVideo {
+    let h: Harness
+    let window: UInt32
+    let stage: UInt64
+    let frame: CGRect
+    let layout: String
+
+    init(border: String = "pixel 6", displays: [FakeDesktop.Display]? = nil, display: Int = 0) {
+        h = Harness(config: "default_border \(border)\n", displays: displays)
+        h.desktop.open(h.desktop.launch("Ghostty"), "other", display: display)
+        window = h.desktop.open(h.desktop.launch("Zen"), "video", frame: rect(100, 100, 600, 400), display: display)
+        h.start()
+        h.run("layout tabbed")
+        h.wait(0.5)
+        stage = h.desktop.space(of: window)
+        frame = h.desktop.frame(of: window)
+        layout = h.dump
+        #expect(h.wm.stages.workspace(onStage: stage) != nil)
+        #expect(h.tree.focused.window?.id == window)
+        h.desktop.clearLog()
+    }
+
+    var isFullscreen: Bool {
+        h.desktop.displays.contains { $0.shown == h.desktop.space(of: window) } && h.desktop.facts(window)?.isOnFullscreenSpace == true
+    }
+    var hasBorder: Bool { h.overlays.borders.contains { $0.window == window && $0.isOnScreen } }
+
+    func expectNoChangeOfFocus(sourceLocation: Testing.SourceLocation = #_sourceLocation) {
+        #expect(h.desktop.keyWindow == window, sourceLocation: sourceLocation)
+        #expect(!h.desktop.log.contains { $0.hasPrefix("focus") }, "\(h.desktop.log)", sourceLocation: sourceLocation)
+        h.expectSound(sourceLocation: sourceLocation)
+    }
+}
+
+@Test(arguments: ["none", "pixel 6"])
+func aTabGoesIntoMacOSFullScreenAndBackToItsPlace(border: String) {
+    let video = FullscreenVideo(border: border), h = video.h
+    h.desktop.enterNativeFullscreen(video.window)
+    h.wait(0.2)
+    #expect(h.dump == video.layout)
+    #expect(!video.hasBorder)
+    h.wait(0.5)
+    #expect(video.isFullscreen)
+    #expect(h.desktop.frame(of: video.window) == h.desktop.displays[0].frame)
+    video.expectNoChangeOfFocus()
+
+    h.desktop.exitNativeFullscreen(video.window, restoredFrame: rect(100, 100, 600, 400))
+    h.wait(0.2)
+    #expect(h.dump == video.layout)
+    #expect(!video.hasBorder)
+    h.wait(0.5)
+    #expect(h.dump == video.layout)
+    #expect(h.desktop.onScreen() == [video.window])
+    #expect(h.desktop.space(of: video.window) == video.stage)
+    #expect(h.desktop.frame(of: video.window) == video.frame)
+    #expect(video.hasBorder == (border != "none"))
+    video.expectNoChangeOfFocus()
+}
+
+@Test func aWindowMacOSDoesNotTakeIntoFullScreenStaysWhereItWas() {
+    let video = FullscreenVideo(), h = video.h
+    h.desktop.refusesFullscreen = true
+    h.desktop.enterNativeFullscreen(video.window)
+    h.wait(0.5)
+    #expect(h.dump == video.layout)
+    #expect(h.desktop.space(of: video.window) == video.stage)
+    #expect(h.desktop.frame(of: video.window) == video.frame)
+    #expect(video.hasBorder)
+    video.expectNoChangeOfFocus()
+}
+
+@Test func macOSFullScreenWorksOnADisplayOfItsOwn() {
+    let video = FullscreenVideo(displays: [
+        FakeDesktop.Display(key: "A", frame: rect(0, 0, 1440, 900), spaces: [SpaceEntry(id: 1)], shown: 1),
+        FakeDesktop.Display(key: "B", frame: rect(1440, 0, 1440, 900), spaces: [SpaceEntry(id: 2)], shown: 2),
+    ], display: 1)
+    let displayAShown = video.h.desktop.displays[0].shown
+    video.h.desktop.enterNativeFullscreen(video.window)
+    video.h.wait(0.5)
+    #expect(video.isFullscreen)
+    #expect(video.h.desktop.displays.map(\.shown) == [displayAShown, video.h.desktop.space(of: video.window)])
+    video.expectNoChangeOfFocus()
+}
+
+@Test func aWindowOutOfSightDoesNotTakeTheDisplayIntoMacOSFullScreen() {
+    let video = FullscreenVideo(), h = video.h
+    h.run("workspace 2")
+    h.wait(0.5)
+    h.desktop.enterNativeFullscreen(video.window)
+    h.wait(0.5)
+    #expect(h.desktop.log.contains("fullscreen refused \(video.window)"))
+    #expect(h.desktop.space(of: video.window) == video.stage)
+    #expect(h.desktop.onScreen().isEmpty)
+    h.expectSound()
+}
+
+@Test func aWindowFloatedAfterMacOSFullScreenHasTheSizeItOpenedWith() {
+    let video = FullscreenVideo(border: "none"), h = video.h
+    h.desktop.enterNativeFullscreen(video.window)
+    h.wait(0.5)
+    h.desktop.exitNativeFullscreen(video.window, restoredFrame: video.frame)
+    h.wait(0.5)
+    h.run("border none; floating enable")
+    h.wait(0.5)
+    #expect(h.desktop.frame(of: video.window).size == CGSize(width: 600, height: 400))
+    video.expectNoChangeOfFocus()
 }
 
 @Test func aSwitchIsTwoSlidesWhateverIsOnTheWorkspaces() {
@@ -167,15 +309,11 @@ private let plain = "default_border none\ndefault_floating_border none\n"
     h.run("workspace 2")
     for index in 0..<6 { h.desktop.open(app, "b\(index)") }
     h.wait(2)
-    let last = h.tree.focused.window!.id
     let first = h.stage("1")!, second = h.stage("2")!
     h.desktop.clearLog()
     h.run("workspace 1")
-    // The focused window comes off the Dock's Space; then the one coming on first, so that there is never a
-    // moment with neither on screen.
     #expect(h.desktop.log.filter { $0.hasPrefix("stage") || $0.hasPrefix("move") || $0.hasPrefix("frame") || $0.hasPrefix("show") }
-        == ["move \(last) > \(second)", "stage \(first) on", "stage \(second) away"])
-    // Straight back, before anything has settled: two slides and nothing else.
+        == ["stage \(first) on", "stage \(second) away"])
     h.desktop.clearLog()
     h.run("workspace 2")
     #expect(h.desktop.log.filter { $0.hasPrefix("stage") || $0.hasPrefix("move") || $0.hasPrefix("frame") || $0.hasPrefix("show") }
@@ -276,7 +414,7 @@ private let plain = "default_border none\ndefault_floating_border none\n"
     h.wait(0.5)
     // One tab shows; the other is in the workspace but not to be seen in it.
     #expect(h.desktop.onScreen() == [b])
-    #expect(h.desktop.space(of: b) == h.home())
+    #expect(h.desktop.space(of: b) == h.stage("1"))
     #expect(h.desktop.space(of: a) == h.backstage())
     h.run("workspace 2")
     h.wait(0.5)
@@ -635,13 +773,11 @@ private let plain = "default_border none\ndefault_floating_border none\n"
     // Mission Control, or a swipe: the Dock takes the display to another of its Spaces.
     h.desktop.show(space: other)
     h.wait(0.1)
-    // The Space the focused window was on is no longer drawn: it is back on its workspace's at once.
     #expect(h.desktop.space(of: a) == stage)
     #expect(h.desktop.onScreen() == [a])
     h.wait(1.5)
     #expect(h.home() == other)
-    // And once the display has its current Space again, on the Space the Dock is on now.
-    #expect(h.desktop.space(of: a) == other)
+    #expect(h.desktop.space(of: a) == stage)
     #expect(h.desktop.onScreen() == [a])
     // The workspace's Space is made the current one again.
     #expect(h.desktop.displays[0].shown == stage)
@@ -723,7 +859,7 @@ private let plain = "default_border none\ndefault_floating_border none\n"
     // And back on.
     h.wm.apply(ConfigLoader.parse(plain, path: "/config", fileSystem: .inMemory([:])))
     h.wait(3)
-    #expect(h.stage("1") != nil && h.desktop.space(of: a) == h.home())
+    #expect(h.stage("1") != nil && h.desktop.space(of: a) == h.stage("1"))
     #expect(h.desktop.onScreen() == [a])
     h.expectSound()
 }
@@ -742,7 +878,6 @@ private let plain = "default_border none\ndefault_floating_border none\n"
     #expect(Set(h.overlays.borders.filter(\.isOnScreen).map(\.window)) == [c])
     #expect(Set(h.overlays.borders.filter { !$0.isOnScreen }.map(\.window)) == [a, b])
     let restacks = h.overlays.restacks
-    // Leaving takes the focused window off the Dock's Space, with its border. After that nothing moves.
     h.run("workspace 1")
     h.desktop.clearLog()
     h.run("workspace 2")
@@ -765,8 +900,8 @@ private let plain = "default_border none\ndefault_floating_border none\n"
     h.start()
     h.wait(0.5)
     let stage = h.stage("1")!
-    #expect(h.desktop.enterNativeFullscreen(b))
-    h.wait(0.5)
+    h.desktop.enterNativeFullscreen(b)
+    h.wait(0.6)
     // The display is on the full-screen Space. The workspace is slid away and nothing is made current.
     #expect(h.desktop.away.contains(stage))
     #expect(h.desktop.displays[0].shown == h.desktop.space(of: b))
@@ -774,7 +909,7 @@ private let plain = "default_border none\ndefault_floating_border none\n"
     h.wait(1)
     #expect(!h.desktop.away.contains(stage))
     #expect(h.desktop.onScreen().sorted() == [a, b].sorted())
-    #expect(h.desktop.space(of: b) == h.home() && h.desktop.space(of: a) == stage)
+    #expect(h.desktop.space(of: b) == stage && h.desktop.space(of: a) == stage)
     #expect(h.desktop.displays[0].shown == stage)
     h.expectSound()
 }
@@ -1276,15 +1411,14 @@ private let bordered = "default_border pixel 2\n"
     let app = h.desktop.launch("Ghostty")
     let a = h.desktop.open(app, "a")
     h.start()
-    // Focused for a while, so it is on the Dock's Space with its border; leaving moves both back.
     h.wait(12)
     #expect(h.desktop.panels[border(a)] == h.wm.wantedSpaces[a])
     h.desktop.droppedPanelMoves = 1
     h.desktop.clearLog()
-    h.show("2")
+    h.run("move container to workspace 2")
     h.wait(0.2)
     #expect(h.desktop.droppedPanelMoves == 0)
-    #expect(h.desktop.panels[border(a)] == h.stage("1"))
+    #expect(h.desktop.panels[border(a)] == h.stage("2"))
     #expect(h.desktop.log.filter { $0.hasPrefix("move \(border(a)) ") }.count == 2)
     #expect(h.strayBorders.isEmpty)
 }
@@ -1315,7 +1449,7 @@ private let bordered = "default_border pixel 2\n"
     h.wait(0.5)
     h.desktop.droppedPanelMoves = 10_000
     h.desktop.clearLog()
-    h.show("2")
+    h.run("move container to workspace 2")
     h.wait(4)
     let asked = h.desktop.log.filter { $0.hasPrefix("move \(border(a)) ") }.count
     // A few times at once, then with the heartbeat; never twenty times a second.
@@ -1323,7 +1457,7 @@ private let bordered = "default_border pixel 2\n"
     // And once it can be moved again, the next look moves it.
     h.desktop.droppedPanelMoves = 0
     h.wait(6)
-    #expect(h.desktop.panels[border(a)] == h.stage("1"))
+    #expect(h.desktop.panels[border(a)] == h.stage("2"))
 }
 
 // MARK: Leaving
@@ -1425,7 +1559,9 @@ private let bordered = "default_border pixel 2\n"
 
     #expect(next.desktop.log.filter { $0 == "restart dock" }.count == 1)
     #expect(next.desktop.log.last == "restart dock")
-    #expect(next.desktop.enterNativeFullscreen(video))
+    next.desktop.enterNativeFullscreen(video)
+    next.wait(0.6)
+    #expect(next.desktop.facts(video)?.isOnFullscreenSpace == true)
 }
 
 @Test func leavingKeepsTheDockThatWasThereBeforeRing() throws {
@@ -1444,7 +1580,9 @@ private let bordered = "default_border pixel 2\n"
     next.wait(2)
 
     #expect(!next.desktop.log.contains("restart dock"))
-    #expect(next.desktop.enterNativeFullscreen(video))
+    next.desktop.enterNativeFullscreen(video)
+    next.wait(0.6)
+    #expect(next.desktop.facts(video)?.isOnFullscreenSpace == true)
 }
 
 @Test func leavingKeepsTheDockWhenRingMadeNoSpaces() {
