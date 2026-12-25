@@ -1,4 +1,5 @@
 import AppKit
+import RingAX
 import RingIPC
 import RingLang
 import RingPrivate
@@ -35,10 +36,12 @@ enum Doctor {
         for warning in loaded.warnings.prefix(5) { write("      \(warning.message) (line \(warning.line))") }
 
         // Permission.
-        if Onboarding.isTrusted(prompt: false) {
-            line(.ok, "Accessibility is granted to this binary")
+        let setting = AXRegistry.settingName
+        if AXRegistry.isTrusted() {
+            line(.ok, "\(setting) is granted to this binary")
         } else {
-            line(.bad, "Accessibility is not granted: System Settings, Privacy & Security, Accessibility")
+            line(.bad, "\(setting) is not granted\(AXRegistry.grantsPerApp ? " for all apps" : ""): "
+                + "System Settings, Privacy & Security, \(setting)")
         }
 
         // The private calls.

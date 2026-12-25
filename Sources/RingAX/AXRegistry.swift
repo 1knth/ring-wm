@@ -12,8 +12,26 @@ public final class AXRegistry {
     /// Whether this process may use Accessibility. With `prompt`, the system asks the user to allow it when it
     /// may not; the answer arrives later, so this still returns false then.
     public nonisolated static func isTrusted(prompt: Bool = false) -> Bool {
-        AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": prompt] as CFDictionary)
+        var options: [String: Any] = ["AXTrustedCheckOptionPrompt": prompt]
+        if let allAppsTarget { options[allAppsTarget.key] = allAppsTarget.value }
+        return AXIsProcessTrustedWithOptions(options as CFDictionary)
     }
+
+    public nonisolated static var grantsPerApp: Bool { allAppsTarget != nil }
+
+    public nonisolated static var settingName: String {
+        grantsPerApp ? "System & App Protection Override" : "Accessibility"
+    }
+
+    private nonisolated static let allAppsTarget: (key: String, value: String)? = {
+        func constant(_ name: String) -> String? {
+            let defaultHandle = UnsafeMutableRawPointer(bitPattern: -2)
+            return dlsym(defaultHandle, name)?.assumingMemoryBound(to: CFString.self).pointee as String?
+        }
+        guard let key = constant("kAXTrustedCheckOptionTargetBundleIdentifier"),
+              let value = constant("kAXTrustedCheckTargetAllApplications") else { return nil }
+        return (key, value)
+    }()
 
     public let configuration: AXConfiguration
     /// Receives every app's events, on the main thread.

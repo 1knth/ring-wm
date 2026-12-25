@@ -42,7 +42,7 @@ Needs macOS 15.0 or later, on Apple silicon or Intel. Quit any other tiling wind
 1. Download the DMG from the [latest release](https://github.com/1knth/ring-wm/releases/latest), open it and drag **ring** into **Applications**.
 2. Eject the DMG, so only one copy of `ring.app` is on your system.
 3. Open ring. The release is not notarized by Apple, so macOS blocks the first launch: go to **System Settings → Privacy & Security**, click **Open Anyway** and confirm.
-4. Grant **Accessibility** access when asked, in **System Settings → Privacy & Security → Accessibility**.
+4. Grant **Accessibility** access when asked, in **System Settings → Privacy & Security → Accessibility**. On macOS 27.3 or later the setting is **System & App Protection Override**: add ring there and choose **Override System Protections**, not **Choose Apps**.
 
 ### First keys
 

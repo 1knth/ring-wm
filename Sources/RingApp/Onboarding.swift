@@ -1,4 +1,5 @@
 import AppKit
+import RingAX
 import ServiceManagement
 
 // First-run steps. ring can do nothing without Accessibility, so the first window waits for it. The second,
@@ -15,15 +16,11 @@ final class Onboarding: NSObject {
     /// Calls `onTrusted` once Accessibility is granted, right away if it already is.
     func run(onTrusted: @escaping () -> Void) {
         self.onTrusted = onTrusted
-        if Self.isTrusted(prompt: false) {
+        if AXRegistry.isTrusted() {
             trusted()
         } else {
             showAccessibilityStep()
         }
-    }
-
-    static func isTrusted(prompt: Bool) -> Bool {
-        AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue(): prompt] as CFDictionary)
     }
 
     /// The Dock's "When switching to an application, switch to a Space with open windows" setting. On by default.
@@ -45,13 +42,25 @@ final class Onboarding: NSObject {
     // MARK: Accessibility
 
     private func showAccessibilityStep() {
-        show(title: "ring needs Accessibility",
+        let steps = AXRegistry.grantsPerApp
+            ? """
+                In System Settings, under Privacy & Security, System & App Protection Override:
+
+                1. If ring is already listed, select it and click −.
+                2. Click + and pick ring under Recently Requested, or click Choose App… and select it.
+                3. Choose Override System Protections. Choose Apps is not enough: key bindings need every app.
+                4. Click OK on each warning, then allow it with your password.
+
+
+                """
+            : "Turn ring on under Privacy & Security, Accessibility. "
+        show(title: "ring needs \(AXRegistry.settingName)",
              text: "ring arranges windows and reads its key bindings through the Accessibility API. "
-                 + "Turn ring on under Privacy & Security, Accessibility. This window closes by itself once it is allowed.",
-             buttons: [button("Open Accessibility Settings", #selector(openAccessibility))])
-        _ = Self.isTrusted(prompt: true)
+                 + steps + "This window closes by itself once it is allowed.",
+             buttons: [button("Open System Settings", #selector(openAccessibility))])
+        _ = AXRegistry.isTrusted(prompt: true)
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            guard let self, Self.isTrusted(prompt: false) else { return }
+            guard let self, AXRegistry.isTrusted() else { return }
             self.trusted()
         }
     }

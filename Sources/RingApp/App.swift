@@ -1,4 +1,5 @@
 import AppKit
+import RingAX
 import RingIPC
 import RingLang
 import RingModel
@@ -350,7 +351,7 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         let trusted = accessibility.isTrusted
         if input.isRunning, !trusted {
             input.stop()
-            Log.warn("Accessibility was taken away: key bindings are off until it is granted again")
+            Log.warn("\(AXRegistry.settingName) was taken away: key bindings are off until it is granted again")
             tapWaits = true
             statusItem?.refresh()
         } else if !input.isRunning, trusted || !tapWaits {
@@ -361,7 +362,7 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
                 checkedWarnings = nil
                 statusItem?.refresh()
             } else if !tapWaits {
-                Log.warn("key bindings are off until Accessibility is granted")
+                Log.warn("key bindings are off until \(AXRegistry.settingName) is granted")
                 tapWaits = true
             }
         }
@@ -713,8 +714,8 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         if now - tilerCheckedAt >= 10 { refreshTilerWarning() }
         if let checked = checkedWarnings, now - checked.at < 10 { return checked.warnings }
         var warnings: [String] = []
-        if !accessibility.isTrusted { warnings.append("Accessibility is not granted: ring cannot move windows") }
-        if !input.isRunning { warnings.append("Key bindings are off until Accessibility is granted") }
+        if !accessibility.isTrusted { warnings.append("\(AXRegistry.settingName) is not granted: ring cannot move windows") }
+        if !input.isRunning { warnings.append("Key bindings are off until \(AXRegistry.settingName) is granted") }
         if input.isSecureInput { warnings.append("A password field has the keyboard: key bindings are off for now") }
         if let tilers = cachedTilerWarning { warnings.append(tilers) }
         checkedWarnings = (now, warnings)

@@ -14,6 +14,7 @@
    ```
 
 3. Launch `/Applications/ring.app` and grant **Accessibility** access in **System Settings → Privacy & Security → Accessibility**.
+   - On **macOS 27.3 or later** the setting is **System & App Protection Override**. Add ring there and choose **Override System Protections**. **Choose Apps** is not enough: key bindings need access to every app.
    - **Screen Recording** is only needed if you use `ring agent shot` / `ring agent record`.
 4. Run `ring doctor` to verify permissions, config parsing, and macOS Space capabilities.
 
