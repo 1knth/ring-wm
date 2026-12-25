@@ -67,6 +67,7 @@ protocol WindowServer: AnyObject {
     /// that is missing because there was no answer is not.
     func windows(known: Set<UInt32>) -> [UInt32: ServerFacts]?
     func facts(_ window: UInt32) -> ServerFacts?
+    func spaces(of window: UInt32) -> [UInt64]
     /// Every window an app shows on a Space, of any kind and level: its menus, popups and tooltips too.
     func windows(of pid: Int32) -> [UInt32: ServerFacts]
     /// The windows whose moves, resizes and reordering are to be reported. Replaces the previous set.

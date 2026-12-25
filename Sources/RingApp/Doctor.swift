@@ -214,7 +214,7 @@ enum Doctor {
 
         reportDisplays(snapshot.outputs, spaces: snapshot.displays, line: line)
         if parksHiddenWindows, snapshot.displays.contains(where: \.hasSeveralDesktops) {
-            line(.bad, WindowManager.severalDesktopsWarning)
+            line(.note, WindowManager.severalDesktopsNote)
         }
 
         line(found.focus ? .ok : .note, found.focus ? "focus: a window can be focused without raising it"

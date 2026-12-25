@@ -261,3 +261,66 @@ func workspacesParkAtTheCornerWhereMacOSRefusesSpaceCalls(hideMethod: String) {
     #expect(!DisplaySpaces(display: "a", shown: 1, spaces: [desktop, fullscreen]).hasSeveralDesktops)
     #expect(DisplaySpaces(display: "a", shown: 1, spaces: [desktop, fullscreen, second]).hasSeveralDesktops)
 }
+
+@Test func emptySecondDesktopDoesNotWarn() {
+    let h = Harness(config: "default_border none\n")
+    h.desktop.capabilities = refusesSpaceCalls
+    _ = h.desktop.addSpace()
+    let app = h.desktop.launch("Ghostty")
+    _ = h.desktop.open(app, "a")
+    h.start()
+
+    #expect(!h.wm.hasWindowsOnOtherDesktops)
+}
+
+@Test func allSpacesWindowOnSecondDesktopDoesNotWarn() {
+    let h = Harness(config: "default_border none\n")
+    h.desktop.capabilities = refusesSpaceCalls
+    let secondDesktop = h.desktop.addSpace()
+    let terminal = h.desktop.launch("Ghostty")
+    let discord = h.desktop.launch("Discord")
+    _ = h.desktop.open(terminal, "a")
+    _ = h.desktop.open(discord, "Discord") {
+        $0.space = secondDesktop
+        $0.allSpaces = true
+    }
+    h.start()
+
+    #expect(!h.wm.hasWindowsOnOtherDesktops)
+}
+
+@Test func managedWindowOnlyOnSecondDesktopWarns() {
+    let h = Harness(config: "default_border none\n")
+    h.desktop.capabilities = refusesSpaceCalls
+    let secondDesktop = h.desktop.addSpace()
+    let app = h.desktop.launch("Ghostty")
+    _ = h.desktop.open(app, "first")
+    let stranded = h.desktop.open(app, "second") {
+        $0.space = secondDesktop
+    }
+    h.start()
+
+    #expect(h.wm.hasWindowsOnOtherDesktops)
+
+    h.desktop.close(stranded)
+    h.wait(0.5)
+    #expect(!h.wm.hasWindowsOnOtherDesktops)
+}
+
+@Test func nativeFullscreenSpaceSuppressesOtherDesktopWarning() {
+    let h = Harness(config: "default_border none\n")
+    h.desktop.capabilities = refusesSpaceCalls
+    let secondDesktop = h.desktop.addSpace()
+    let app = h.desktop.launch("Ghostty")
+    let first = h.desktop.open(app, "first")
+    _ = h.desktop.open(app, "second") {
+        $0.space = secondDesktop
+    }
+    h.start()
+
+    #expect(h.wm.hasWindowsOnOtherDesktops)
+
+    h.desktop.enterNativeFullscreen(first)
+    h.wait(1)
+    #expect(!h.wm.hasWindowsOnOtherDesktops)
+}

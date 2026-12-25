@@ -40,6 +40,7 @@ final class FakeDesktop {
         var pid: Int32
         var frame: CGRect
         var space: UInt64
+        var allSpaces = false
         var title: String
         var level = 0
         var parentID: UInt32 = 0
@@ -208,6 +209,15 @@ final class FakeDesktop {
     }
 
     func space(of id: UInt32) -> UInt64 { windows[id]?.space ?? 0 }
+
+    func spaces(of id: UInt32) -> [UInt64] {
+        guard let window = windows[id] else { return panels[id].map { [$0] } ?? [] }
+        guard window.space != 0 else { return [] }
+        guard window.allSpaces else { return [window.space] }
+        let display = displayIndex(ofSpace: window.space) ?? 0
+        let userSpaces = displays[display].spaces.filter { $0.kind == .user }.map(\.id)
+        return userSpaces.contains(window.space) ? userSpaces : [window.space] + userSpaces
+    }
 
     // MARK: ring's own windows
 
@@ -782,6 +792,7 @@ final class FakeWindowServer: WindowServer {
     }
 
     func facts(_ window: UInt32) -> ServerFacts? { desktop.facts(window) }
+    func spaces(of window: UInt32) -> [UInt64] { desktop.spaces(of: window) }
 
     func windows(of pid: Int32) -> [UInt32: ServerFacts] {
         var shown: [UInt32: ServerFacts] = [:]

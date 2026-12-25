@@ -204,6 +204,13 @@ final class SkyLightServer: WindowServer {
         return info.exists ? facts(info) : nil
     }
 
+    func spaces(of window: UInt32) -> [UInt64] {
+        var list = RNSpaceIDList()
+        guard rn_copy_window_spaces(window, &list) == .success else { return [] }
+        defer { rn_space_id_list_free(&list) }
+        return Array(UnsafeBufferPointer(start: list.ids, count: list.count))
+    }
+
     func windows(of pid: Int32) -> [UInt32: ServerFacts] {
         var list = RNWindowInfoList()
         guard rn_copy_all_window_infos(pid, [.anyKind], nil, 0, &list) == .success else { return [:] }

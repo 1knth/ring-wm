@@ -103,7 +103,7 @@ private func runDoctor(_ snapshot: Doctor.Snapshot) -> (code: Int32, lines: [Str
         #expect(!result.lines.contains { $0.contains("switch to a Space with open windows") })
     }
 
-    @Test func macOS27_3AllAppsPassesWithOneDesktopAndFailsWithSeveral() {
+    @Test func macOS27_3AllAppsPassesWithOneDesktopAndNotesSeveral() {
         let caps = Doctor.Capabilities(bridgedMove: false, spaceCreate: false, spaceDestroy: false, stages: false, cornerRadii: true)
         let running = Doctor.RunningRing(
             humanReadable: "ring 0.4 (speaks i3 4.23)",
@@ -143,9 +143,9 @@ private func runDoctor(_ snapshot: Doctor.Snapshot) -> (code: Int32, lines: [Str
             missingSymbols: [],
             displays: extraDesktops
         ))
-        #expect(multi.code == 1)
+        #expect(multi.code == 0)
         #expect(multi.lines.contains("ok    displays: 1 connected (Built-in 1440x900 (visible 1440x875, 2 desktops, 1 fullscreen))"))
-        #expect(multi.lines.contains("FAIL  \(WindowManager.severalDesktopsWarning)"))
+        #expect(multi.lines.contains("note  \(WindowManager.severalDesktopsNote)"))
     }
 
     @Test func deadEventTapFailsEvenWhenTrusted() {
@@ -196,14 +196,14 @@ private func runDoctor(_ snapshot: Doctor.Snapshot) -> (code: Int32, lines: [Str
         ])]
 
         let autoResult = runDoctor(baseSnapshot(configuredHideMethod: .auto, capabilities: partial, displays: extra))
-        #expect(autoResult.code == 1)
+        #expect(autoResult.code == 0)
         #expect(autoResult.lines.contains("note  Spaces: unavailable (making a Space); hidden windows are parked at the screen corner instead"))
-        #expect(autoResult.lines.contains("FAIL  \(WindowManager.severalDesktopsWarning)"))
+        #expect(autoResult.lines.contains("note  \(WindowManager.severalDesktopsNote)"))
 
         let spaceResult = runDoctor(baseSnapshot(configuredHideMethod: .space, capabilities: partial, displays: extra))
         #expect(spaceResult.code == 0)
         #expect(spaceResult.lines.contains("ok    Spaces: hidden windows move to a Space (hide_method space)"))
-        #expect(!spaceResult.lines.contains("FAIL  \(WindowManager.severalDesktopsWarning)"))
+        #expect(!spaceResult.lines.contains("note  \(WindowManager.severalDesktopsNote)"))
     }
 
     @Test func macOS27_0To27_2ReportsDeviceControlNameAndMissingCornerRadiiSymbol() {

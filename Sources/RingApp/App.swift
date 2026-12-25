@@ -840,8 +840,8 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
             if let tilers = cachedTilerWarning { warnings.append(tilers) }
             checkedWarnings = (now, warnings)
         }
-        if !wm.usesSpaces, wm.displaySpaces.contains(where: \.hasSeveralDesktops) {
-            warnings.append(WindowManager.severalDesktopsWarning)
+        if wm.hasWindowsOnOtherDesktops {
+            warnings.append(WindowManager.otherDesktopWindowsWarning)
         }
         return warnings
     }

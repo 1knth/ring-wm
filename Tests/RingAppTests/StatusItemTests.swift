@@ -347,7 +347,7 @@ private func alpha(in bitmap: NSBitmapImageRep, at point: NSPoint) -> CGFloat {
     let state = StatusSnapshot(
         runState: .running,
         configErrors: [longError],
-        warnings: [shortWarning, WindowManager.severalDesktopsWarning],
+        warnings: [shortWarning, WindowManager.otherDesktopWindowsWarning],
         version: "1.0"
     )
     let statusItem = StatusItem(
@@ -366,7 +366,7 @@ private func alpha(in bitmap: NSBitmapImageRep, at point: NSPoint) -> CGFloat {
     let shortItem = try #require(menu.items.first { $0.title == shortWarning })
     let shortView = try #require(shortItem.view)
 
-    let warningItem = try #require(menu.items.first { $0.title == WindowManager.severalDesktopsWarning })
+    let warningItem = try #require(menu.items.first { $0.title == WindowManager.otherDesktopWindowsWarning })
     #expect(!warningItem.isEnabled)
     let warningView = try #require(warningItem.view)
     #expect(warningView.frame.width > 0)

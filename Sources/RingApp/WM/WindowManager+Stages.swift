@@ -22,8 +22,27 @@ extension WindowManager {
             && server.capabilities.stages && server.capabilities.createSpace
     }
 
-    static let severalDesktopsWarning = "A display has more than one desktop, and ring cannot show windows on "
-        + "other desktops: move them onto one desktop and remove the rest in Mission Control"
+    static let otherDesktopWindowsWarning = "Some windows are on another desktop, and ring cannot pull them here: "
+        + "move them to this desktop in Mission Control"
+
+    static let severalDesktopsNote = "A display has more than one desktop; ring cannot pull windows from other desktops"
+
+    var hasWindowsOnOtherDesktops: Bool {
+        guard !usesSpaces else { return false }
+        var otherToShown: [UInt64: UInt64] = [:]
+        for display in displaySpaces where display.hasSeveralDesktops && !display.showsFullscreen {
+            for space in display.spaces where space.kind == .user && space.id != display.shown {
+                otherToShown[space.id] = display.shown
+            }
+        }
+        guard !otherToShown.isEmpty else { return false }
+        for record in records.values where record.stage == .managed {
+            guard let shown = otherToShown[record.facts.spaceID] else { continue }
+            let spaces = server.spaces(of: record.id)
+            if !spaces.isEmpty && !spaces.contains(shown) { return true }
+        }
+        return false
+    }
 
     // MARK: What the displays report
 
