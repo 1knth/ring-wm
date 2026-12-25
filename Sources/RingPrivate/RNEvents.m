@@ -232,41 +232,66 @@ RNStatus rn_events_watch_windows(const uint32_t *windowIDs, size_t count)
 
 #pragma mark - Mission Control
 
-// The Dock's level for the full-display window it shows behind Mission Control (kCGDockWindowLevel is 20).
-static const int32_t kMissionControlWindowLevel = 18;
+typedef struct {
+    const char *bundleID;
+    int32_t windowLevel;
+    bool coversDisplay;
+    pid_t pid;
+    int32_t connection;
+} RNMissionControlOwner;
 
-static os_unfair_lock dockCacheLock = OS_UNFAIR_LOCK_INIT;
-static pid_t cachedDockPid = 0;
-static int32_t cachedDockConn = 0;
+static os_unfair_lock ownerCacheLock = OS_UNFAIR_LOCK_INIT;
+static RNMissionControlOwner dockOwner = {.bundleID = "com.apple.dock", .windowLevel = 18};
+static RNMissionControlOwner windowManagerOwner = {
+    .bundleID = "com.apple.WindowManager", .windowLevel = 19, .coversDisplay = true,
+};
 
-static int32_t dock_connection(bool refresh)
+static pid_t owner_running_pid(const RNMissionControlOwner *owner)
 {
-    os_unfair_lock_lock(&dockCacheLock);
-    pid_t pid = cachedDockPid;
-    int32_t conn = cachedDockConn;
-    os_unfair_lock_unlock(&dockCacheLock);
+    NSRunningApplication *app = [NSRunningApplication runningApplicationsWithBundleIdentifier:@(owner->bundleID)].firstObject;
+    return app ? app.processIdentifier : 0;
+}
+
+static int32_t owner_connection(RNMissionControlOwner *owner, bool refresh)
+{
+    os_unfair_lock_lock(&ownerCacheLock);
+    pid_t pid = owner->pid;
+    int32_t conn = owner->connection;
+    os_unfair_lock_unlock(&ownerCacheLock);
 
     if (!refresh && pid > 0 && conn != 0 && kill(pid, 0) == 0) {
         return conn;
     }
 
     @autoreleasepool {
-        NSArray<NSRunningApplication *> *docks = [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.dock"];
-        pid = docks.count ? docks.firstObject.processIdentifier : 0;
+        pid = owner_running_pid(owner);
         conn = pid > 0 ? rn_connection_for_pid(pid) : 0;
     }
-    os_unfair_lock_lock(&dockCacheLock);
-    cachedDockPid = pid;
-    cachedDockConn = conn;
-    os_unfair_lock_unlock(&dockCacheLock);
+    os_unfair_lock_lock(&ownerCacheLock);
+    owner->pid = pid;
+    owner->connection = conn;
+    os_unfair_lock_unlock(&ownerCacheLock);
     return conn;
 }
 
-static bool mission_control_fast(int32_t cid, int32_t dockConn, const RNOptionalFunctions *opt, bool *ok)
+static bool is_display_sized(CGSize size)
+{
+    CGDirectDisplayID displays[16];
+    uint32_t count = 0;
+    if (CGGetActiveDisplayList(16, displays, &count) != kCGErrorSuccess) return false;
+    for (uint32_t i = 0; i < count; i++) {
+        CGSize display = CGDisplayBounds(displays[i]).size;
+        if (fabs(display.width - size.width) < 2 && fabs(display.height - size.height) < 2) return true;
+    }
+    return false;
+}
+
+static bool owner_shows_fast(const RNMissionControlOwner *owner, int32_t cid, int32_t conn,
+                             const RNOptionalFunctions *opt, bool *ok)
 {
     *ok = false;
     int32_t count = 0;
-    if (opt->SLSGetOnScreenWindowCount(cid, dockConn, &count) != kCGErrorSuccess) return false;
+    if (opt->SLSGetOnScreenWindowCount(cid, conn, &count) != kCGErrorSuccess) return false;
     *ok = true;
     if (count <= 0) return false;
     uint32_t stack[128];
@@ -277,13 +302,13 @@ static bool mission_control_fast(int32_t cid, int32_t dockConn, const RNOptional
     }
     int32_t outCount = 0;
     bool showing = false;
-    if (opt->SLSGetOnScreenWindowList(cid, dockConn, count, list, &outCount) == kCGErrorSuccess) {
+    if (opt->SLSGetOnScreenWindowList(cid, conn, count, list, &outCount) == kCGErrorSuccess) {
         for (int32_t i = 0; i < outCount; i++) {
             int32_t level = 0;
-            if (opt->SLSGetWindowLevel(cid, list[i], &level) == kCGErrorSuccess && level == kMissionControlWindowLevel) {
-                showing = true;
-                break;
-            }
+            if (opt->SLSGetWindowLevel(cid, list[i], &level) != kCGErrorSuccess || level != owner->windowLevel) continue;
+            if (owner->coversDisplay && !is_display_sized(rn_window_frame(list[i]).size)) continue;
+            showing = true;
+            break;
         }
     } else {
         *ok = false;
@@ -292,34 +317,41 @@ static bool mission_control_fast(int32_t cid, int32_t dockConn, const RNOptional
     return showing;
 }
 
-bool rn_mission_control_is_showing(void)
+static bool owner_shows(RNMissionControlOwner *owner)
 {
     const RNOptionalFunctions *opt = rn_opt_fn();
     int32_t cid = rn_main_connection();
     if (cid && opt->SLSGetOnScreenWindowCount && opt->SLSGetOnScreenWindowList && opt->SLSGetWindowLevel) {
-        int32_t dockConn = dock_connection(false);
-        if (dockConn) {
+        int32_t conn = owner_connection(owner, false);
+        if (conn) {
             bool ok = false;
-            bool showing = mission_control_fast(cid, dockConn, opt, &ok);
+            bool showing = owner_shows_fast(owner, cid, conn, opt, &ok);
             if (ok) return showing;
-            dockConn = dock_connection(true);
-            if (dockConn) {
-                showing = mission_control_fast(cid, dockConn, opt, &ok);
+            conn = owner_connection(owner, true);
+            if (conn) {
+                showing = owner_shows_fast(owner, cid, conn, opt, &ok);
                 if (ok) return showing;
             }
         }
     }
 
     @autoreleasepool {
-        NSArray<NSRunningApplication *> *docks = [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.dock"];
-        if (!docks.count) return false;
-        pid_t dock = docks.firstObject.processIdentifier;
+        pid_t pid = owner_running_pid(owner);
+        if (!pid) return false;
         NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID));
         for (NSDictionary *window in windows) {
-            if ([window[(__bridge NSString *)kCGWindowOwnerPID] intValue] != dock) continue;
-            if ([window[(__bridge NSString *)kCGWindowLayer] intValue] != kMissionControlWindowLevel) continue;
+            if ([window[(__bridge NSString *)kCGWindowOwnerPID] intValue] != pid) continue;
+            if ([window[(__bridge NSString *)kCGWindowLayer] intValue] != owner->windowLevel) continue;
+            CGRect frame = CGRectNull;
+            CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)window[(__bridge NSString *)kCGWindowBounds], &frame);
+            if (owner->coversDisplay && !is_display_sized(frame.size)) continue;
             return true;
         }
         return false;
     }
+}
+
+bool rn_mission_control_is_showing(void)
+{
+    return owner_shows(&dockOwner) || owner_shows(&windowManagerOwner);
 }

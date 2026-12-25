@@ -332,6 +332,8 @@ final class WindowManager {
             // No change yet. After a hint there may be one on its way.
             if looks > 0 {
                 missionControlCheck = scheduler.after(0.1) { [weak self] in self?.checkMissionControl(looks: looks - 1) }
+            } else if showing {
+                watchForMissionControlClosing()
             }
             return
         }
@@ -343,13 +345,19 @@ final class WindowManager {
         }
         isMissionControlActive = showing
         overlays.setHidden(showing)
-        if !showing {
+        if showing {
+            watchForMissionControlClosing()
+        } else {
             // What comes back on screen comes back on the current Space.
             forgetStageState()
             scheduleSync()
             scheduleCommit()
             scheduleFocusCheck()
         }
+    }
+
+    private func watchForMissionControlClosing() {
+        missionControlCheck = scheduler.after(0.25) { [weak self] in self?.checkMissionControl() }
     }
 
     /// Notes whether WindowServer answered a question. No answer says nothing about what was asked: whoever
