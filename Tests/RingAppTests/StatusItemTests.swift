@@ -252,3 +252,70 @@ private func alpha(in bitmap: NSBitmapImageRep, at point: NSPoint) -> CGFloat {
     #expect(quitCalls == 1)
     #expect(commands.isEmpty)
 }
+
+@MainActor
+@Test func statusMenuExposesCheckForUpdatesAndDownloadAndUpdateActions() throws {
+    let suite = "ring.tests.status-updates.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+
+    var state = StatusSnapshot(runState: .running, version: "0.3", updateState: .idle)
+    var checkCalls = 0
+    var installCalls = 0
+    let statusItem = StatusItem(
+        snapshot: { state },
+        run: { _ in },
+        openBorders: { _ in },
+        toggleRunning: {},
+        checkForUpdates: { checkCalls += 1 },
+        downloadAndUpdate: { installCalls += 1 },
+        quit: {},
+        defaults: defaults,
+        attachToStatusBar: false
+    )
+
+    func trigger(_ item: NSMenuItem) throws {
+        let target = try #require(item.target as? NSObject)
+        let selector = try #require(item.action)
+        _ = target.perform(selector, with: item)
+    }
+
+    let menu = NSMenu()
+    statusItem.menuNeedsUpdate(menu)
+    let checkItem = try #require(menu.items.first { $0.title == "Check for Updates…" })
+    let downloadItem = try #require(menu.items.first { $0.title == "Download & Update…" })
+    #expect(checkItem.isEnabled)
+    #expect(downloadItem.isEnabled)
+    try trigger(checkItem)
+    try trigger(downloadItem)
+    #expect(checkCalls == 1)
+    #expect(installCalls == 1)
+
+    let release = RemoteRelease(
+        tagName: "v0.4",
+        version: try #require(ReleaseVersion("0.4")),
+        releaseURL: try #require(URL(string: "https://github.com/1knth/ring-wm/releases/tag/v0.4")),
+        assetName: "Ring-0.4.dmg",
+        downloadURL: try #require(URL(string: "https://github.com/1knth/ring-wm/releases/download/v0.4/Ring-0.4.dmg")),
+        sha256: nil,
+        notes: ""
+    )
+    state.updateState = .available(release)
+    statusItem.menuNeedsUpdate(menu)
+    let availableItem = try #require(menu.items.first { $0.title == "Download & Update to v0.4…" })
+    #expect(availableItem.isEnabled)
+    try trigger(availableItem)
+    #expect(installCalls == 2)
+
+    state.updateState = .downloading(release)
+    statusItem.menuNeedsUpdate(menu)
+    let downloadingItem = try #require(menu.items.first { $0.title == "Downloading v0.4…" })
+    #expect(!downloadingItem.isEnabled)
+    let disabledCheck = try #require(menu.items.first { $0.title == "Check for Updates…" })
+    #expect(!disabledCheck.isEnabled)
+
+    state.updateState = .upToDate("v0.3")
+    statusItem.menuNeedsUpdate(menu)
+    let upToDateItem = try #require(menu.items.first { $0.title == "Up to date (v0.3)" })
+    #expect(!upToDateItem.isEnabled)
+}

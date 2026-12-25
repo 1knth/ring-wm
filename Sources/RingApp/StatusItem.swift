@@ -26,6 +26,7 @@ struct StatusSnapshot: Equatable {
     /// Things the user should know about: no Accessibility, another tiling window manager running, secure input.
     var warnings: [String] = []
     var version = ""
+    var updateState: UpdateState = .idle
 }
 
 final class StatusItem: NSObject, NSMenuDelegate {
@@ -59,6 +60,8 @@ final class StatusItem: NSObject, NSMenuDelegate {
     private let run: (String) -> Void
     private let openBorders: (NSStatusBarButton?) -> Void
     private let toggleRunning: () -> Void
+    private let checkForUpdates: () -> Void
+    private let downloadAndUpdate: () -> Void
     private let quit: () -> Void
     private let defaults: UserDefaults
     private(set) var viewMode: ViewMode
@@ -70,6 +73,8 @@ final class StatusItem: NSObject, NSMenuDelegate {
         run: @escaping (String) -> Void,
         openBorders: @escaping (NSStatusBarButton?) -> Void,
         toggleRunning: @escaping () -> Void,
+        checkForUpdates: @escaping () -> Void = {},
+        downloadAndUpdate: @escaping () -> Void = {},
         quit: @escaping () -> Void,
         defaults: UserDefaults = .standard,
         attachToStatusBar: Bool = true
@@ -78,6 +83,8 @@ final class StatusItem: NSObject, NSMenuDelegate {
         self.run = run
         self.openBorders = openBorders
         self.toggleRunning = toggleRunning
+        self.checkForUpdates = checkForUpdates
+        self.downloadAndUpdate = downloadAndUpdate
         self.quit = quit
         self.defaults = defaults
         self.viewMode = defaults.string(forKey: Self.viewModeKey).flatMap(ViewMode.init(rawValue:)) ?? .allWorkspaces
@@ -276,6 +283,7 @@ final class StatusItem: NSObject, NSMenuDelegate {
             menu.addItem(viewModeMenu())
             menu.addItem(action("Open Config", #selector(openConfig)))
             menu.addItem(action("Show Log", #selector(openLog)))
+            addUpdateItems(to: menu, state: state)
             menu.addItem(.separator())
             menu.addItem(note(state.runState == .stopped ? "ring \(state.version) (stopped)" : "ring \(state.version)"))
             menu.addItem(action("Quit ring", #selector(quitRing)))
@@ -313,9 +321,38 @@ final class StatusItem: NSObject, NSMenuDelegate {
         menu.addItem(command("Restart ring", "restart"))
         menu.addItem(action("Stop ring", #selector(toggleRing)))
         menu.addItem(action("Show Log", #selector(openLog)))
+        addUpdateItems(to: menu, state: state)
         menu.addItem(.separator())
         menu.addItem(note("ring \(state.version)"))
         menu.addItem(action("Quit ring", #selector(quitRing)))
+    }
+
+    private func addUpdateItems(to menu: NSMenu, state: StatusSnapshot) {
+        menu.addItem(.separator())
+        switch state.updateState {
+        case .checking:
+            menu.addItem(note("Checking for Updates…"))
+        case .downloading, .installing:
+            menu.addItem(note("Check for Updates…"))
+        case .idle, .upToDate, .available, .failed:
+            menu.addItem(action("Check for Updates…", #selector(checkUpdates)))
+        }
+        switch state.updateState {
+        case .available(let release):
+            menu.addItem(action("Download & Update to \(release.tagName)…", #selector(installUpdate)))
+        case .downloading(let release):
+            menu.addItem(note("Downloading \(release.tagName)…"))
+        case .installing(let release):
+            menu.addItem(note("Installing \(release.tagName)…"))
+        case .idle:
+            menu.addItem(action("Download & Update…", #selector(installUpdate)))
+        case .checking:
+            menu.addItem(note("Download & Update…"))
+        case .upToDate(let tag):
+            menu.addItem(note("Up to date (\(tag))"))
+        case .failed:
+            menu.addItem(action("Download & Update…", #selector(installUpdate)))
+        }
     }
 
     // MARK: Items
@@ -386,6 +423,14 @@ final class StatusItem: NSObject, NSMenuDelegate {
 
     @objc private func toggleRing() {
         toggleRunning()
+    }
+
+    @objc private func checkUpdates() {
+        checkForUpdates()
+    }
+
+    @objc private func installUpdate() {
+        downloadAndUpdate()
     }
 
     @objc private func quitRing() {

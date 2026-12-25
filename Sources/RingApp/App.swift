@@ -129,6 +129,7 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
     private var loaded: LoadedConfig
     private let scheduler = MainScheduler()
     private let onboarding = Onboarding()
+    private let updater = Updater()
     private let stateFile = StateFile<SavedState>(name: "state.json")
 
     private var server: SkyLightServer!
@@ -147,6 +148,7 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
     private var signals: [DispatchSourceSignal] = []
     private var pendingSave: ScheduledWork?
     private var tapRetry: ScheduledWork?
+    private var updateCheckTimer: ScheduledWork?
     private var tapWaits = false
     private var runState: StatusSnapshot.RunState = .stopped
     private var startError: String?
@@ -244,12 +246,15 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         wire()
 
         runState = .running
+        updater.onStateChange = { [weak self] in self?.statusItem?.refresh() }
         if statusItem == nil {
             statusItem = StatusItem(
                 snapshot: { [unowned self] in self.snapshot() },
                 run: { [unowned self] in self.engine.run($0) { _ in } },
                 openBorders: { [unowned self] anchor in self.openBorderCustomizer(from: anchor) },
                 toggleRunning: { [unowned self] in self.toggleRunning() },
+                checkForUpdates: { [unowned self] in self.checkForUpdates() },
+                downloadAndUpdate: { [unowned self] in self.downloadAndUpdate() },
                 quit: { [unowned self] in self.quit() }
             )
         } else {
@@ -265,6 +270,7 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         let startAtLogin = loaded.config.startAtLogin
         DispatchQueue.global(qos: .utility).async { applyStartAtLogin(startAtLogin) }
         refreshTilerWarning()
+        scheduleUpdateCheck(after: 10)
 
         let restarted = !initial || ProcessInfo.processInfo.environment[Self.restartMarker] != nil || tookOver
         unsetenv(Self.restartMarker)
@@ -535,6 +541,8 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         pendingSave = nil
         tapRetry?.cancel()
         tapRetry = nil
+        updateCheckTimer?.cancel()
+        updateCheckTimer = nil
         tapWaits = false
         pendingMode = nil
         unwatchTheSystem()
@@ -636,6 +644,29 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         leave { exit(0) }
     }
 
+    private func scheduleUpdateCheck(after delay: TimeInterval) {
+        updateCheckTimer?.cancel()
+        updateCheckTimer = scheduler.after(delay) { [weak self] in
+            guard let self else { return }
+            self.updater.checkInBackgroundIfDue()
+            self.scheduleUpdateCheck(after: Updater.checkInterval)
+        }
+    }
+
+    private func checkForUpdates() {
+        updater.checkManually { [weak self] ready in
+            guard let self else { return }
+            self.leave(ready)
+        }
+    }
+
+    private func downloadAndUpdate() {
+        updater.downloadAndUpdate { [weak self] ready in
+            guard let self else { return }
+            self.leave(ready)
+        }
+    }
+
     /// Another ring is taking over (`ring --replace`). The tree goes to disk and the windows stay where they
     /// are, as for a restart; the socket is free for the other one once this is done.
     private func stepAside() {
@@ -695,6 +726,7 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         snapshot.runState = runState
         snapshot.configPath = loaded.path
         snapshot.version = Self.version
+        snapshot.updateState = updater.state
         if let startError { snapshot.warnings = [startError] }
         guard runState == .running, let wm else { return snapshot }
         let tree = wm.tree

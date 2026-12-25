@@ -12,6 +12,7 @@ public enum CommandLineTool {
         ring msg [-t <type>] [-q] [-m] [-r] [-s <socket>] [<message>]
         \(Listing.usage)
         ring doctor [-c <config>]    check the config, permissions and what this macOS provides
+        ring update [--check]        check for a newer GitHub release, or download and install it
         ring -C [-c <config>]        check a config file
         ring --get-socketpath
         ring --version
@@ -65,6 +66,8 @@ public enum CommandLineTool {
             return Watchdog.run(arguments: rest)
         case "doctor":
             return Doctor.run(configPath: configPath ?? optionValue("-c", in: rest))
+        case "update":
+            return Updater.runCLI(arguments: rest)
         case "msg":
             return MsgCommand.run(arguments: rest, version: Ring.version)
         case "list-workspaces", "list-windows", "list-outputs":
