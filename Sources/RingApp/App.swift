@@ -766,8 +766,17 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
 
     var version: [String: Any] {
         // i3 clients look at these numbers to decide what the window manager can do.
-        ["major": 4, "minor": 23, "patch": 0, "human_readable": "ring \(Self.version) (speaks i3 4.23)",
-         "loaded_config_file_name": loaded.path, "accessibility_granted": accessibility.isTrusted]
+        let accessLevel = AXRegistry.accessLevel()
+        return [
+            "major": 4, "minor": 23, "patch": 0, "human_readable": "ring \(Self.version) (speaks i3 4.23)",
+            "loaded_config_file_name": loaded.path,
+            "accessibility_granted": accessLevel == .allApps,
+            "accessibility_level": accessLevel.rawValue,
+            "event_tap_running": input.isRunning && input.isEnabled,
+            "secure_input": input.isSecureInput,
+            "hide_method": wm.usesStages ? "stage" : wm.usesSpaces ? "space" : "corner",
+            "paused_for_permission": wm.isPausedForPermission,
+        ]
     }
 
     var bindingModes: [String] { loaded.config.modes.map(\.name) }

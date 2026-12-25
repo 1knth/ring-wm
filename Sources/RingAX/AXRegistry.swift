@@ -1,6 +1,12 @@
 import AppKit
 import ApplicationServices
 
+public enum AXAccessLevel: String, Equatable, Sendable {
+    case none
+    case perApp = "per-app"
+    case allApps = "all-apps"
+}
+
 /// Owns one `AXApplication`, with its worker and its notification observer, for each app the window manager
 /// talks to. Used on the main thread.
 ///
@@ -14,6 +20,12 @@ public final class AXRegistry {
         var options: [String: Any] = ["AXTrustedCheckOptionPrompt": prompt]
         if let allAppsTarget { options[allAppsTarget.key] = allAppsTarget.value }
         return AXIsProcessTrustedWithOptions(options as CFDictionary)
+    }
+
+    public nonisolated static func accessLevel() -> AXAccessLevel {
+        if isTrusted() { return .allApps }
+        guard grantsPerApp else { return .none }
+        return AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": false] as CFDictionary) ? .perApp : .none
     }
 
     public nonisolated static var grantsPerApp: Bool { allAppsTarget != nil }
