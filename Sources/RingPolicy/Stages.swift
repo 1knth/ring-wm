@@ -56,6 +56,8 @@ public struct DisplaySpaces: Equatable, Sendable {
 
     var userSpaces: [UInt64] { spaces.filter { $0.kind == .user }.map(\.id) }
 
+    public var hasSeveralDesktops: Bool { userSpaces.count > 1 }
+
     /// Whether the display's current Space is a full-screen app's.
     public var showsFullscreen: Bool { spaces.contains { $0.id == shown && $0.kind == .fullscreen } }
 }

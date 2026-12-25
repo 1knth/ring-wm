@@ -13,10 +13,10 @@
    ln -sf /Applications/ring.app/Contents/MacOS/ring-msg ~/.local/bin/ring-msg
    ```
 
-3. Launch `/Applications/ring.app` and grant **Accessibility** access in **System Settings → Privacy & Security → Accessibility**.
+3. Launch `/Applications/ring.app` and grant **Accessibility** access in **System Settings → Privacy & Security → Accessibility** (**Device Control and Data Access** on macOS 27.0 to 27.2).
    - On **macOS 27.3 or later** the setting is **System & App Protection Override**. Add ring there and choose **Override System Protections**. **Choose Apps** is not enough: key bindings need access to every app.
    - **Screen Recording** is only needed if you use `ring agent shot` / `ring agent record`.
-4. Run `ring doctor` to verify permissions, config parsing, and macOS Space capabilities.
+4. With `ring` running, run `ring doctor` to verify permissions, config parsing, and macOS Space capabilities.
 
 > **Important:** Keep only one copy of `ring.app` registered on your system. Duplicate `.app` copies under the same bundle identifier (`com.knth.ring`) can confuse macOS LaunchServices and break Accessibility/event-tap grants.
 
@@ -87,7 +87,7 @@ start_at_login yes
 #   stage  - per-workspace native Spaces
 #   space  - one hidden Space for all inactive workspaces
 #   corner - park hidden windows at a screen corner (no private Space APIs)
-# macOS 27.3 and later refuse the private Space calls, so every method parks at the corner there.
+# On macOS 27.3 and later every method parks at the corner; see "macOS 27.3 and later" below.
 hide_method auto
 
 # Reserve screen edges for custom status bars (e.g. SketchyBar).
@@ -193,6 +193,14 @@ ring-msg 'agent click 200 120'
 ring-msg 'agent type "hello"'
 ring-msg 'agent release'
 ```
+
+## macOS 27.3 and later
+
+macOS 27.3 blocks the private calls that move windows between Spaces, so `ring` keeps every workspace on one desktop and parks hidden windows at the screen corner, with one point showing.
+
+- **Keep one desktop per display.** `ring` cannot show windows on a second desktop. Move them to the first and remove the others in Mission Control, including any an older `ring` left behind. `ring doctor` and the menu bar panel warn you while there are more.
+- **After a crash or force quit,** hidden windows stay at the corner. Open `ring` again to bring them back.
+- **Agent windows** show for a moment before they are parked, and menus or popups that are windows of their own stay in front of you.
 
 ## Troubleshooting
 

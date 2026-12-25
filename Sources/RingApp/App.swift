@@ -354,9 +354,8 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
             Log.warn("\(AXRegistry.settingName) was taken away: key bindings are off until it is granted again")
             tapWaits = true
             statusItem?.refresh()
-        } else if !input.isRunning, trusted || !tapWaits {
-            // Without the grant the first try fails, and says so once.
-            if input.start() {
+        } else if !input.isRunning {
+            if trusted, input.start() {
                 if tapWaits { Log.info("key bindings are on") }
                 tapWaits = false
                 checkedWarnings = nil
@@ -716,6 +715,9 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         var warnings: [String] = []
         if !accessibility.isTrusted { warnings.append("\(AXRegistry.settingName) is not granted: ring cannot move windows") }
         if !input.isRunning { warnings.append("Key bindings are off until \(AXRegistry.settingName) is granted") }
+        if !wm.usesSpaces, wm.displaySpaces.contains(where: \.hasSeveralDesktops) {
+            warnings.append(WindowManager.severalDesktopsWarning)
+        }
         if input.isSecureInput { warnings.append("A password field has the keyboard: key bindings are off for now") }
         if let tilers = cachedTilerWarning { warnings.append(tilers) }
         checkedWarnings = (now, warnings)
@@ -735,7 +737,7 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
     var version: [String: Any] {
         // i3 clients look at these numbers to decide what the window manager can do.
         ["major": 4, "minor": 23, "patch": 0, "human_readable": "ring \(Self.version) (speaks i3 4.23)",
-         "loaded_config_file_name": loaded.path]
+         "loaded_config_file_name": loaded.path, "accessibility_granted": accessibility.isTrusted]
     }
 
     var bindingModes: [String] { loaded.config.modes.map(\.name) }

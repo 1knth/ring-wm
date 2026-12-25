@@ -16,6 +16,7 @@ import Testing
         #expect(capabilities.bridgedMove == bridgeAcceptsOperations)
         #expect(capabilities.spaceCreate == bridgeAcceptsOperations)
         #expect(capabilities.spaceDestroy == bridgeAcceptsOperations)
+        #expect(capabilities.stages == bridgeAcceptsOperations)
         #expect(capabilities.notifyProcs)
         #expect(capabilities.connectionNotifyProcs)
         #expect(capabilities.focus)

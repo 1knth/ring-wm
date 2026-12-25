@@ -9,8 +9,7 @@ import ApplicationServices
 /// it returns.
 @MainActor
 public final class AXRegistry {
-    /// Whether this process may use Accessibility. With `prompt`, the system asks the user to allow it when it
-    /// may not; the answer arrives later, so this still returns false then.
+    /// Whether this process may use Accessibility.
     public nonisolated static func isTrusted(prompt: Bool = false) -> Bool {
         var options: [String: Any] = ["AXTrustedCheckOptionPrompt": prompt]
         if let allAppsTarget { options[allAppsTarget.key] = allAppsTarget.value }

@@ -1,5 +1,6 @@
 import AppKit
 import RingAX
+import RingPrivate
 import ServiceManagement
 
 // First-run steps. ring can do nothing without Accessibility, so the first window waits for it. The second,
@@ -32,7 +33,7 @@ final class Onboarding: NSObject {
         timer?.invalidate()
         timer = nil
         onTrusted()
-        if Self.autoSwooshEnabled, !UserDefaults.standard.bool(forKey: Self.swooshAskedKey) {
+        if rn_capabilities().bridgedMove, Self.autoSwooshEnabled, !UserDefaults.standard.bool(forKey: Self.swooshAskedKey) {
             showSwooshStep()
         } else {
             close()
@@ -53,7 +54,7 @@ final class Onboarding: NSObject {
 
 
                 """
-            : "Turn ring on under Privacy & Security, Accessibility. "
+            : "Turn ring on under Privacy & Security, Accessibility (Device Control and Data Access on macOS 27). "
         show(title: "ring needs \(AXRegistry.settingName)",
              text: "ring arranges windows and reads its key bindings through the Accessibility API. "
                  + steps + "This window closes by itself once it is allowed.",

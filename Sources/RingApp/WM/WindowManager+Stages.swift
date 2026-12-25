@@ -22,6 +22,9 @@ extension WindowManager {
             && server.capabilities.stages && server.capabilities.createSpace
     }
 
+    static let severalDesktopsWarning = "A display has more than one desktop, and ring cannot show windows that are not on "
+        + "the first one: move them there and remove the other desktops in Mission Control"
+
     // MARK: What the displays report
 
     @discardableResult

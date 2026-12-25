@@ -35,13 +35,21 @@ enum Doctor {
         }
         for warning in loaded.warnings.prefix(5) { write("      \(warning.message) (line \(warning.line))") }
 
-        // Permission.
+        // A running ring.
         let setting = AXRegistry.settingName
-        if AXRegistry.isTrusted() {
-            line(.ok, "\(setting) is granted to this binary")
+        let socket = IPCSocketPath.resolve()
+        if let client = try? IPCClient(path: socket, connectTimeout: 1, timeout: 2),
+           let reply = try? client.request(.getVersion, ""), let data = reply.data(using: .utf8),
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            line(.ok, "running: \(json["human_readable"] as? String ?? "ring"), socket \(socket)")
+            if let granted = json["accessibility_granted"] as? Bool {
+                line(granted ? .ok : .bad, granted ? "\(setting) is granted to ring"
+                    : "\(setting) is not granted to ring\(AXRegistry.grantsPerApp ? " for all apps" : ""): "
+                        + "System Settings, Privacy & Security")
+            }
+            client.close()
         } else {
-            line(.bad, "\(setting) is not granted\(AXRegistry.grantsPerApp ? " for all apps" : ""): "
-                + "System Settings, Privacy & Security, \(setting)")
+            line(.note, "ring is not running, or is waiting for \(setting) to be granted (no answer on \(socket))")
         }
 
         // The private calls.
@@ -62,6 +70,11 @@ enum Doctor {
                            found.spaceDestroy ? nil : "removing a Space"].compactMap { $0 }.joined(separator: ", ")
             line(.note, "Spaces: \(missing) is not available; hidden windows are parked at the screen corner instead")
         }
+        let parksHiddenWindows = !found.bridgedMove || loaded.config.hideMethod == .corner
+        let displays = SkyLightServer(scheduler: MainScheduler()).displaySpaces() ?? []
+        if parksHiddenWindows, displays.contains(where: \.hasSeveralDesktops) {
+            line(.bad, WindowManager.severalDesktopsWarning)
+        }
         line(found.focus ? .ok : .note, found.focus ? "focus: a window can be focused without raising it"
             : "focus: the private focus calls are missing; windows are focused through Accessibility and raised")
         line(found.notifyProcs ? .ok : .note, found.notifyProcs ? "events: WindowServer notifications are available"
@@ -74,10 +87,10 @@ enum Doctor {
         }
 
         // macOS settings.
-        if Onboarding.autoSwooshEnabled {
+        if found.bridgedMove, Onboarding.autoSwooshEnabled {
             line(.note, "\"When switching to an application, switch to a Space with open windows\" is on: Cmd-Tab to an app "
                 + "on a hidden workspace slides to another Space first. Turn it off under Desktop & Dock, Mission Control")
-        } else {
+        } else if found.bridgedMove {
             line(.ok, "macOS does not switch Spaces when an app is activated")
         }
         if NSScreen.screensHaveSeparateSpaces {
@@ -91,17 +104,6 @@ enum Doctor {
             line(.bad, warning)
         } else {
             line(.ok, "no other tiling window manager is running")
-        }
-
-        // A running ring.
-        let socket = IPCSocketPath.resolve()
-        if let client = try? IPCClient(path: socket, connectTimeout: 1, timeout: 2),
-           let reply = try? client.request(.getVersion, ""), let data = reply.data(using: .utf8),
-           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            line(.ok, "running: \(json["human_readable"] as? String ?? "ring"), socket \(socket)")
-            client.close()
-        } else {
-            line(.note, "ring is not running (no answer on \(socket))")
         }
         return failed ? 1 : 0
     }
