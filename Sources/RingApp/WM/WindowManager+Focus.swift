@@ -52,9 +52,8 @@ extension WindowManager {
         }
         guard let record = records[wanted], let placement = result.placement(of: wanted) else { return }
         noteFront(record.pid, on: placement.outputUUID)
-        // Tiled windows do not overlap, so focusing one need not raise it, and not raising it keeps floating
-        // windows above the tiled ones as in i3. Floating and fullscreen windows come to the front.
-        let raise = (placement.isFloating || placement.isFullscreen) && unraisedFocus != wanted
+        let raise = (placement.isFloating || placement.isFullscreen
+            || overlapsVisibleTiled(wanted, placement: placement, in: result)) && unraisedFocus != wanted
         // Within one app the window that is key now is told it lost the keyboard, hidden or not.
         var previous: UInt32?
         switch observedFocus {
@@ -67,6 +66,18 @@ extension WindowManager {
             apps.raise(wanted, pid: record.pid)
             overlays.restack(wanted)
         }
+    }
+
+    private func overlapsVisibleTiled(_ window: UInt32, placement: WindowPlacement, in result: RenderResult) -> Bool {
+        guard !placement.isFloating, !placement.isFullscreen else { return false }
+        let wantedFrame = actualFrame(of: window) ?? records[window]?.facts.frame ?? placement.frame
+        for other in result.windows where other.window != window && other.isVisible && !other.isFloating
+            && !other.isFullscreen && other.workspace == placement.workspace {
+            let otherFrame = actualFrame(of: other.window) ?? records[other.window]?.facts.frame ?? other.frame
+            let overlap = wantedFrame.intersection(otherFrame)
+            if !overlap.isNull && overlap.width > 1 && overlap.height > 1 { return true }
+        }
+        return false
     }
 
     private func noteFront(_ pid: Int32, on outputUUID: String?) {

@@ -213,7 +213,7 @@ extension WindowManager {
 
     /// Where a window is when that may not be where the layout has it: where the user has dragged it so far,
     /// or what its app made of the frame it was asked to take.
-    private func actualFrame(of window: UInt32) -> CGRect? {
+    func actualFrame(of window: UInt32) -> CGRect? {
         if modifierDrag?.window == window { return ledger.requested(window) }
         if let record = records[window], record.isDragged { return record.facts.frame }
         return ledger.settled(window)
