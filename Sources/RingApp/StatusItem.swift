@@ -270,13 +270,13 @@ final class StatusItem: NSObject, NSMenuDelegate {
         menu.removeAllItems()
         let state = snapshot()
 
-        for warning in state.warnings { menu.addItem(note(warning)) }
+        for warning in state.warnings { menu.addItem(wrappedNote(warning)) }
         if state.needsAccessibility {
             menu.addItem(action("Grant Access…", #selector(openGrantAccess)))
         }
         if !state.configErrors.isEmpty {
             menu.addItem(note("\(state.configErrors.count) config \(state.configErrors.count == 1 ? "error" : "errors"):"))
-            for error in state.configErrors.prefix(8) { menu.addItem(note("  " + error)) }
+            for error in state.configErrors.prefix(8) { menu.addItem(wrappedNote("  " + error)) }
             if state.configErrors.count > 8 { menu.addItem(note("  and \(state.configErrors.count - 8) more, see `ring -C`")) }
         }
         if !state.warnings.isEmpty || state.needsAccessibility || !state.configErrors.isEmpty { menu.addItem(.separator()) }
@@ -352,6 +352,29 @@ final class StatusItem: NSObject, NSMenuDelegate {
     private func note(_ text: String) -> NSMenuItem {
         let entry = NSMenuItem(title: text, action: nil, keyEquivalent: "")
         entry.isEnabled = false
+        return entry
+    }
+
+    private func wrappedNote(_ text: String) -> NSMenuItem {
+        let entry = note(text)
+        let width: CGFloat = 260
+        let horizontalInset: CGFloat = 14
+        let verticalInset: CGFloat = 4
+        let contentWidth = width - horizontalInset * 2
+
+        let label = NSTextField(wrappingLabelWithString: text)
+        label.font = NSFont.menuFont(ofSize: NSFont.smallSystemFontSize)
+        label.textColor = .secondaryLabelColor
+        label.lineBreakMode = .byWordWrapping
+        label.maximumNumberOfLines = 0
+        label.preferredMaxLayoutWidth = contentWidth
+
+        let textHeight = ceil(label.sizeThatFits(NSSize(width: contentWidth, height: .greatestFiniteMagnitude)).height)
+        label.frame = NSRect(x: horizontalInset, y: verticalInset, width: contentWidth, height: textHeight)
+
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: width, height: textHeight + verticalInset * 2))
+        container.addSubview(label)
+        entry.view = container
         return entry
     }
 

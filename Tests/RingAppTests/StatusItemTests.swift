@@ -335,3 +335,52 @@ private func alpha(in bitmap: NSBitmapImageRep, at point: NSPoint) -> CGFloat {
     #expect(recheckItem.isEnabled)
     #expect(!menu.items.contains { $0.title.hasPrefix("Up to date") })
 }
+
+@MainActor
+@Test func statusMenuWrapsLongWarningsAndConfigErrors() throws {
+    let suite = "ring.tests.status-wrapping.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+
+    let shortWarning = "Short warning"
+    let longError = "line 42: bindsym command exceeds normal menu width because it repeats arguments across many tokens in one config entry"
+    let state = StatusSnapshot(
+        runState: .running,
+        configErrors: [longError],
+        warnings: [shortWarning, WindowManager.severalDesktopsWarning],
+        version: "1.0"
+    )
+    let statusItem = StatusItem(
+        snapshot: { state },
+        run: { _ in },
+        openBorders: { _ in },
+        toggleRunning: {},
+        quit: {},
+        defaults: defaults,
+        attachToStatusBar: false
+    )
+
+    let menu = NSMenu()
+    statusItem.menuNeedsUpdate(menu)
+
+    let shortItem = try #require(menu.items.first { $0.title == shortWarning })
+    let shortView = try #require(shortItem.view)
+
+    let warningItem = try #require(menu.items.first { $0.title == WindowManager.severalDesktopsWarning })
+    #expect(!warningItem.isEnabled)
+    let warningView = try #require(warningItem.view)
+    #expect(warningView.frame.width > 0)
+    #expect(warningView.frame.width <= 280)
+    #expect(warningView.frame.height > shortView.frame.height)
+
+    let errorItem = try #require(menu.items.first { $0.title == "  " + longError })
+    #expect(!errorItem.isEnabled)
+    let errorView = try #require(errorItem.view)
+    #expect(errorView.frame.width > 0)
+    #expect(errorView.frame.width <= 280)
+    #expect(errorView.frame.height > shortView.frame.height)
+
+    let versionItem = try #require(menu.items.first { $0.title == "ring 1.0" })
+    #expect(!versionItem.isEnabled)
+    #expect(versionItem.view == nil)
+}
