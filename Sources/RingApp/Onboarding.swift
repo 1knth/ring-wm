@@ -14,6 +14,11 @@ final class Onboarding: NSObject, NSPopoverDelegate {
         var description: String
     }
 
+    struct Callout: Equatable {
+        var title: String
+        var body: String
+    }
+
     struct Page: Equatable {
         enum Body: Equatable {
             case steps([Step])
@@ -32,6 +37,7 @@ final class Onboarding: NSObject, NSPopoverDelegate {
         var pathPrefix: String
         var pathHighlight: String
         var body: Body
+        var callout: Callout?
         var secondaryTitle: String
         var secondaryEscapes: Bool
         var primaryTitle: String
@@ -104,6 +110,7 @@ final class Onboarding: NSObject, NSPopoverDelegate {
         let railNote: String
         let status: Page.Status
         let steps: [Step]
+        let calloutBody: String
         let infoTitle: String
         let primaryPermission: PermissionNote
 
@@ -116,6 +123,7 @@ final class Onboarding: NSObject, NSPopoverDelegate {
                 Step(action: "Click + and add ring again", detail: "Pick ring under Recently Requested, or click Choose App."),
                 Step(action: "Select Override System Protections", detail: "Click OK on each warning and enter your password."),
             ]
+            calloutBody = "macOS shows a red warning for Override System Protections because Apple groups window tiling and shortcuts under one blanket permission. ring only moves windows and listens for shortcuts, and nothing you view or type leaves your Mac."
             infoTitle = "Why Choose Apps is not enough"
             primaryPermission = PermissionNote(
                 name: "Override System Protections (Required)",
@@ -130,19 +138,22 @@ final class Onboarding: NSObject, NSPopoverDelegate {
                 Step(action: "Select Override System Protections", detail: "Choose Apps is not enough for keyboard shortcuts."),
                 Step(action: "Confirm the macOS prompts", detail: "Click OK on each warning and enter your password."),
             ]
+            calloutBody = "macOS shows a red warning listing photos, messages, and browsing history because Apple uses one blanket permission for all window managers. ring only moves windows and listens for shortcuts, and nothing you view or type leaves your Mac."
             infoTitle = "Permissions ring uses"
             primaryPermission = PermissionNote(
                 name: "\(settingName) (Required)",
-                description: "Lets ring move and resize windows into tiles and listen for global keyboard shortcuts across every app. Choose Apps blocks macOS's event tap."
+                description: "Lets ring move and resize windows into tiles and listen for global keyboard shortcuts across every app. Click the info button next to ring in System Settings to turn off macOS's menu bar indicator."
             )
         } else {
+            let accessPhrase = settingName == "Accessibility" ? "Accessibility access" : settingName
             title = "Allow ring to manage windows"
-            railNote = "Needs \(settingName) access to tile windows and read keyboard shortcuts."
+            railNote = "Needs \(accessPhrase) to tile windows and read keyboard shortcuts."
             status = .waiting("Waiting for permission")
             steps = [
                 Step(action: "Turn on ring in the list", detail: "This window closes automatically once access is granted."),
                 Step(action: "Not listed yet?", detail: "Click + and choose ring.app from Applications."),
             ]
+            calloutBody = "macOS requires \(accessPhrase) for any app that moves windows or listens for global shortcuts. ring never reads your personal data, and nothing you view or type leaves your Mac."
             infoTitle = "Permissions ring uses"
             primaryPermission = PermissionNote(
                 name: "\(settingName) (Required)",
@@ -158,6 +169,7 @@ final class Onboarding: NSObject, NSPopoverDelegate {
             pathPrefix: "System Settings > Privacy & Security > ",
             pathHighlight: settingName,
             body: .steps(steps),
+            callout: Callout(title: "ring is a local app", body: calloutBody),
             secondaryTitle: "Reveal App",
             secondaryEscapes: false,
             primaryTitle: "Open System Settings",
@@ -178,6 +190,7 @@ final class Onboarding: NSObject, NSPopoverDelegate {
                 primary: "When you switch apps with Command+Tab, macOS animates to another Space before ring shows the workspace. Turning that macOS setting off makes switching instant.",
                 secondary: "This restarts the Dock once. You can turn it back on anytime in Desktop & Dock settings."
             ),
+            callout: nil,
             secondaryTitle: "Keep On",
             secondaryEscapes: true,
             primaryTitle: "Turn Off",
@@ -354,7 +367,7 @@ final class Onboarding: NSObject, NSPopoverDelegate {
         secondaryAction: Selector,
         primaryAction: Selector
     ) -> NSView {
-        let root = SurfaceBackgroundView(isRail: false)
+        let root = SurfaceBackgroundView(style: .window)
         root.translatesAutoresizingMaskIntoConstraints = false
         let rail = makeRailView(page: page, railAction: railAction)
         let divider = separatorBox()
@@ -380,7 +393,7 @@ final class Onboarding: NSObject, NSPopoverDelegate {
     }
 
     private func makeRailView(page: Page, railAction: Selector?) -> NSView {
-        let rail = SurfaceBackgroundView(isRail: true)
+        let rail = SurfaceBackgroundView(style: .rail)
         rail.translatesAutoresizingMaskIntoConstraints = false
 
         let iconView = NSImageView(image: makeAppIcon())
@@ -539,6 +552,9 @@ final class Onboarding: NSObject, NSPopoverDelegate {
             bodyStack.addArrangedSubview(wrappingLabel(primary, font: .systemFont(ofSize: 13), color: .labelColor, maxWidth: mainTextWidth))
             bodyStack.addArrangedSubview(wrappingLabel(secondary, font: .systemFont(ofSize: 12), color: .secondaryLabelColor, maxWidth: mainTextWidth))
         }
+        if let callout = page.callout {
+            bodyStack.addArrangedSubview(makeCalloutView(callout, width: mainTextWidth))
+        }
 
         let separator = separatorBox()
         let secondaryButton = NSButton(title: page.secondaryTitle, target: self, action: secondaryAction)
@@ -590,6 +606,25 @@ final class Onboarding: NSObject, NSPopoverDelegate {
         titleField.preferredMaxLayoutWidth = width
         let detailField = wrappingLabel(step.detail, font: .systemFont(ofSize: 12), color: .secondaryLabelColor, maxWidth: width)
         return verticalStack(spacing: 3, views: [titleField, detailField])
+    }
+
+    private func makeCalloutView(_ callout: Callout, width: CGFloat) -> NSView {
+        let box = SurfaceBackgroundView(style: .callout)
+        box.translatesAutoresizingMaskIntoConstraints = false
+        let innerWidth = width - 24
+        let stack = verticalStack(spacing: 4, views: [
+            wrappingLabel(callout.title, font: .systemFont(ofSize: 12, weight: .semibold), color: .labelColor, maxWidth: innerWidth),
+            wrappingLabel(callout.body, font: .systemFont(ofSize: 11.5), color: .secondaryLabelColor, maxWidth: innerWidth),
+        ])
+        box.addSubview(stack)
+        NSLayoutConstraint.activate([
+            box.widthAnchor.constraint(equalToConstant: width),
+            stack.topAnchor.constraint(equalTo: box.topAnchor, constant: 10),
+            stack.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 12),
+            stack.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -12),
+            stack.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -10),
+        ])
+        return box
     }
 
     private func verticalStack(spacing: CGFloat, views: [NSView] = []) -> NSStackView {
@@ -723,10 +758,16 @@ final class Onboarding: NSObject, NSPopoverDelegate {
 }
 
 private final class SurfaceBackgroundView: NSView {
-    private let isRail: Bool
+    enum Style {
+        case window
+        case rail
+        case callout
+    }
 
-    init(isRail: Bool) {
-        self.isRail = isRail
+    private let style: Style
+
+    init(style: Style) {
+        self.style = style
         super.init(frame: .zero)
         wantsLayer = true
     }
@@ -740,13 +781,17 @@ private final class SurfaceBackgroundView: NSView {
 
     override func updateLayer() {
         let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let color: NSColor
-        if isRail {
-            color = isDark ? NSColor(white: 0.125, alpha: 1) : NSColor(white: 0.894, alpha: 1)
-        } else {
-            color = isDark ? NSColor(white: 0.155, alpha: 1) : NSColor(white: 0.925, alpha: 1)
+        switch style {
+        case .window:
+            layer?.backgroundColor = (isDark ? NSColor(white: 0.155, alpha: 1) : NSColor(white: 0.925, alpha: 1)).cgColor
+        case .rail:
+            layer?.backgroundColor = (isDark ? NSColor(white: 0.125, alpha: 1) : NSColor(white: 0.894, alpha: 1)).cgColor
+        case .callout:
+            layer?.cornerRadius = 8
+            layer?.borderWidth = 0.5
+            layer?.backgroundColor = (isDark ? NSColor(white: 1, alpha: 0.045) : NSColor(white: 0, alpha: 0.035)).cgColor
+            layer?.borderColor = (isDark ? NSColor(white: 1, alpha: 0.09) : NSColor(white: 0, alpha: 0.09)).cgColor
         }
-        layer?.backgroundColor = color.cgColor
     }
 }
 
