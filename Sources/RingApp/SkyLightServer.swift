@@ -12,6 +12,8 @@ final class SkyLightServer: WindowServer {
     /// Full-screen Spaces as of the last look at the displays.
     private var fullscreenSpaces: Set<UInt64> = []
     private var cachedFinderPID: Int32 = 0
+    private var cachedWindowManagerPID: Int32 = 0
+    private var windowManagerWindows: Set<UInt32> = []
 
     private static let wantedEventKinds: [RNEventKind] = [
         .windowClose, .windowMove, .windowResize, .windowLevel,
@@ -52,8 +54,17 @@ final class SkyLightServer: WindowServer {
     private func handle(_ event: RNEvent) {
         switch event.kind {
         case .windowCreate:
+            if event.pid != 0, event.pid == windowManagerPID() {
+                if event.windowID != 0 { windowManagerWindows.insert(event.windowID) }
+                onEvent?(.missionControlChanged)
+            }
             onEvent?(.windowAppeared(event.windowID, pid: event.pid))
-        case .windowDestroy, .windowClose, .windowHide, .windowUnhide, .windowLevel:
+        case .windowDestroy:
+            if windowManagerWindows.remove(event.windowID) != nil {
+                onEvent?(.missionControlChanged)
+            }
+            onEvent?(.windowsChanged)
+        case .windowClose, .windowHide, .windowUnhide, .windowLevel:
             onEvent?(.windowsChanged)
         case .windowMove, .windowResize:
             onEvent?(.frameChanged(event.windowID))
@@ -166,8 +177,7 @@ final class SkyLightServer: WindowServer {
                     isAppHidden: info.isAppHidden, isChangingFullscreen: info.isChangingFullscreen,
                     spaceID: info.spaceID,
                     isOnFullscreenSpace: fullscreenSpaces.contains(info.spaceID),
-                    frame: StageGeometry.actual(info.frame),
-                    cornerRadius: CGFloat(info.cornerRadius))
+                    frame: StageGeometry.actual(info.frame))
     }
 
     func windows(known: Set<UInt32>) -> [UInt32: ServerFacts]? {
@@ -209,7 +219,7 @@ final class SkyLightServer: WindowServer {
     }
 
     func cornerRadius(_ window: UInt32) -> CGFloat {
-        CGFloat(rn_window_info(window).cornerRadius)
+        CGFloat(rn_window_corner_radius(window, nil))
     }
 
     func window(at point: CGPoint) -> UInt32? {
@@ -243,6 +253,15 @@ final class SkyLightServer: WindowServer {
 
     func dockPID() -> Int32? {
         NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first?.processIdentifier
+    }
+
+    private func windowManagerPID() -> Int32 {
+        if cachedWindowManagerPID > 0, kill(cachedWindowManagerPID, 0) == 0 {
+            return cachedWindowManagerPID
+        }
+        let pid = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.WindowManager").first?.processIdentifier ?? 0
+        cachedWindowManagerPID = pid
+        return pid
     }
 
     func restartDock() {

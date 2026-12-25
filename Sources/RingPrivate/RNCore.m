@@ -278,7 +278,8 @@ RNCapabilities rn_capabilities(void)
             && f->SLSWindowIteratorGetTags && f->SLSWindowIteratorGetAttributes && f->SLSWindowIteratorGetLevel
             && f->SLSGetWindowBounds && f->SLSWindowIsOrderedIn && f->SLSGetWindowOwner && f->SLSConnectionGetPID
             && f->SLSCopySpacesForWindows;
-        bool isMacOS27_3OrLater = dlsym(RTLD_DEFAULT, "kAXTrustedCheckTargetAllApplications") != NULL;
+        bool isMacOS27_3OrLater = dlsym(RTLD_DEFAULT, "kAXTrustedCheckOptionTargetBundleIdentifier") != NULL
+            && dlsym(RTLD_DEFAULT, "kAXTrustedCheckTargetAllApplications") != NULL;
         bool bridgeAcceptsOperations = !isMacOS27_3OrLater;
         resolved.bridgedMove = bridgeAcceptsOperations && rn_async_dispatcher() && rn_move_operation_class();
         resolved.spaceCreate = bridgeAcceptsOperations && rn_sync_dispatcher() && rn_create_operation_class();

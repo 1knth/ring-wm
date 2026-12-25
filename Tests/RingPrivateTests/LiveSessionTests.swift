@@ -104,11 +104,13 @@ import Testing
         #expect(info.isVisible)
         #expect(info.isDocument)
         #expect(!info.isMinimized && !info.isAppHidden && !info.isOrderedOut && !info.isInactiveTab)
+        var radiusReported = false
+        let radius = rn_window_corner_radius(wid, &radiusReported)
         if macOSMajor < 26 {
-            #expect(info.cornerRadius == RNFallbackCornerRadius)
-            #expect(!info.cornerRadiusReported)
+            #expect(radius == RNFallbackCornerRadius)
+            #expect(!radiusReported)
         } else {
-            #expect(info.cornerRadius > 0)
+            #expect(radius > 0)
         }
         #expect(spaceWindows([current]).contains(wid))
         #expect(spaceWindows([current], owner: 0).contains(wid))
