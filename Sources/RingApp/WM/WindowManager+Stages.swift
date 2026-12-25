@@ -22,8 +22,8 @@ extension WindowManager {
             && server.capabilities.stages && server.capabilities.createSpace
     }
 
-    static let severalDesktopsWarning = "A display has more than one desktop, and ring cannot show windows that are not on "
-        + "the first one: move them there and remove the other desktops in Mission Control"
+    static let severalDesktopsWarning = "A display has more than one desktop, and ring cannot show windows on "
+        + "other desktops: move them onto one desktop and remove the rest in Mission Control"
 
     // MARK: What the displays report
 
@@ -306,7 +306,7 @@ extension WindowManager {
     func release(limit: TimeInterval = 1.5, done: @escaping () -> Void) {
         guard isRunning else { return done() }
         stop()
-        let dockKnowsStages = !stages.created.isEmpty && server.dockPID().flatMap(processStart) != stages.dockStartedAt
+        let dockKnowsStages = usesSpaces && !stages.created.isEmpty && server.dockPID().flatMap(processStart) != stages.dockStartedAt
         var state = Release(done: done, dockKnowsStages: dockKnowsStages, deadline: scheduler.now + limit)
         // A window parked at a corner goes back to its place in the layout.
         for id in records.keys.sorted() {

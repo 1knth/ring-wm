@@ -143,6 +143,10 @@ public final class InputTap {
     /// Whether the owner takes this press for itself, or this scroll (buttons 4 to 7, only asked with
     /// modifiers held). Asked inside the callback, after mouse bindings and the drag passed on it.
     public var shouldSwallowMouseDown: (Int, CGPoint, Modifiers) -> Bool = { _, _, _ in false }
+    public var shouldReenable: (() -> Bool)? {
+        get { tap.shouldReenable }
+        set { tap.shouldReenable = newValue }
+    }
 
     // MARK: Configuration
 

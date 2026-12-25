@@ -37,7 +37,9 @@ enum Doctor {
 
         // A running ring.
         let setting = AXRegistry.settingName
-        let socket = IPCSocketPath.resolve()
+        let env = ProcessInfo.processInfo.environment
+        let envSocket = IPCSocketPath.environmentVariables.compactMap { env[$0] }.first { !$0.isEmpty }
+        let socket = envSocket ?? loaded.config.ipcSocket.map { ConfigLoader.absolute($0) } ?? IPCSocketPath.defaultPath()
         if let client = try? IPCClient(path: socket, connectTimeout: 1, timeout: 2),
            let reply = try? client.request(.getVersion, ""), let data = reply.data(using: .utf8),
            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
@@ -46,6 +48,8 @@ enum Doctor {
                 line(granted ? .ok : .bad, granted ? "\(setting) is granted to ring"
                     : "\(setting) is not granted to ring\(AXRegistry.grantsPerApp ? " for all apps" : ""): "
                         + "System Settings, Privacy & Security")
+            } else {
+                line(.note, "running ring did not report its \(setting) grant (update and restart ring)")
             }
             client.close()
         } else {
@@ -87,10 +91,10 @@ enum Doctor {
         }
 
         // macOS settings.
-        if found.bridgedMove, Onboarding.autoSwooshEnabled {
+        if !parksHiddenWindows, Onboarding.autoSwooshEnabled {
             line(.note, "\"When switching to an application, switch to a Space with open windows\" is on: Cmd-Tab to an app "
                 + "on a hidden workspace slides to another Space first. Turn it off under Desktop & Dock, Mission Control")
-        } else if found.bridgedMove {
+        } else if !parksHiddenWindows {
             line(.ok, "macOS does not switch Spaces when an app is activated")
         }
         if NSScreen.screensHaveSeparateSpaces {

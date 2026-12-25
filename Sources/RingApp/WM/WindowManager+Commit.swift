@@ -15,7 +15,7 @@ extension WindowManager {
     func commit() {
         commitScheduled = false
         // While Mission Control is up, windows are not where they seem to be; the commit runs when it closes.
-        guard isRunning, !isMissionControlActive else { return }
+        guard isRunning, !isPausedForPermission, !isMissionControlActive else { return }
         Trace.mark("queue")
         let result = render(tree)
         lastRender = result
@@ -46,8 +46,10 @@ extension WindowManager {
     // MARK: Spaces and frames
 
     private func place(_ result: RenderResult) {
-        var screens: [String: CGRect] = [:]
-        for output in result.outputs { screens[output.uuid] = output.frame }
+        var screens: [String: ScreenArea] = [:]
+        for output in result.outputs {
+            screens[output.uuid] = ScreenArea(frame: output.frame, visibleFrame: output.visibleFrame)
+        }
         let focusedOutput = tree.focusedOutput?.id
         let front = result.outputs.first { $0.con == focusedOutput } ?? result.outputs.first
         // Windows that belong to no display (the scratchpad) are kept with the focused one's.
@@ -75,14 +77,17 @@ extension WindowManager {
                     space = isOnStage ? stages.home[key] : record.facts.spaceID
                 }
             }
+            let targetScreen = placement.outputUUID.flatMap { screens[$0] }
+                ?? front.map { ScreenArea(frame: $0.frame, visibleFrame: $0.visibleFrame) }
             targets.append(WindowTarget(id: placement.window, frame: placement.frame, visible: placement.isVisible,
-                                        space: space, screen: placement.outputUUID.flatMap { screens[$0] } ?? front?.frame))
+                                        space: space, screen: targetScreen))
             spaces[placement.window] = record.facts.spaceID
             wanted[placement.window] = space
         }
         wantedSpaces = wanted
         directAgents()
-        let plan = Placement.plan(targets: targets, spaces: spaces, screens: Array(screens.values))
+        let orderedScreens = result.outputs.map { ScreenArea(frame: $0.frame, visibleFrame: $0.visibleFrame) }
+        let plan = Placement.plan(targets: targets, spaces: spaces, screens: orderedScreens)
 
         // Spaces first: a window that goes off screen leaves at once, and one that comes on screen already has
         // its frame, because hidden workspaces are laid out too.
@@ -291,7 +296,7 @@ extension WindowManager {
     // MARK: Frames that changed without ring
 
     func frameChanged(_ id: UInt32) {
-        guard isRunning, let record = records[id], let facts = server.facts(id) else { return }
+        guard isRunning, !isPausedForPermission, let record = records[id], let facts = server.facts(id) else { return }
         let frame = facts.frame
         record.facts.frame = frame
         guard record.stage == .managed, !facts.isChangingFullscreen, !isMissionControlActive,

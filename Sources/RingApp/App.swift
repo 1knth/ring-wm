@@ -179,7 +179,7 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         Log.redirectToFileIfDetached()
         Log.info("ring \(Self.version) starting, config \(loaded.path.isEmpty ? "(built in)" : loaded.path)")
         for problem in loaded.problems { Log.error("config: \(problem)") }
-        onboarding.run { [weak self] in self?.start(initial: true) }
+        onboarding.run(asksAutoSwoosh: loaded.config.hideMethod != .corner) { [weak self] in self?.start(initial: true) }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
@@ -207,6 +207,7 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         accessibility = AXBridge(scheduler: scheduler)
         overlays = OverlayBridge()
         input = InputBridge()
+        input.shouldReenable = { [weak self] in self?.accessibility?.isTrusted ?? false }
 
         // Before the socket: a ring that can be found there can be asked to go.
         watchSignals()
@@ -255,7 +256,7 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
             statusItem.refresh()
         }
         if !server.start() { Log.warn("WindowServer notifications are not available; windows are found by looking only") }
-        watchdog = WatchdogClient(statePath: stateFile.url.path, stages: wm.stages)
+        if wm.usesSpaces { watchdog = WatchdogClient(statePath: stateFile.url.path, stages: wm.stages) }
         wm.start(restored: initial ? restoredState() : nil)
         watchdog?.update(stages: wm.stages)
         keepTap()
@@ -349,20 +350,36 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
     private func keepTap() {
         tapRetry?.cancel()
         let trusted = accessibility.isTrusted
-        if input.isRunning, !trusted {
-            input.stop()
-            Log.warn("\(AXRegistry.settingName) was taken away: key bindings are off until it is granted again")
+        if !trusted {
+            let changed = input.isRunning || !wm.isPausedForPermission || !tapWaits
+            if input.isRunning {
+                input.stop()
+                Log.warn("\(AXRegistry.settingName) was taken away: key bindings are off until it is granted again")
+            } else if !tapWaits {
+                Log.warn("key bindings are off until \(AXRegistry.settingName) is granted")
+            }
+            wm.isPausedForPermission = true
             tapWaits = true
-            statusItem?.refresh()
-        } else if !input.isRunning {
-            if trusted, input.start() {
+            if changed {
+                checkedWarnings = nil
+                statusItem?.refresh()
+            }
+        } else {
+            let wasPaused = wm.isPausedForPermission
+            wm.isPausedForPermission = false
+            if !input.isRunning, input.start() {
                 if tapWaits { Log.info("key bindings are on") }
                 tapWaits = false
                 checkedWarnings = nil
                 statusItem?.refresh()
-            } else if !tapWaits {
+            } else if !input.isRunning, !tapWaits {
                 Log.warn("key bindings are off until \(AXRegistry.settingName) is granted")
                 tapWaits = true
+                checkedWarnings = nil
+                statusItem?.refresh()
+            } else if wasPaused {
+                checkedWarnings = nil
+                statusItem?.refresh()
             }
         }
         tapRetry = scheduler.after(1) { [weak self] in self?.keepTap() }
@@ -713,8 +730,9 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         if now - tilerCheckedAt >= 10 { refreshTilerWarning() }
         if let checked = checkedWarnings, now - checked.at < 10 { return checked.warnings }
         var warnings: [String] = []
-        if !accessibility.isTrusted { warnings.append("\(AXRegistry.settingName) is not granted: ring cannot move windows") }
-        if !input.isRunning { warnings.append("Key bindings are off until \(AXRegistry.settingName) is granted") }
+        let suffix = AXRegistry.grantsPerApp ? " for all apps" : ""
+        if !accessibility.isTrusted { warnings.append("\(AXRegistry.settingName) is not granted\(suffix): ring cannot move windows") }
+        if !input.isRunning { warnings.append("Key bindings are off until \(AXRegistry.settingName) is granted\(suffix)") }
         if !wm.usesSpaces, wm.displaySpaces.contains(where: \.hasSeveralDesktops) {
             warnings.append(WindowManager.severalDesktopsWarning)
         }

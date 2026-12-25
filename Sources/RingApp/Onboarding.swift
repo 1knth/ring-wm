@@ -12,10 +12,12 @@ final class Onboarding: NSObject {
     private static let swooshAskedKey = "onboarding-asked-auto-swoosh"
     private var window: NSWindow?
     private var timer: Timer?
+    private var asksAutoSwoosh = true
     private var onTrusted: () -> Void = {}
 
     /// Calls `onTrusted` once Accessibility is granted, right away if it already is.
-    func run(onTrusted: @escaping () -> Void) {
+    func run(asksAutoSwoosh: Bool = true, onTrusted: @escaping () -> Void) {
+        self.asksAutoSwoosh = asksAutoSwoosh
         self.onTrusted = onTrusted
         if AXRegistry.isTrusted() {
             trusted()
@@ -33,7 +35,8 @@ final class Onboarding: NSObject {
         timer?.invalidate()
         timer = nil
         onTrusted()
-        if rn_capabilities().bridgedMove, Self.autoSwooshEnabled, !UserDefaults.standard.bool(forKey: Self.swooshAskedKey) {
+        if asksAutoSwoosh, rn_capabilities().bridgedMove, Self.autoSwooshEnabled,
+           !UserDefaults.standard.bool(forKey: Self.swooshAskedKey) {
             showSwooshStep()
         } else {
             close()
@@ -43,6 +46,7 @@ final class Onboarding: NSObject {
     // MARK: Accessibility
 
     private func showAccessibilityStep() {
+        let setting = AXRegistry.settingName
         let steps = AXRegistry.grantsPerApp
             ? """
                 In System Settings, under Privacy & Security, System & App Protection Override:
@@ -54,8 +58,10 @@ final class Onboarding: NSObject {
 
 
                 """
-            : "Turn ring on under Privacy & Security, Accessibility (Device Control and Data Access on macOS 27). "
-        show(title: "ring needs \(AXRegistry.settingName)",
+            : setting == "Accessibility"
+                ? "Turn ring on under Privacy & Security, Accessibility (Device Control and Data Access on macOS 27). "
+                : "Turn ring on under Privacy & Security, \(setting). "
+        show(title: "ring needs \(setting)",
              text: "ring arranges windows and reads its key bindings through the Accessibility API. "
                  + steps + "This window closes by itself once it is allowed.",
              buttons: [button("Open System Settings", #selector(openAccessibility))])

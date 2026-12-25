@@ -198,8 +198,8 @@ ring-msg 'agent release'
 
 macOS 27.3 blocks the private calls that move windows between Spaces, so `ring` keeps every workspace on one desktop and parks hidden windows at the screen corner, with one point showing.
 
-- **Keep one desktop per display.** `ring` cannot show windows on a second desktop. Move them to the first and remove the others in Mission Control, including any an older `ring` left behind. `ring doctor` and the menu bar panel warn you while there are more.
-- **After a crash or force quit,** hidden windows stay at the corner. Open `ring` again to bring them back.
+- **Keep one desktop per display.** `ring` cannot show windows on other desktops. Move them onto one desktop and remove the rest in Mission Control, including any an older `ring` left behind. `ring doctor` and the menu bar panel warn you while there are more.
+- **After a crash or force quit,** hidden windows stay at the corner. Open `ring` again and switch back to their workspace (or quit `ring`) to bring them back.
 - **Agent windows** show for a moment before they are parked, and menus or popups that are windows of their own stay in front of you.
 
 ## Troubleshooting

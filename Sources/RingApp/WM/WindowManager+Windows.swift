@@ -12,7 +12,7 @@ import Foundation
 extension WindowManager {
     func sync() {
         syncScheduled = false
-        guard isRunning else { return }
+        guard isRunning, !isPausedForPermission else { return }
         forgetEndedAgents()
         movedToVerify.removeAll()
         let decorations = usesStages ? overlays.windows.map(\.id) : []
@@ -398,7 +398,14 @@ extension WindowManager {
         let denied = isAgents || !returning && config.deniesFocus(to: candidate, focused: focused)
             && tree.focusedWorkspace.map { !$0.nodes.isEmpty || !$0.floatingNodes.isEmpty } == true
         let takesFocus = !isStartingUp && hint?.hadFocus != false && server.frontPID() == record.pid && !denied
-        guard let con = treeManage(info, geometry: record.facts.frame, floating: record.floats, workspace: workspace,
+        let geometry: CGRect
+        if isStartingUp, record.floats {
+            let screens = tree.outputs.compactMap(\.output).map { ScreenArea(frame: $0.frame, visibleFrame: $0.visibleFrame) }
+            geometry = Placement.rescueFloatingFrame(record.facts.frame, on: screens)
+        } else {
+            geometry = record.facts.frame
+        }
+        guard let con = treeManage(info, geometry: geometry, floating: record.floats, workspace: workspace,
                                    output: output, hint: hint, atEnd: isStartingUp, focus: takesFocus) else {
             Log.warn("window \(record.id) of \(record.appName) could not be placed in the tree")
             record.stage = .ignored
@@ -531,7 +538,7 @@ extension WindowManager {
     }
 
     private func settleTabs() {
-        guard isRunning else { return }
+        guard isRunning, !isPausedForPermission else { return }
         let now = scheduler.now
         for id in tabs.settle(now: now) {
             guard let record = records[id], record.stage == .held else { continue }

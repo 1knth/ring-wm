@@ -119,6 +119,12 @@ final class WindowManager {
     var announcedFocus: ConID?
 
     var isRunning = false
+    var isPausedForPermission = false {
+        didSet {
+            guard isRunning, oldValue != isPausedForPermission, !isPausedForPermission else { return }
+            look()
+        }
+    }
     /// Until the windows that were open when ring started are in the tree.
     var isStartingUp = false
     /// Windows found at startup, waiting to enter the tree together.
@@ -241,7 +247,7 @@ final class WindowManager {
         syncOutputs()
         refreshSpaces()
         if restored == nil {
-            stages.adoptLeftovers(displaySpaces)
+            if usesSpaces { stages.adoptLeftovers(displaySpaces) }
             stages.dockStartedAt = server.dockPID().flatMap(processStart)
             planImport()
         }
@@ -438,7 +444,7 @@ final class WindowManager {
     private func handle(_ event: AppEvent) {
         switch event {
         case .focusChanged(let pid, let window, let appLevel):
-            if let window, window != 0, isRunning, !isStartingUp, !isMissionControlActive,
+            if let window, window != 0, isRunning, !isPausedForPermission, !isStartingUp, !isMissionControlActive,
                server.frontPID() == pid {
                 observedFocusFromEvent(front: pid, window: window)
             } else {

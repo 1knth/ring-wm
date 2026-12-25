@@ -52,6 +52,11 @@ final class InputBridge: Input {
 
     var isRunning: Bool { tap.isRunning }
 
+    var shouldReenable: (() -> Bool)? {
+        get { tap.shouldReenable }
+        set { tap.shouldReenable = newValue }
+    }
+
     var reportsPointerMoves: Bool {
         get { tap.reportsMouseMoves }
         set { tap.reportsMouseMoves = newValue }

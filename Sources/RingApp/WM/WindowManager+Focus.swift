@@ -104,7 +104,7 @@ extension WindowManager {
 
     func checkFocus() {
         focusCheckScheduled = false
-        guard isRunning, !isStartingUp, !isMissionControlActive else { return }
+        guard isRunning, !isPausedForPermission, !isStartingUp, !isMissionControlActive else { return }
         focusRecheck?.cancel()
         focusRecheck = nil
         let front = server.frontPID()

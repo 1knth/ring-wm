@@ -19,17 +19,23 @@ public final class AXRegistry {
     public nonisolated static var grantsPerApp: Bool { allAppsTarget != nil }
 
     public nonisolated static var settingName: String {
-        grantsPerApp ? "System & App Protection Override" : "Accessibility"
+        settingName(grantsPerApp: grantsPerApp, osMajor: ProcessInfo.processInfo.operatingSystemVersion.majorVersion)
     }
 
-    private nonisolated static let allAppsTarget: (key: String, value: String)? = {
-        func constant(_ name: String) -> String? {
-            let defaultHandle = UnsafeMutableRawPointer(bitPattern: -2)
-            return dlsym(defaultHandle, name)?.assumingMemoryBound(to: CFString.self).pointee as String?
+    public nonisolated static func settingName(grantsPerApp: Bool, osMajor: Int) -> String {
+        if grantsPerApp { return "System & App Protection Override" }
+        if osMajor == 17 || osMajor >= 27 { return "Device Control and Data Access" }
+        return "Accessibility"
+    }
+
+    private nonisolated static let allAppsTarget: (key: String, value: CFString)? = {
+        func constant(_ name: String) -> CFString? {
+            guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), name) else { return nil }
+            return symbol.assumingMemoryBound(to: CFString?.self).pointee
         }
         guard let key = constant("kAXTrustedCheckOptionTargetBundleIdentifier"),
               let value = constant("kAXTrustedCheckTargetAllApplications") else { return nil }
-        return (key, value)
+        return (key as String, value)
     }()
 
     public let configuration: AXConfiguration
