@@ -388,14 +388,18 @@ final class Updater {
             FileHandle.standardError.write(Data("ring update: \(error.localizedDescription)\n".utf8))
             return 1
         }
-        defer { try? FileManager.default.removeItem(at: staged.tempDir) }
+        let backupApp = staged.tempDir.appendingPathComponent("ring-backup.app")
+        defer {
+            unregisterFromLaunchServices(staged.appURL)
+            unregisterFromLaunchServices(backupApp)
+            try? FileManager.default.removeItem(at: staged.tempDir)
+        }
 
         if !stopRunningRingIfPresent() {
             FileHandle.standardError.write(Data("ring update: could not stop the running ring; quit it first and retry\n".utf8))
             return 1
         }
 
-        let backupApp = staged.tempDir.appendingPathComponent("ring-backup.app")
         let fm = FileManager.default
         do {
             if fm.fileExists(atPath: targetApp.path) {
@@ -570,6 +574,13 @@ final class Updater {
         return .success(resolved)
     }
 
+    private static let lsregisterPath = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+
+    private static func unregisterFromLaunchServices(_ appURL: URL) {
+        guard FileManager.default.isExecutableFile(atPath: lsregisterPath) else { return }
+        _ = runProcess(lsregisterPath, ["-u", appURL.path])
+    }
+
     static func swapAndRelaunchArguments(oldPID: pid_t, targetApp: URL, stagedApp: URL, tempDir: URL) -> [String] {
         let script = """
             trap '' HUP
@@ -578,6 +589,7 @@ final class Updater {
             staged="$3"
             backup="$4"
             tmpdir="$5"
+            lsreg="\(lsregisterPath)"
             i=0
             while kill -0 "$old_pid" 2>/dev/null && [ "$i" -lt 100 ]; do
               sleep 0.05
@@ -589,6 +601,10 @@ final class Updater {
             if ! mv "$staged" "$target"; then
               [ -e "$backup" ] && mv "$backup" "$target"
               exit 1
+            fi
+            if [ -x "$lsreg" ]; then
+              "$lsreg" -u "$staged" 2>/dev/null || true
+              "$lsreg" -u "$backup" 2>/dev/null || true
             fi
             /usr/bin/open -n "$target"
             rm -rf "$tmpdir"
@@ -658,6 +674,7 @@ final class Updater {
             try? fm.removeItem(at: downloaded)
             return (stagedApp, tempDir)
         } catch {
+            unregisterFromLaunchServices(tempDir.appendingPathComponent("ring.app"))
             try? fm.removeItem(at: tempDir)
             throw error
         }

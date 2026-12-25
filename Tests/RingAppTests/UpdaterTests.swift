@@ -198,6 +198,8 @@ import Testing
         #expect(args.count == 8)
         #expect(args[0] == "-c")
         #expect(!args[1].contains(target.path))
+        #expect(args[1].contains("\"$lsreg\" -u \"$staged\""))
+        #expect(args[1].contains("\"$lsreg\" -u \"$backup\""))
         #expect(args[3] == "1234")
         #expect(args[4] == target.path)
         #expect(args[5] == staged.path)
