@@ -95,7 +95,7 @@ enum UpdateError: LocalizedError, Equatable {
     case noSupportedAsset
     case untrustedURL(String)
     case downloadFailed(String)
-    case checksumMismatch(expected: String, actual: String)
+    case checksumMismatch
     case extractionFailed(String)
     case invalidBundle(String)
     case notInstalledAsApp(String)
@@ -105,13 +105,13 @@ enum UpdateError: LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .invalidResponse(let detail): return detail
-        case .noSupportedAsset: return "Release does not include a Ring .dmg or .zip download"
+        case .noSupportedAsset: return "Release does not include a ring .dmg or .zip download"
         case .untrustedURL(let url): return "Refused download from untrusted URL: \(url)"
         case .downloadFailed(let detail): return "Download failed: \(detail)"
-        case .checksumMismatch(let expected, let actual):
-            return "Downloaded file failed SHA-256 verification (expected \(expected.prefix(12))…, got \(actual.prefix(12))…)"
-        case .extractionFailed(let detail): return "Could not unpack release: \(detail)"
-        case .invalidBundle(let detail): return "Downloaded app bundle is invalid: \(detail)"
+        case .checksumMismatch:
+            return "The update failed verification. Your current version is unchanged."
+        case .extractionFailed(let detail): return detail
+        case .invalidBundle(let detail): return detail
         case .notInstalledAsApp(let detail): return detail
         case .notWritable(let path): return "Cannot update \(path): folder is not writable"
         case .swapFailed(let detail): return "Could not install update: \(detail)"
@@ -153,26 +153,20 @@ final class Updater {
         guard ReleaseVersion(current) != nil else { return }
         let last = defaults.double(forKey: Self.lastCheckKey)
         if last > 0, Date().timeIntervalSince1970 - last < Self.checkInterval { return }
-        check(manual: false, autoInstall: false, prepareQuit: nil)
+        check(manual: false, prepareQuit: nil)
     }
 
-    func checkManually(prepareQuit: @escaping (@escaping () -> Void) -> Void) {
-        guard !state.isBusy else { return }
-        check(manual: true, autoInstall: false, prepareQuit: prepareQuit)
-    }
-
-    func downloadAndUpdate(prepareQuit: @escaping (@escaping () -> Void) -> Void) {
+    func handleMenuAction(prepareQuit: @escaping (@escaping () -> Void) -> Void) {
         guard !state.isBusy else { return }
         if case .available(let release) = state {
-            install(release, prepareQuit: prepareQuit)
+            presentAvailableAlert(release, current: currentVersion(), prepareQuit: prepareQuit)
             return
         }
-        check(manual: true, autoInstall: true, prepareQuit: prepareQuit)
+        check(manual: true, prepareQuit: prepareQuit)
     }
 
     private func check(
         manual: Bool,
-        autoInstall: Bool,
         prepareQuit: ((@escaping () -> Void) -> Void)?
     ) {
         let previous = state
@@ -186,9 +180,7 @@ final class Updater {
                 case .success(let release):
                     if Self.isUpdateAvailable(current: current, latest: release.version) {
                         self.state = .available(release)
-                        if autoInstall, let prepareQuit {
-                            self.install(release, prepareQuit: prepareQuit)
-                        } else if manual {
+                        if manual {
                             self.presentAvailableAlert(release, current: current, prepareQuit: prepareQuit)
                         }
                     } else {
@@ -216,7 +208,12 @@ final class Updater {
             targetApp = url
         case .failure(let error):
             state = .available(release)
-            presentErrorAlert(title: "Cannot update automatically", message: error.localizedDescription, releaseURL: release.releaseURL)
+            presentErrorAlert(
+                title: "Cannot update automatically",
+                message: error.localizedDescription,
+                releaseURL: release.releaseURL,
+                primaryOpenRelease: true
+            )
             return
         }
 
@@ -251,58 +248,84 @@ final class Updater {
         }
     }
 
+    static func presentOnRunLoop(_ body: @escaping () -> Void) {
+        RunLoop.main.perform(inModes: [.default], block: body)
+    }
+
     private func presentAvailableAlert(
         _ release: RemoteRelease,
         current: String,
         prepareQuit: ((@escaping () -> Void) -> Void)?
     ) {
-        let alert = NSAlert()
-        alert.messageText = "Ring \(release.tagName) is available"
-        alert.informativeText = "You are running Ring \(current). Ring will release your windows, install \(release.tagName), and relaunch."
-        alert.addButton(withTitle: "Download & Update")
-        alert.addButton(withTitle: "Release Notes")
-        alert.addButton(withTitle: "Later")
-        NSApp.activate(ignoringOtherApps: true)
-        switch alert.runModal() {
-        case .alertFirstButtonReturn:
-            if let prepareQuit { install(release, prepareQuit: prepareQuit) }
-        case .alertSecondButtonReturn:
-            NSWorkspace.shared.open(release.releaseURL)
-        default:
-            break
+        Self.presentOnRunLoop { [weak self] in
+            guard let self else { return }
+            let alert = NSAlert()
+            alert.messageText = "ring \(release.tagName) is available"
+            alert.informativeText = "You are running ring \(current). ring will release your windows, install \(release.tagName), and relaunch."
+            alert.addButton(withTitle: "Download & Update")
+            alert.addButton(withTitle: "Release Notes")
+            let later = alert.addButton(withTitle: "Later")
+            later.keyEquivalent = "\u{1b}"
+            NSApp.activate(ignoringOtherApps: true)
+            switch alert.runModal() {
+            case .alertFirstButtonReturn:
+                if let prepareQuit { self.install(release, prepareQuit: prepareQuit) }
+            case .alertSecondButtonReturn:
+                NSWorkspace.shared.open(release.releaseURL)
+            default:
+                break
+            }
         }
     }
 
     private func presentUpToDateAlert(current: String, latest: RemoteRelease) {
-        let alert = NSAlert()
-        if ReleaseVersion(current) == nil {
-            alert.messageText = "Latest release is \(latest.tagName)"
-            alert.informativeText = "This build reports version \(current), so automatic version comparison is skipped."
-            alert.addButton(withTitle: "OK")
-            alert.addButton(withTitle: "Open Release Page")
-            NSApp.activate(ignoringOtherApps: true)
-            if alert.runModal() == .alertSecondButtonReturn {
-                NSWorkspace.shared.open(latest.releaseURL)
+        Self.presentOnRunLoop {
+            let alert = NSAlert()
+            if ReleaseVersion(current) == nil {
+                alert.messageText = "Latest release is \(latest.tagName)"
+                alert.informativeText = "This build reports version \(current), so automatic version comparison is skipped."
+                alert.addButton(withTitle: "OK")
+                alert.addButton(withTitle: "Open Release Page")
+                NSApp.activate(ignoringOtherApps: true)
+                if alert.runModal() == .alertSecondButtonReturn {
+                    NSWorkspace.shared.open(latest.releaseURL)
+                }
+                return
             }
-            return
+            alert.messageText = "ring is up to date"
+            alert.informativeText = "ring \(current) is the latest release (\(latest.tagName))."
+            alert.addButton(withTitle: "OK")
+            NSApp.activate(ignoringOtherApps: true)
+            alert.runModal()
         }
-        alert.messageText = "Ring is up to date"
-        alert.informativeText = "Ring \(current) is the latest release (\(latest.tagName))."
-        alert.addButton(withTitle: "OK")
-        NSApp.activate(ignoringOtherApps: true)
-        alert.runModal()
     }
 
-    private func presentErrorAlert(title: String, message: String, releaseURL: URL?) {
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = title
-        alert.informativeText = message
-        alert.addButton(withTitle: "OK")
-        if releaseURL != nil { alert.addButton(withTitle: "Open Release Page") }
-        NSApp.activate(ignoringOtherApps: true)
-        if alert.runModal() == .alertSecondButtonReturn, let releaseURL {
-            NSWorkspace.shared.open(releaseURL)
+    private func presentErrorAlert(
+        title: String,
+        message: String,
+        releaseURL: URL?,
+        primaryOpenRelease: Bool = false
+    ) {
+        Self.presentOnRunLoop {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = title
+            alert.informativeText = message
+            if primaryOpenRelease, let releaseURL {
+                alert.addButton(withTitle: "Open Release Page")
+                alert.addButton(withTitle: "Cancel")
+                NSApp.activate(ignoringOtherApps: true)
+                if alert.runModal() == .alertFirstButtonReturn {
+                    NSWorkspace.shared.open(releaseURL)
+                }
+                return
+            }
+            alert.addButton(withTitle: "OK")
+            if releaseURL != nil { alert.addButton(withTitle: "Open Release Page") }
+            NSApp.activate(ignoringOtherApps: true)
+            if alert.runModal() == .alertSecondButtonReturn, let releaseURL {
+                NSWorkspace.shared.open(releaseURL)
+            }
         }
     }
 
@@ -355,11 +378,11 @@ final class Updater {
             return 0
         }
 
-        write("Downloading Ring \(release.tagName) (\(release.assetName))…")
+        write("Downloading ring \(release.tagName) (\(release.assetName))…")
         let staged: (appURL: URL, tempDir: URL)
         do {
             staged = try downloadAndStage(release, userAgent: "ring/\(installedVersion)", session: .shared) {
-                write("Verifying and unpacking Ring \(release.tagName)…")
+                write("Verifying and unpacking ring \(release.tagName)…")
             }
         } catch {
             FileHandle.standardError.write(Data("ring update: \(error.localizedDescription)\n".utf8))
@@ -620,7 +643,8 @@ final class Updater {
             if let expected = release.sha256 {
                 let actual = try sha256Hex(ofFile: downloaded)
                 guard actual == expected else {
-                    throw UpdateError.checksumMismatch(expected: expected, actual: actual)
+                    Log.error("update SHA-256 mismatch: expected \(expected), got \(actual)")
+                    throw UpdateError.checksumMismatch
                 }
             }
             onUnpacking()
@@ -679,16 +703,19 @@ final class Updater {
         try FileManager.default.createDirectory(at: mountDir, withIntermediateDirectories: true)
         let attach = runProcess("/usr/bin/hdiutil", ["attach", dmgURL.path, "-nobrowse", "-readonly", "-noautoopen", "-mountpoint", mountDir.path])
         guard attach.status == 0 else {
-            throw UpdateError.extractionFailed(attach.output.isEmpty ? "hdiutil attach failed" : attach.output)
+            Log.error("hdiutil attach failed: \(attach.output)")
+            throw UpdateError.extractionFailed("The update could not be unpacked. Your current version is unchanged.")
         }
         defer { _ = runProcess("/usr/bin/hdiutil", ["detach", mountDir.path, "-force"]) }
         let sourceApp = mountDir.appendingPathComponent("ring.app")
         guard FileManager.default.fileExists(atPath: sourceApp.path) else {
-            throw UpdateError.invalidBundle("DMG does not contain ring.app")
+            Log.error("DMG does not contain ring.app")
+            throw UpdateError.invalidBundle("The update could not be verified. Your current version is unchanged.")
         }
         let copy = runProcess("/usr/bin/ditto", [sourceApp.path, stagedApp.path])
         guard copy.status == 0 else {
-            throw UpdateError.extractionFailed(copy.output.isEmpty ? "ditto failed" : copy.output)
+            Log.error("ditto copy failed: \(copy.output)")
+            throw UpdateError.extractionFailed("The update could not be unpacked. Your current version is unchanged.")
         }
     }
 
@@ -697,11 +724,13 @@ final class Updater {
         try FileManager.default.createDirectory(at: unpackDir, withIntermediateDirectories: true)
         let unpack = runProcess("/usr/bin/ditto", ["-x", "-k", zipURL.path, unpackDir.path])
         guard unpack.status == 0 else {
-            throw UpdateError.extractionFailed(unpack.output.isEmpty ? "ditto unzip failed" : unpack.output)
+            Log.error("ditto unzip failed: \(unpack.output)")
+            throw UpdateError.extractionFailed("The update could not be unpacked. Your current version is unchanged.")
         }
         let sourceApp = unpackDir.appendingPathComponent("ring.app")
         guard FileManager.default.fileExists(atPath: sourceApp.path) else {
-            throw UpdateError.invalidBundle("Archive does not contain ring.app")
+            Log.error("archive does not contain ring.app")
+            throw UpdateError.invalidBundle("The update could not be verified. Your current version is unchanged.")
         }
         try FileManager.default.moveItem(at: sourceApp, to: stagedApp)
     }
@@ -710,15 +739,18 @@ final class Updater {
         let infoURL = appURL.appendingPathComponent("Contents/Info.plist")
         guard let info = NSDictionary(contentsOf: infoURL),
               info["CFBundleIdentifier"] as? String == bundleIdentifier else {
-            throw UpdateError.invalidBundle("unexpected bundle identifier")
+            Log.error("update bundle identifier mismatch at \(appURL.path)")
+            throw UpdateError.invalidBundle("The update could not be verified. Your current version is unchanged.")
         }
         let executable = appURL.appendingPathComponent("Contents/MacOS/ring")
         guard FileManager.default.isExecutableFile(atPath: executable.path) else {
-            throw UpdateError.invalidBundle("missing ring executable")
+            Log.error("update missing ring executable at \(appURL.path)")
+            throw UpdateError.invalidBundle("The update could not be verified. Your current version is unchanged.")
         }
         let verify = runProcess("/usr/bin/codesign", ["--verify", "--strict", "--deep", appURL.path])
         guard verify.status == 0 else {
-            throw UpdateError.invalidBundle(verify.output.isEmpty ? "code signature check failed" : verify.output)
+            Log.error("update codesign verification failed: \(verify.output)")
+            throw UpdateError.invalidBundle("The update could not be verified. Your current version is unchanged.")
         }
     }
 

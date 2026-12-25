@@ -162,9 +162,32 @@ import Testing
 
         let rightPlist: NSDictionary = ["CFBundleIdentifier": Updater.bundleIdentifier]
         rightPlist.write(to: contents.appendingPathComponent("Info.plist"), atomically: true)
-        #expect(throws: UpdateError.self) {
+        do {
             try Updater.validateBundle(at: temp)
+            Issue.record("expected missing executable to throw")
+        } catch let error as UpdateError {
+            #expect(error.localizedDescription == "The update could not be verified. Your current version is unchanged.")
         }
+    }
+
+    @MainActor
+    @Test func alertRunLoopPresentationDoesNotStallMainQueue() async {
+        var drainedWhileModal = false
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async {
+                Updater.presentOnRunLoop {
+                    DispatchQueue.main.async {
+                        drainedWhileModal = true
+                    }
+                    let deadline = Date().addingTimeInterval(0.3)
+                    while !drainedWhileModal, Date() < deadline {
+                        RunLoop.current.run(mode: .modalPanel, before: Date().addingTimeInterval(0.01))
+                    }
+                    continuation.resume()
+                }
+            }
+        }
+        #expect(drainedWhileModal)
     }
 
     @Test func swapAndRelaunchPassesPathsAsPositionalArguments() {

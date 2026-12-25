@@ -185,6 +185,10 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if onboarding.isVisible {
+            onboarding.focusIfVisible()
+            return true
+        }
         let hasFinishedFirstStart = statusItem != nil
         if hasFinishedFirstStart, runState == .stopped { toggleRunning() }
         return true
@@ -253,8 +257,8 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
                 run: { [unowned self] in self.engine.run($0) { _ in } },
                 openBorders: { [unowned self] anchor in self.openBorderCustomizer(from: anchor) },
                 toggleRunning: { [unowned self] in self.toggleRunning() },
-                checkForUpdates: { [unowned self] in self.checkForUpdates() },
-                downloadAndUpdate: { [unowned self] in self.downloadAndUpdate() },
+                grantAccess: { [unowned self] in self.onboarding.showPermissionGuide() },
+                updateAction: { [unowned self] in self.performUpdateAction() },
                 quit: { [unowned self] in self.quit() }
             )
         } else {
@@ -653,15 +657,8 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         }
     }
 
-    private func checkForUpdates() {
-        updater.checkManually { [weak self] ready in
-            guard let self else { return }
-            self.leave(ready)
-        }
-    }
-
-    private func downloadAndUpdate() {
-        updater.downloadAndUpdate { [weak self] ready in
+    private func performUpdateAction() {
+        updater.handleMenuAction { [weak self] ready in
             guard let self else { return }
             self.leave(ready)
         }
@@ -741,6 +738,7 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         snapshot.focusedOutput = tree.focusedOutput?.name ?? ""
         snapshot.mode = input.mode
         snapshot.configErrors = loaded.problems + wm.bindingProblems
+        snapshot.needsAccessibility = !accessibility.isTrusted
         snapshot.warnings = warnings()
         return snapshot
     }
@@ -774,8 +772,15 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         } else {
             warnings = []
             let suffix = AXRegistry.grantsPerApp ? " for all apps" : ""
-            if !accessibility.isTrusted { warnings.append("\(AXRegistry.settingName) is not granted\(suffix): ring cannot move windows") }
-            if !input.isRunning { warnings.append("Key bindings are off until \(AXRegistry.settingName) is granted\(suffix)") }
+            if !accessibility.isTrusted {
+                if AXRegistry.grantsPerApp, AXRegistry.accessLevel() == .perApp {
+                    warnings.append("\(AXRegistry.settingName) is limited to chosen apps")
+                } else {
+                    warnings.append("\(AXRegistry.settingName) is not granted\(suffix)")
+                }
+            } else if !input.isRunning {
+                warnings.append("Key bindings are off: event tap is inactive")
+            }
             if input.isSecureInput { warnings.append("A password field has the keyboard: key bindings are off for now") }
             if let tilers = cachedTilerWarning { warnings.append(tilers) }
             checkedWarnings = (now, warnings)

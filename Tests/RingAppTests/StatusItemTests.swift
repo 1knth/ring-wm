@@ -254,21 +254,21 @@ private func alpha(in bitmap: NSBitmapImageRep, at point: NSPoint) -> CGFloat {
 }
 
 @MainActor
-@Test func statusMenuExposesCheckForUpdatesAndDownloadAndUpdateActions() throws {
+@Test func statusMenuExposesSingleDynamicUpdateItemAndGrantAccess() throws {
     let suite = "ring.tests.status-updates.\(UUID().uuidString)"
     let defaults = try #require(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
 
-    var state = StatusSnapshot(runState: .running, version: "0.3", updateState: .idle)
-    var checkCalls = 0
-    var installCalls = 0
+    var state = StatusSnapshot(runState: .running, warnings: ["Accessibility is not granted"], needsAccessibility: true, version: "0.3", updateState: .idle)
+    var updateCalls = 0
+    var grantCalls = 0
     let statusItem = StatusItem(
         snapshot: { state },
         run: { _ in },
         openBorders: { _ in },
         toggleRunning: {},
-        checkForUpdates: { checkCalls += 1 },
-        downloadAndUpdate: { installCalls += 1 },
+        grantAccess: { grantCalls += 1 },
+        updateAction: { updateCalls += 1 },
         quit: {},
         defaults: defaults,
         attachToStatusBar: false
@@ -282,14 +282,16 @@ private func alpha(in bitmap: NSBitmapImageRep, at point: NSPoint) -> CGFloat {
 
     let menu = NSMenu()
     statusItem.menuNeedsUpdate(menu)
+    let grantItem = try #require(menu.items.first { $0.title == "Grant Access…" })
+    #expect(grantItem.isEnabled)
+    try trigger(grantItem)
+    #expect(grantCalls == 1)
+
     let checkItem = try #require(menu.items.first { $0.title == "Check for Updates…" })
-    let downloadItem = try #require(menu.items.first { $0.title == "Download & Update…" })
     #expect(checkItem.isEnabled)
-    #expect(downloadItem.isEnabled)
+    #expect(!menu.items.contains { $0.title.hasPrefix("Download & Update") })
     try trigger(checkItem)
-    try trigger(downloadItem)
-    #expect(checkCalls == 1)
-    #expect(installCalls == 1)
+    #expect(updateCalls == 1)
 
     let release = RemoteRelease(
         tagName: "v0.4",
@@ -300,22 +302,36 @@ private func alpha(in bitmap: NSBitmapImageRep, at point: NSPoint) -> CGFloat {
         sha256: nil,
         notes: ""
     )
+    state.needsAccessibility = false
+    state.warnings = []
     state.updateState = .available(release)
     statusItem.menuNeedsUpdate(menu)
-    let availableItem = try #require(menu.items.first { $0.title == "Download & Update to v0.4…" })
+    #expect(!menu.items.contains { $0.title == "Grant Access…" })
+    let availableItem = try #require(menu.items.first { $0.title == "Update to v0.4…" })
     #expect(availableItem.isEnabled)
+    #expect(!menu.items.contains { $0.title == "Check for Updates…" })
     try trigger(availableItem)
-    #expect(installCalls == 2)
+    #expect(updateCalls == 2)
+
+    state.updateState = .checking
+    statusItem.menuNeedsUpdate(menu)
+    let checkingItem = try #require(menu.items.first { $0.title == "Checking for Updates…" })
+    #expect(!checkingItem.isEnabled)
 
     state.updateState = .downloading(release)
     statusItem.menuNeedsUpdate(menu)
     let downloadingItem = try #require(menu.items.first { $0.title == "Downloading v0.4…" })
     #expect(!downloadingItem.isEnabled)
-    let disabledCheck = try #require(menu.items.first { $0.title == "Check for Updates…" })
-    #expect(!disabledCheck.isEnabled)
+    #expect(!menu.items.contains { $0.title == "Check for Updates…" })
+
+    state.updateState = .installing(release)
+    statusItem.menuNeedsUpdate(menu)
+    let installingItem = try #require(menu.items.first { $0.title == "Installing v0.4…" })
+    #expect(!installingItem.isEnabled)
 
     state.updateState = .upToDate("v0.3")
     statusItem.menuNeedsUpdate(menu)
-    let upToDateItem = try #require(menu.items.first { $0.title == "Up to date (v0.3)" })
-    #expect(!upToDateItem.isEnabled)
+    let recheckItem = try #require(menu.items.first { $0.title == "Check for Updates…" })
+    #expect(recheckItem.isEnabled)
+    #expect(!menu.items.contains { $0.title.hasPrefix("Up to date") })
 }

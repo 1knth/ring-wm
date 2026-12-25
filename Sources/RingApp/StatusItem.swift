@@ -25,6 +25,7 @@ struct StatusSnapshot: Equatable {
     var configErrors: [String] = []
     /// Things the user should know about: no Accessibility, another tiling window manager running, secure input.
     var warnings: [String] = []
+    var needsAccessibility = false
     var version = ""
     var updateState: UpdateState = .idle
 }
@@ -60,8 +61,8 @@ final class StatusItem: NSObject, NSMenuDelegate {
     private let run: (String) -> Void
     private let openBorders: (NSStatusBarButton?) -> Void
     private let toggleRunning: () -> Void
-    private let checkForUpdates: () -> Void
-    private let downloadAndUpdate: () -> Void
+    private let grantAccess: () -> Void
+    private let updateAction: () -> Void
     private let quit: () -> Void
     private let defaults: UserDefaults
     private(set) var viewMode: ViewMode
@@ -73,8 +74,8 @@ final class StatusItem: NSObject, NSMenuDelegate {
         run: @escaping (String) -> Void,
         openBorders: @escaping (NSStatusBarButton?) -> Void,
         toggleRunning: @escaping () -> Void,
-        checkForUpdates: @escaping () -> Void = {},
-        downloadAndUpdate: @escaping () -> Void = {},
+        grantAccess: @escaping () -> Void = {},
+        updateAction: @escaping () -> Void = {},
         quit: @escaping () -> Void,
         defaults: UserDefaults = .standard,
         attachToStatusBar: Bool = true
@@ -83,8 +84,8 @@ final class StatusItem: NSObject, NSMenuDelegate {
         self.run = run
         self.openBorders = openBorders
         self.toggleRunning = toggleRunning
-        self.checkForUpdates = checkForUpdates
-        self.downloadAndUpdate = downloadAndUpdate
+        self.grantAccess = grantAccess
+        self.updateAction = updateAction
         self.quit = quit
         self.defaults = defaults
         self.viewMode = defaults.string(forKey: Self.viewModeKey).flatMap(ViewMode.init(rawValue:)) ?? .allWorkspaces
@@ -136,7 +137,7 @@ final class StatusItem: NSObject, NSMenuDelegate {
             case .workspaceBadge, .dots, .iconOnly:
                 image = dimmedRingIcon
             }
-            if !state.warnings.isEmpty {
+            if !state.warnings.isEmpty || state.needsAccessibility {
                 title.append(NSAttributedString(string: " !", attributes: [.font: bold, .foregroundColor: NSColor.systemRed]))
             }
             return Presentation(image: image, attributedTitle: title)
@@ -181,7 +182,7 @@ final class StatusItem: NSObject, NSMenuDelegate {
             let prefix = image == nil ? "  " : " "
             title.append(NSAttributedString(string: "\(prefix)\(state.mode)", attributes: [.font: bold, .foregroundColor: NSColor.systemOrange]))
         }
-        if !state.configErrors.isEmpty || !state.warnings.isEmpty {
+        if !state.configErrors.isEmpty || !state.warnings.isEmpty || state.needsAccessibility {
             title.append(NSAttributedString(string: " !", attributes: [.font: bold, .foregroundColor: NSColor.systemRed]))
         }
         return Presentation(image: image, attributedTitle: title)
@@ -270,12 +271,15 @@ final class StatusItem: NSObject, NSMenuDelegate {
         let state = snapshot()
 
         for warning in state.warnings { menu.addItem(note(warning)) }
+        if state.needsAccessibility {
+            menu.addItem(action("Grant Access…", #selector(openGrantAccess)))
+        }
         if !state.configErrors.isEmpty {
             menu.addItem(note("\(state.configErrors.count) config \(state.configErrors.count == 1 ? "error" : "errors"):"))
             for error in state.configErrors.prefix(8) { menu.addItem(note("  " + error)) }
             if state.configErrors.count > 8 { menu.addItem(note("  and \(state.configErrors.count - 8) more, see `ring -C`")) }
         }
-        if !state.warnings.isEmpty || !state.configErrors.isEmpty { menu.addItem(.separator()) }
+        if !state.warnings.isEmpty || state.needsAccessibility || !state.configErrors.isEmpty { menu.addItem(.separator()) }
 
         if state.runState != .running {
             menu.addItem(state.runState == .stopped ? action("Start ring", #selector(toggleRing)) : note("Stopping ring…"))
@@ -332,26 +336,14 @@ final class StatusItem: NSObject, NSMenuDelegate {
         switch state.updateState {
         case .checking:
             menu.addItem(note("Checking for Updates…"))
-        case .downloading, .installing:
-            menu.addItem(note("Check for Updates…"))
-        case .idle, .upToDate, .available, .failed:
-            menu.addItem(action("Check for Updates…", #selector(checkUpdates)))
-        }
-        switch state.updateState {
         case .available(let release):
-            menu.addItem(action("Download & Update to \(release.tagName)…", #selector(installUpdate)))
+            menu.addItem(action("Update to \(release.tagName)…", #selector(performUpdate)))
         case .downloading(let release):
             menu.addItem(note("Downloading \(release.tagName)…"))
         case .installing(let release):
             menu.addItem(note("Installing \(release.tagName)…"))
-        case .idle:
-            menu.addItem(action("Download & Update…", #selector(installUpdate)))
-        case .checking:
-            menu.addItem(note("Download & Update…"))
-        case .upToDate(let tag):
-            menu.addItem(note("Up to date (\(tag))"))
-        case .failed:
-            menu.addItem(action("Download & Update…", #selector(installUpdate)))
+        case .idle, .upToDate, .failed:
+            menu.addItem(action("Check for Updates…", #selector(performUpdate)))
         }
     }
 
@@ -425,12 +417,12 @@ final class StatusItem: NSObject, NSMenuDelegate {
         toggleRunning()
     }
 
-    @objc private func checkUpdates() {
-        checkForUpdates()
+    @objc private func openGrantAccess() {
+        grantAccess()
     }
 
-    @objc private func installUpdate() {
-        downloadAndUpdate()
+    @objc private func performUpdate() {
+        updateAction()
     }
 
     @objc private func quitRing() {
