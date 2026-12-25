@@ -237,6 +237,7 @@ public final class InputTap {
     // MARK: Lifecycle
 
     public var isRunning: Bool { tap.isRunning }
+    public var isEnabled: Bool { tap.isEnabled }
 
     /// Installs the tap on the main run loop. False when macOS refused (no Accessibility permission
     /// yet); call again later. True when it is already running.

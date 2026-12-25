@@ -121,8 +121,16 @@ final class WindowManager {
     var isRunning = false
     var isPausedForPermission = false {
         didSet {
-            guard isRunning, oldValue != isPausedForPermission, !isPausedForPermission else { return }
-            look()
+            guard isRunning, oldValue != isPausedForPermission else { return }
+            if isPausedForPermission {
+                focusGeneration += 1
+                focusRecheck?.cancel()
+                focusRecheck = nil
+                inFlightFocusPID = nil
+            } else {
+                look()
+                scheduleFocusCheck()
+            }
         }
     }
     /// Until the windows that were open when ring started are in the tree.

@@ -119,7 +119,7 @@ extension WindowManager {
         apps.focusedWindow(pid: front) { [weak self] window in
             guard let self else { return }
             if generation == self.focusGeneration { self.inFlightFocusPID = nil }
-            guard self.isRunning, generation == self.focusGeneration, self.server.frontPID() == front else { return }
+            guard self.isRunning, !self.isPausedForPermission, generation == self.focusGeneration, self.server.frontPID() == front else { return }
             self.observed(self.classify(front: front, window: window))
         }
     }

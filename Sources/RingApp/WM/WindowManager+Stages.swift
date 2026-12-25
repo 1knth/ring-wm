@@ -309,11 +309,13 @@ extension WindowManager {
         let dockKnowsStages = usesSpaces && !stages.created.isEmpty && server.dockPID().flatMap(processStart) != stages.dockStartedAt
         var state = Release(done: done, dockKnowsStages: dockKnowsStages, deadline: scheduler.now + limit)
         // A window parked at a corner goes back to its place in the layout.
-        for id in records.keys.sorted() {
-            guard let record = records[id], record.stage == .managed, tree.con(window: id) != nil,
-                  let frame = lastRender?.placement(of: id)?.frame, ledger.requested(id) != frame else { continue }
-            state.writes += 1
-            apps.setFrame(id, pid: record.pid, to: frame) { [weak self] _ in self?.releasing?.writes -= 1 }
+        if !isPausedForPermission {
+            for id in records.keys.sorted() {
+                guard let record = records[id], record.stage == .managed, tree.con(window: id) != nil,
+                      let frame = lastRender?.placement(of: id)?.frame, ledger.requested(id) != frame else { continue }
+                state.writes += 1
+                apps.setFrame(id, pid: record.pid, to: frame) { [weak self] _ in self?.releasing?.writes -= 1 }
+            }
         }
         releasing = state
         releaseStep()

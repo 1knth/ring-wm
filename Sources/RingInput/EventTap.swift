@@ -84,7 +84,13 @@ public final class EventTap {
     /// The callback body: nil swallows the event. Internal so tests can call it with events they built.
     func handle(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            if let port, shouldReenable?() ?? true { CGEvent.tapEnable(tap: port, enable: true) }
+            if let port {
+                if shouldReenable?() ?? true {
+                    CGEvent.tapEnable(tap: port, enable: true)
+                } else {
+                    stop()
+                }
+            }
             _ = handler(type, event)
             return Unmanaged.passUnretained(event)
         }

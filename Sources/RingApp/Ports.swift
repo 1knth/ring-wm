@@ -72,7 +72,7 @@ protocol WindowServer: AnyObject {
     /// The windows whose moves, resizes and reordering are to be reported. Replaces the previous set.
     func watch(_ windows: Set<UInt32>)
     /// The corner radius of a window's outline, for drawing a border around it.
-    func cornerRadius(_ window: UInt32) -> CGFloat
+    func cornerRadius(_ window: UInt32) -> CGFloat?
 
     /// Asks for windows to be moved to a Space. True when the request was sent; where they are is read back
     /// with `windows()`.

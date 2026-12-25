@@ -162,9 +162,13 @@ extension WindowManager {
             let radius: (UInt32) -> CGFloat = { [weak self] window in
                 guard let self, let record = self.records[window] else { return 0 }
                 if let radius = record.cornerRadius { return radius }
-                let radius = record.facts.cornerRadius ?? self.server.cornerRadius(window)
-                record.cornerRadius = radius
-                return radius
+                if let radius = record.facts.cornerRadius ?? self.server.cornerRadius(window) {
+                    record.cornerRadius = radius
+                    return radius
+                }
+                record.cornerRadiusAttempts += 1
+                if record.cornerRadiusAttempts >= 2 { record.cornerRadius = 12 }
+                return 12
             }
             borders = Drawings.borders(result, theme: theme, radius: radius)
             titleBars = Drawings.titleBars(result, theme: theme)

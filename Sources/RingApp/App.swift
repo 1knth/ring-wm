@@ -367,6 +367,7 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         } else {
             let wasPaused = wm.isPausedForPermission
             wm.isPausedForPermission = false
+            if input.isRunning, !input.isEnabled { input.stop() }
             if !input.isRunning, input.start() {
                 if tapWaits { Log.info("key bindings are on") }
                 tapWaits = false
@@ -591,7 +592,11 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         }
         runState = .stopping
         statusItem?.refresh()
-        saveQueue.sync { self.stateFile.remove() }
+        if accessibility.isTrusted {
+            saveQueue.sync { self.stateFile.remove() }
+        } else {
+            save()
+        }
         input.stop()
         overlays.removeAll()
         server.stop()

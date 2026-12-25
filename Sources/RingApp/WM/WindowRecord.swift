@@ -44,6 +44,7 @@ final class WindowRecord {
     var deniedFocusAt: TimeInterval?
     /// The corner radius of its outline, once asked of WindowServer.
     var cornerRadius: CGFloat?
+    var cornerRadiusAttempts = 0
 
     init(id: UInt32, facts: ServerFacts, appName: String, bundleID: String) {
         self.id = id

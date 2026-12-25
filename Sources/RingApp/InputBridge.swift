@@ -51,6 +51,7 @@ final class InputBridge: Input {
     func stop() { tap.stop() }
 
     var isRunning: Bool { tap.isRunning }
+    var isEnabled: Bool { tap.isEnabled }
 
     var shouldReenable: (() -> Bool)? {
         get { tap.shouldReenable }

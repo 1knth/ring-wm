@@ -74,7 +74,8 @@ enum Doctor {
                            found.spaceDestroy ? nil : "removing a Space"].compactMap { $0 }.joined(separator: ", ")
             line(.note, "Spaces: \(missing) is not available; hidden windows are parked at the screen corner instead")
         }
-        let parksHiddenWindows = !found.bridgedMove || loaded.config.hideMethod == .corner
+        let canUseSpaces = found.spaces && found.bridgedMove && (found.spaceCreate || loaded.config.hideMethod == .space)
+        let parksHiddenWindows = !canUseSpaces || loaded.config.hideMethod == .corner
         let displays = SkyLightServer(scheduler: MainScheduler()).displaySpaces() ?? []
         if parksHiddenWindows, displays.contains(where: \.hasSeveralDesktops) {
             line(.bad, WindowManager.severalDesktopsWarning)

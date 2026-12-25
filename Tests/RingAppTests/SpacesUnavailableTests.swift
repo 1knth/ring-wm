@@ -124,19 +124,45 @@ func workspacesParkAtTheCornerWhereMacOSRefusesSpaceCalls(hideMethod: String) {
 @Test func pausingForPermissionStandsDownAndResumes() {
     let h = Harness(config: "default_border none\n")
     let app = h.desktop.launch("Ghostty")
+    let other = h.desktop.launch("Zen")
     let a = h.desktop.open(app, "a")
+    let b = h.desktop.open(other, "b")
     h.start()
-    let alone = h.desktop.frame(of: a)
+    h.desktop.click(a)
+    h.wait(0.5)
+    #expect(h.wm.tree.focused.window?.id == a)
+    let frameA = h.desktop.frame(of: a)
 
     h.wm.isPausedForPermission = true
-    let b = h.desktop.open(app, "b", frame: CGRect(x: 50, y: 50, width: 400, height: 300))
+    let c = h.desktop.open(app, "c", frame: CGRect(x: 50, y: 50, width: 400, height: 300))
+    h.desktop.click(b)
     h.wait(1)
-    #expect(h.desktop.frame(of: a) == alone)
-    #expect(h.desktop.frame(of: b) == CGRect(x: 50, y: 50, width: 400, height: 300))
+    #expect(h.desktop.frame(of: a) == frameA)
+    #expect(h.desktop.frame(of: c) == CGRect(x: 50, y: 50, width: 400, height: 300))
+    #expect(h.wm.tree.focused.window?.id == a)
 
     h.wm.isPausedForPermission = false
     h.wait(1)
-    #expect(h.desktop.frame(of: a).width < alone.width)
+    #expect(h.desktop.frame(of: a).width < frameA.width)
+    #expect(h.wm.tree.focused.window?.id == b)
+}
+
+@Test func releaseWhilePausedForPermissionSkipsFrameWrites() {
+    let h = Harness(config: "default_border none\n")
+    h.desktop.capabilities = refusesSpaceCalls
+    let window = h.desktop.open(h.desktop.launch("Ghostty"), "a")
+    h.start()
+    h.show("2")
+    h.wait(1)
+    #expect(h.desktop.frame(of: window).origin == CGPoint(x: 1439, y: 899))
+
+    h.wm.isPausedForPermission = true
+    h.desktop.clearLog()
+    var left = false
+    h.wm.release { left = true }
+    h.wait(1)
+    #expect(left)
+    #expect(!h.desktop.log.contains { $0.hasPrefix("frame ") })
 }
 
 @Test func onlyOrdinaryDesktopsCountAsSeveral() {

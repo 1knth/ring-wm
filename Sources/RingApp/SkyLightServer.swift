@@ -45,6 +45,7 @@ final class SkyLightServer: WindowServer {
 
     func stop() {
         rn_events_stop()
+        windowManagerWindows.removeAll()
         // ring is going, so recordings end here, and their files are waited for: 40 ms each when measured.
         let ending = recordings.values.filter { $0.stream != nil }
         for recording in ending { recording.stream?.stopCapture() }
@@ -57,6 +58,8 @@ final class SkyLightServer: WindowServer {
             if event.pid != 0, event.pid == windowManagerPID() {
                 if event.windowID != 0 { windowManagerWindows.insert(event.windowID) }
                 onEvent?(.missionControlChanged)
+            } else if event.windowID != 0 {
+                windowManagerWindows.remove(event.windowID)
             }
             onEvent?(.windowAppeared(event.windowID, pid: event.pid))
         case .windowDestroy:
@@ -218,8 +221,11 @@ final class SkyLightServer: WindowServer {
         _ = rn_events_watch_windows(ids, ids.count)
     }
 
-    func cornerRadius(_ window: UInt32) -> CGFloat {
-        CGFloat(rn_window_corner_radius(window, nil))
+    func cornerRadius(_ window: UInt32) -> CGFloat? {
+        guard rn_capabilities().cornerRadii else { return CGFloat(RNFallbackCornerRadius) }
+        var reported = false
+        let radius = rn_window_corner_radius(window, &reported)
+        return reported ? CGFloat(radius) : nil
     }
 
     func window(at point: CGPoint) -> UInt32? {
@@ -260,7 +266,10 @@ final class SkyLightServer: WindowServer {
             return cachedWindowManagerPID
         }
         let pid = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.WindowManager").first?.processIdentifier ?? 0
-        cachedWindowManagerPID = pid
+        if pid != cachedWindowManagerPID {
+            cachedWindowManagerPID = pid
+            windowManagerWindows.removeAll()
+        }
         return pid
     }
 

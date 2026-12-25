@@ -794,7 +794,7 @@ final class FakeWindowServer: WindowServer {
     func assign(_ pid: Int32, toSpace space: UInt64) { desktop.assigned[pid] = space == 0 ? nil : space }
     private(set) var watched: Set<UInt32> = []
     func watch(_ windows: Set<UInt32>) { watched = windows }
-    func cornerRadius(_ window: UInt32) -> CGFloat { 10 }
+    func cornerRadius(_ window: UInt32) -> CGFloat? { 10 }
     func move(_ windows: [UInt32], toSpace space: UInt64) -> Bool { desktop.moveWindows(windows, to: space) }
     func createSpace(forDisplay key: String) -> UInt64? { desktop.createSpace(display: key) }
     func destroySpace(_ space: UInt64) -> Bool { desktop.destroySpace(space) }
