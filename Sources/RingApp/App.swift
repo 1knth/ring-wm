@@ -124,6 +124,7 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
     private let configPath: String?
     /// Started with `--replace`: a ring that is already running is asked to step aside.
     private let replace: Bool
+    private let noAutostart: Bool
     /// This ring took over from another one, which left its tree and the windows as they were.
     private var tookOver = false
     private var loaded: LoadedConfig
@@ -161,17 +162,18 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
     private var tilerCheckedAt: TimeInterval = -.infinity
     private var tilerCheckInFlight = false
 
-    init(configPath: String?, replace: Bool = false) {
+    init(configPath: String?, replace: Bool = false, noAutostart: Bool = false) {
         self.configPath = configPath
         self.replace = replace
+        self.noAutostart = noAutostart
         loaded = ConfigLoader.load(path: configPath)
     }
 
     /// Runs ring as an app. Does not return.
-    static func launch(configPath: String?, replace: Bool = false) -> Never {
+    static func launch(configPath: String?, replace: Bool = false, noAutostart: Bool = false) -> Never {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
-        let ring = Ring(configPath: configPath, replace: replace)
+        let ring = Ring(configPath: configPath, replace: replace, noAutostart: noAutostart)
         app.delegate = ring
         withExtendedLifetime(ring) { app.run() }
         exit(0)
@@ -276,7 +278,7 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         refreshTilerWarning()
         scheduleUpdateCheck(after: 10)
 
-        let restarted = !initial || ProcessInfo.processInfo.environment[Self.restartMarker] != nil || tookOver
+        let restarted = !initial || noAutostart || ProcessInfo.processInfo.environment[Self.restartMarker] != nil || tookOver
         unsetenv(Self.restartMarker)
         for entry in loaded.config.exec where entry.always || !restarted { Exec.spawn(entry.command) }
         Log.info("ready: socket \(ipc.path)")
@@ -677,18 +679,71 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         exit(0)
     }
 
-    /// Starts this same binary again in place. The tree is on disk and the windows stay where they are, so
-    /// nothing on screen moves.
+    static func relaunchArguments(
+        oldPID: pid_t,
+        bundleURL: URL?,
+        executablePath: String,
+        configPath: String?,
+        verbose: Bool
+    ) -> [String] {
+        var forward: [String] = []
+        if let configPath { forward += ["-c", configPath] }
+        if verbose { forward.append("-V") }
+        forward.append("-a")
+
+        if let resolved = bundleURL?.resolvingSymlinksInPath(), resolved.pathExtension == "app" {
+            let script = """
+                trap '' HUP
+                old_pid="$1"
+                target="$2"
+                shift 2
+                i=0
+                while kill -0 "$old_pid" 2>/dev/null && [ "$i" -lt 100 ]; do
+                  sleep 0.05
+                  i=$((i + 1))
+                done
+                /usr/bin/open -n -g "$target" --args "$@"
+                """
+            return ["-c", script, "ring-restart", String(oldPID), resolved.path] + forward
+        }
+
+        let script = """
+            trap '' HUP
+            old_pid="$1"
+            exe="$2"
+            shift 2
+            i=0
+            while kill -0 "$old_pid" 2>/dev/null && [ "$i" -lt 100 ]; do
+              sleep 0.05
+              i=$((i + 1))
+            done
+            \(restartMarker)=1 exec "$exe" "$@"
+            """
+        return ["-c", script, "ring-restart", String(oldPID), executablePath] + forward
+    }
+
     private func restart() {
         Log.info("restarting")
         handOver(change: "restart")
-        setenv(Self.restartMarker, "1", 1)
-        let path = Bundle.main.executablePath ?? CommandLine.arguments[0]
-        var arguments = CommandLine.arguments.map { strdup($0) }
-        arguments.append(nil)
-        execv(path, arguments)
-        Log.error("restart failed: \(String(cString: strerror(errno)))")
-        exit(1)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = Self.relaunchArguments(
+            oldPID: getpid(),
+            bundleURL: Bundle.main.bundleURL,
+            executablePath: Bundle.main.executablePath ?? CommandLine.arguments[0],
+            configPath: configPath,
+            verbose: Log.verbose
+        )
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+            exit(0)
+        } catch {
+            Log.error("restart failed: \(error.localizedDescription)")
+            exit(1)
+        }
     }
 
     // MARK: The menu bar item

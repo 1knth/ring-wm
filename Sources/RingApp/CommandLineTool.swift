@@ -24,6 +24,7 @@ public enum CommandLineTool {
         var configPath: String?
         var check = false
         var replace = false
+        var noAutostart = false
 
         // Options that go with starting ring or checking a config.
         while let first = arguments.first {
@@ -40,7 +41,7 @@ public enum CommandLineTool {
                 replace = true
                 arguments.removeFirst()
             } else if first == "-a" {
-                // i3's "no autostart"; accepted, ring's exec lines are few.
+                noAutostart = true
                 arguments.removeFirst()
             } else {
                 break
@@ -49,7 +50,7 @@ public enum CommandLineTool {
         if check { return checkConfig(configPath) }
 
         guard let verb = arguments.first else {
-            Ring.launch(configPath: configPath, replace: replace)
+            Ring.launch(configPath: configPath, replace: replace, noAutostart: noAutostart)
         }
         let rest = Array(arguments.dropFirst())
         switch verb {
