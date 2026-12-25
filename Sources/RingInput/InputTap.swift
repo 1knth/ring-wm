@@ -211,7 +211,7 @@ public final class InputTap {
     private var pendingDragMove: Int?
     private var drainScheduled = false
     private let ownProcessID = Int64(getpid())
-    private let tap: EventTap
+    let tap: EventTap
 
     /// Lets the tap's handler reach the `InputTap` without keeping it alive.
     private final class Relay {
@@ -226,6 +226,9 @@ public final class InputTap {
         self.environment = environment
         tap = EventTap(mode: mode, events: Self.tappedEvents) { type, event in
             relay.target?.handle(type, event) ?? false
+        }
+        tap.onStopped = {
+            relay.target?.stop()
         }
         relay.target = self
     }

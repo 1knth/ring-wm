@@ -26,32 +26,34 @@ double rn_window_corner_radius(uint32_t windowID, bool *reported)
     if (!windowID || !f->SLSWindowIteratorGetCornerRadii || !rn_capabilities().windowQuery) {
         return RNFallbackCornerRadius;
     }
-    int32_t cid = rn_main_connection();
-    CFArrayRef windows = rn_create_window_array(&windowID, 1);
-    if (!windows) return RNFallbackCornerRadius;
-    CFTypeRef query = f->SLSWindowQueryWindows(cid, windows, 1);
-    CFRelease(windows);
-    if (!query) return RNFallbackCornerRadius;
-    CFTypeRef iterator = f->SLSWindowQueryResultCopyWindows(query);
-    double radius = RNFallbackCornerRadius;
-    if (iterator && f->SLSWindowIteratorAdvance(iterator)) {
-        CFArrayRef radii = f->SLSWindowIteratorGetCornerRadii(iterator);
-        if (radii) {
-            if (CFGetTypeID(radii) == CFArrayGetTypeID() && CFArrayGetCount(radii) > 0) {
-                CFTypeRef first = CFArrayGetValueAtIndex(radii, 0);
-                double value = 0;
-                if (first && CFGetTypeID(first) == CFNumberGetTypeID()
-                    && CFNumberGetValue(first, kCFNumberDoubleType, &value)) {
-                    radius = value;
-                    if (reported) *reported = true;
+    @autoreleasepool {
+        int32_t cid = rn_main_connection();
+        CFArrayRef windows = rn_create_window_array(&windowID, 1);
+        if (!windows) return RNFallbackCornerRadius;
+        CFTypeRef query = f->SLSWindowQueryWindows(cid, windows, 1);
+        CFRelease(windows);
+        if (!query) return RNFallbackCornerRadius;
+        CFTypeRef iterator = f->SLSWindowQueryResultCopyWindows(query);
+        double radius = RNFallbackCornerRadius;
+        if (iterator && f->SLSWindowIteratorAdvance(iterator)) {
+            CFArrayRef radii = f->SLSWindowIteratorGetCornerRadii(iterator);
+            if (radii) {
+                if (CFGetTypeID(radii) == CFArrayGetTypeID() && CFArrayGetCount(radii) > 0) {
+                    CFTypeRef first = CFArrayGetValueAtIndex(radii, 0);
+                    double value = 0;
+                    if (first && CFGetTypeID(first) == CFNumberGetTypeID()
+                        && CFNumberGetValue(first, kCFNumberDoubleType, &value)) {
+                        radius = value;
+                        if (reported) *reported = true;
+                    }
                 }
+                CFRelease(radii);
             }
-            CFRelease(radii);
         }
+        if (iterator) CFRelease(iterator);
+        CFRelease(query);
+        return radius;
     }
-    if (iterator) CFRelease(iterator);
-    CFRelease(query);
-    return radius;
 }
 
 static void derive(RNWindowInfo *info)

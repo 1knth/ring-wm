@@ -38,6 +38,16 @@ final class AXBridge: Accessibility {
         MainActor.assumeIsolated { registry.remove(pid) }
     }
 
+    func retryFailedObservers() {
+        let failed = Array(observingRetries.keys)
+        observingRetries.removeAll()
+        MainActor.assumeIsolated {
+            for pid in failed {
+                registry.existingApplication(for: pid)?.retryObserving()
+            }
+        }
+    }
+
     // MARK: Events
 
     private func handle(_ event: AXEvent) {

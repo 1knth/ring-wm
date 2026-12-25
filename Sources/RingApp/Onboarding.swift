@@ -58,9 +58,7 @@ final class Onboarding: NSObject {
 
 
                 """
-            : setting == "Accessibility"
-                ? "Turn ring on under Privacy & Security, Accessibility (Device Control and Data Access on macOS 27). "
-                : "Turn ring on under Privacy & Security, \(setting). "
+            : "Turn ring on under Privacy & Security, \(setting). "
         show(title: "ring needs \(setting)",
              text: "ring arranges windows and reads its key bindings through the Accessibility API. "
                  + steps + "This window closes by itself once it is allowed.",

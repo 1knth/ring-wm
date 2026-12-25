@@ -6,6 +6,7 @@ import Testing
 // These run against the live session, so they run one at a time and each leaves the Spaces as it found them.
 @Suite(.serialized) struct LiveSessionTests {
     let macOSMajor = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
+    var hasCornerRadii: Bool { macOSMajor >= 16 }
 
     @Test func capabilitiesResolve() {
         let capabilities = rn_capabilities()
@@ -23,14 +24,14 @@ import Testing
         #expect(capabilities.windowAtPoint)
         #expect(capabilities.axWindowID)
         #expect(capabilities.axRemoteToken)
-        #expect(capabilities.cornerRadii == (macOSMajor >= 26))
+        #expect(capabilities.cornerRadii == hasCornerRadii)
         #expect(rn_main_connection() != 0)
 
         let count = rn_missing_symbols(nil, 0)
         var names = [UnsafePointer<CChar>?](repeating: nil, count: count)
         #expect(rn_missing_symbols(&names, count) == count)
         let missing = names.compactMap { $0.map { String(cString: $0) } }
-        #expect(missing == (macOSMajor >= 26 ? [] : ["SLSWindowIteratorGetCornerRadii"]))
+        #expect(missing == (hasCornerRadii ? [] : ["SLSWindowIteratorGetCornerRadii"]))
     }
 
     @Test func symbolLookup() {
@@ -106,7 +107,7 @@ import Testing
         #expect(!info.isMinimized && !info.isAppHidden && !info.isOrderedOut && !info.isInactiveTab)
         var radiusReported = false
         let radius = rn_window_corner_radius(wid, &radiusReported)
-        if macOSMajor < 26 {
+        if !hasCornerRadii {
             #expect(radius == RNFallbackCornerRadius)
             #expect(!radiusReported)
         } else {

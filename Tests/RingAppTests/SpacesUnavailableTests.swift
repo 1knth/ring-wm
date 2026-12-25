@@ -134,6 +134,7 @@ func workspacesParkAtTheCornerWhereMacOSRefusesSpaceCalls(hideMethod: String) {
     let frameA = h.desktop.frame(of: a)
 
     h.wm.isPausedForPermission = true
+    #expect(h.overlays.isHidden)
     let c = h.desktop.open(app, "c", frame: CGRect(x: 50, y: 50, width: 400, height: 300))
     h.desktop.click(b)
     h.wait(1)
@@ -142,6 +143,7 @@ func workspacesParkAtTheCornerWhereMacOSRefusesSpaceCalls(hideMethod: String) {
     #expect(h.wm.tree.focused.window?.id == a)
 
     h.wm.isPausedForPermission = false
+    #expect(!h.overlays.isHidden)
     h.wait(1)
     #expect(h.desktop.frame(of: a).width < frameA.width)
     #expect(h.wm.tree.focused.window?.id == b)
@@ -163,6 +165,93 @@ func workspacesParkAtTheCornerWhereMacOSRefusesSpaceCalls(hideMethod: String) {
     h.wait(1)
     #expect(left)
     #expect(!h.desktop.log.contains { $0.hasPrefix("frame ") })
+}
+
+@Test func releaseRestoreFramesOverridesStalePauseState() {
+    let h = Harness(config: "default_border none\n")
+    h.desktop.capabilities = refusesSpaceCalls
+    let window = h.desktop.open(h.desktop.launch("Ghostty"), "a")
+    h.start()
+    let shown = h.desktop.frame(of: window)
+    h.show("2")
+    h.wait(1)
+    #expect(h.desktop.frame(of: window).origin == CGPoint(x: 1439, y: 899))
+
+    h.wm.isPausedForPermission = true
+    var left = false
+    h.wm.release(restoreFrames: true) { left = true }
+    h.wait(1)
+    #expect(left)
+    #expect(h.desktop.frame(of: window) == shown)
+}
+
+@Test func cornerParkedFloatingWindowKeepsTreeFrameAcrossForeignFrameChanges() {
+    let h = Harness(config: "default_border none\n")
+    h.desktop.capabilities = refusesSpaceCalls
+    let app = h.desktop.launch("Ghostty")
+    let floating = h.desktop.open(app, "floating", frame: CGRect(x: 200, y: 150, width: 500, height: 400)) {
+        $0.resizable = false
+    }
+    h.start()
+    let shown = h.desktop.frame(of: floating)
+
+    h.show("2")
+    h.wait(1)
+    #expect(h.desktop.frame(of: floating).origin == CGPoint(x: 1439, y: 899))
+
+    h.desktop.setFrame(floating, CGRect(x: 1439, y: 860, width: 500, height: 400))
+    h.wm.frameChanged(floating)
+    h.wait(0.5)
+
+    h.show("1")
+    h.wait(1)
+    #expect(h.desktop.frame(of: floating) == shown)
+}
+
+@Test func statelessRecoveryRescuesRuleFloatedAndLaterFloatedWindows() {
+    let config = "default_border none\nfor_window [title=\"^settings$\"] floating enable\n"
+    let crashed = Harness(config: config)
+    crashed.desktop.capabilities = refusesSpaceCalls
+    let app = crashed.desktop.launch("Ghostty")
+    let tiled = crashed.desktop.open(app, "tiled")
+    let ruleFloated = crashed.desktop.open(app, "settings", frame: CGRect(x: 200, y: 150, width: 500, height: 400))
+    crashed.start()
+    crashed.show("2")
+    crashed.wait(1)
+    #expect(crashed.desktop.frame(of: tiled).origin == CGPoint(x: 1439, y: 899))
+    #expect(crashed.desktop.frame(of: ruleFloated).origin == CGPoint(x: 1439, y: 899))
+    crashed.wm.stop()
+
+    let reopened = Harness(continuing: crashed, config: config)
+    reopened.start()
+    reopened.wait(1)
+    let screen = reopened.desktop.displays[0].frame
+    #expect(screen.contains(reopened.desktop.frame(of: ruleFloated)))
+    #expect(screen.contains(reopened.desktop.frame(of: tiled)))
+
+    reopened.desktop.click(tiled)
+    reopened.wait(0.5)
+    #expect(reopened.run("floating toggle"))
+    reopened.wait(0.5)
+    #expect(screen.contains(reopened.desktop.frame(of: tiled)))
+}
+
+@Test func startingPausedPreservesStartupUntilPermissionReturns() {
+    let h = Harness(config: "default_border none\n")
+    let app = h.desktop.launch("Ghostty")
+    let window = h.desktop.open(app, "a")
+    h.wm.isPausedForPermission = true
+    h.wm.start()
+    h.wait(5)
+    #expect(h.wm.isStartingUp)
+    #expect(h.overlays.isHidden)
+    #expect(h.wm.tree.con(window: window) == nil)
+
+    h.wm.isPausedForPermission = false
+    h.wait(1)
+    #expect(!h.wm.isStartingUp)
+    #expect(!h.overlays.isHidden)
+    #expect(h.wm.tree.con(window: window) != nil)
 }
 
 @Test func onlyOrdinaryDesktopsCountAsSeveral() {

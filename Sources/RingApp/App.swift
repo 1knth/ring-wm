@@ -257,7 +257,8 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         }
         if !server.start() { Log.warn("WindowServer notifications are not available; windows are found by looking only") }
         if wm.usesSpaces { watchdog = WatchdogClient(statePath: stateFile.url.path, stages: wm.stages) }
-        wm.start(restored: initial ? restoredState() : nil)
+        wm.isPausedForPermission = !accessibility.isTrusted
+        wm.start(restored: restoredState())
         watchdog?.update(stages: wm.stages)
         keepTap()
         watchTheSystem()
@@ -366,6 +367,7 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
             }
         } else {
             let wasPaused = wm.isPausedForPermission
+            if wasPaused { accessibility.retryFailedObservers() }
             wm.isPausedForPermission = false
             if input.isRunning, !input.isEnabled { input.stop() }
             if !input.isRunning, input.start() {
@@ -592,7 +594,8 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         }
         runState = .stopping
         statusItem?.refresh()
-        if accessibility.isTrusted {
+        let trusted = accessibility.isTrusted
+        if trusted {
             saveQueue.sync { self.stateFile.remove() }
         } else {
             save()
@@ -601,7 +604,7 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         overlays.removeAll()
         server.stop()
         ipc.stop()
-        wm.release { [unowned self] in
+        wm.release(restoreFrames: trusted) { [unowned self] in
             self.watchdog?.disarm()
             self.watchdog = nil
             self.accessibility.stop()
@@ -733,17 +736,21 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
     private func warnings() -> [String] {
         let now = scheduler.now
         if now - tilerCheckedAt >= 10 { refreshTilerWarning() }
-        if let checked = checkedWarnings, now - checked.at < 10 { return checked.warnings }
-        var warnings: [String] = []
-        let suffix = AXRegistry.grantsPerApp ? " for all apps" : ""
-        if !accessibility.isTrusted { warnings.append("\(AXRegistry.settingName) is not granted\(suffix): ring cannot move windows") }
-        if !input.isRunning { warnings.append("Key bindings are off until \(AXRegistry.settingName) is granted\(suffix)") }
+        var warnings: [String]
+        if let checked = checkedWarnings, now - checked.at < 10 {
+            warnings = checked.warnings
+        } else {
+            warnings = []
+            let suffix = AXRegistry.grantsPerApp ? " for all apps" : ""
+            if !accessibility.isTrusted { warnings.append("\(AXRegistry.settingName) is not granted\(suffix): ring cannot move windows") }
+            if !input.isRunning { warnings.append("Key bindings are off until \(AXRegistry.settingName) is granted\(suffix)") }
+            if input.isSecureInput { warnings.append("A password field has the keyboard: key bindings are off for now") }
+            if let tilers = cachedTilerWarning { warnings.append(tilers) }
+            checkedWarnings = (now, warnings)
+        }
         if !wm.usesSpaces, wm.displaySpaces.contains(where: \.hasSeveralDesktops) {
             warnings.append(WindowManager.severalDesktopsWarning)
         }
-        if input.isSecureInput { warnings.append("A password field has the keyboard: key bindings are off for now") }
-        if let tilers = cachedTilerWarning { warnings.append(tilers) }
-        checkedWarnings = (now, warnings)
         return warnings
     }
 

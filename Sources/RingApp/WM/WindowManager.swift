@@ -87,6 +87,7 @@ final class WindowManager {
     var dockStages: Set<String> = []
     /// The Space every managed window belongs on, as of the last commit.
     var wantedSpaces: [UInt32: UInt64] = [:]
+    var cornerParked: Set<UInt32> = []
     /// Where each of ring's own border and title bar windows is. See `placeOverlays`.
     var overlayPlaces: [UInt32: OverlayPlace] = [:]
     /// The look that follows a border being put up or moved, and how many of them came one after the other
@@ -122,14 +123,14 @@ final class WindowManager {
     var isPausedForPermission = false {
         didSet {
             guard isRunning, oldValue != isPausedForPermission else { return }
+            updateOverlayVisibility()
             if isPausedForPermission {
                 focusGeneration += 1
                 focusRecheck?.cancel()
                 focusRecheck = nil
                 inFlightFocusPID = nil
             } else {
-                look()
-                scheduleFocusCheck()
+                resumeAfterPermission()
             }
         }
     }
@@ -251,6 +252,7 @@ final class WindowManager {
         bindingProblems = input.load(config)
         input.reportsPointerMoves = config.focusFollowsMouse
         isMissionControlActive = server.isMissionControlShowing
+        updateOverlayVisibility()
 
         syncOutputs()
         refreshSpaces()
@@ -270,7 +272,7 @@ final class WindowManager {
     /// has listed the windows there is nothing to start with, and what starts later is not an import.
     private func startupTimedOut() {
         guard isRunning, isStartingUp else { return }
-        if unread.contains(.windows) {
+        if isPausedForPermission || unread.contains(.windows) {
             startupDeadline = scheduler.after(1) { [weak self] in self?.startupTimedOut() }
             return
         }
@@ -282,6 +284,7 @@ final class WindowManager {
     func stop() {
         guard isRunning else { return }
         isRunning = false
+        cornerParked.removeAll()
         startupDeadline?.cancel()
         tabDeadline?.cancel()
         verification?.cancel()
@@ -357,7 +360,7 @@ final class WindowManager {
             return
         }
         isMissionControlActive = showing
-        overlays.setHidden(showing)
+        updateOverlayVisibility()
         if showing {
             watchForMissionControlClosing()
         } else {
@@ -371,6 +374,10 @@ final class WindowManager {
 
     private func watchForMissionControlClosing() {
         missionControlCheck = scheduler.after(0.25) { [weak self] in self?.checkMissionControl() }
+    }
+
+    private func updateOverlayVisibility() {
+        overlays.setHidden(isPausedForPermission || isMissionControlActive)
     }
 
     /// Notes whether WindowServer answered a question. No answer says nothing about what was asked: whoever

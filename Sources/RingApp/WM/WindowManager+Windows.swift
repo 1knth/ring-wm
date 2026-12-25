@@ -193,6 +193,7 @@ extension WindowManager {
     }
 
     private func describe(_ record: WindowRecord) {
+        guard isRunning, !isPausedForPermission else { return }
         record.stage = .describing
         record.generation += 1
         let generation = record.generation
@@ -206,7 +207,7 @@ extension WindowManager {
     }
 
     private func handleDescribed(_ id: UInt32, generation: Int, description: WindowDescription?) {
-        guard isRunning, let record = records[id], record.stage == .describing,
+        guard isRunning, !isPausedForPermission, let record = records[id], record.stage == .describing,
               record.generation == generation else { return }
         guard let description else {
             record.describeAttempts = bringOnScreenIfStranded(record) ? 0 : record.describeAttempts + 1
@@ -258,6 +259,7 @@ extension WindowManager {
     }
 
     private func reacquaint(_ record: WindowRecord, attempt: Int = 0) {
+        guard isRunning, !isPausedForPermission else { return }
         let id = record.id
         let checkFullscreen = !WindowClassifier.titleBarOptional.contains(record.bundleID)
         apps.describe([id], pid: record.pid, checkFullscreenButton: checkFullscreen) { [weak self] descriptions in
@@ -266,11 +268,11 @@ extension WindowManager {
     }
 
     private func handleReacquainted(_ id: UInt32, description: WindowDescription?, attempt: Int) {
-        guard isRunning, let record = records[id], record.stage == .managed else { return }
+        guard isRunning, !isPausedForPermission, let record = records[id], record.stage == .managed else { return }
         guard let description else {
             guard attempt < 8 else { return }
             scheduler.after(min(0.5 * Double(1 << attempt), 30)) { [weak self] in
-                guard let self, let record = self.records[id], record.stage == .managed else { return }
+                guard let self, let record = self.records[id], record.stage == .managed, record.description == nil else { return }
                 self.reacquaint(record, attempt: attempt + 1)
             }
             return
@@ -349,7 +351,7 @@ extension WindowManager {
             // Only a window with a tab bar can be a tab. Most windows that open at another's frame have none
             // and need not wait.
             apps.isTabbed(id, pid: record.pid) { [weak self] tabbed in
-                guard let self, self.isRunning, !tabbed, let record = self.records[id], record.stage == .held,
+                guard let self, self.isRunning, !self.isPausedForPermission, !tabbed, let record = self.records[id], record.stage == .held,
                       self.tabs.release(id) else { return }
                 self.manage(record, hint: nil)
                 self.scheduleCommit()
@@ -398,13 +400,8 @@ extension WindowManager {
         let denied = isAgents || !returning && config.deniesFocus(to: candidate, focused: focused)
             && tree.focusedWorkspace.map { !$0.nodes.isEmpty || !$0.floatingNodes.isEmpty } == true
         let takesFocus = !isStartingUp && hint?.hadFocus != false && server.frontPID() == record.pid && !denied
-        let geometry: CGRect
-        if isStartingUp, record.floats {
-            let screens = tree.outputs.compactMap(\.output).map { ScreenArea(frame: $0.frame, visibleFrame: $0.visibleFrame) }
-            geometry = Placement.rescueFloatingFrame(record.facts.frame, on: screens)
-        } else {
-            geometry = record.facts.frame
-        }
+        let screens = tree.outputs.compactMap(\.output).map { ScreenArea(frame: $0.frame, visibleFrame: $0.visibleFrame) }
+        let geometry = Placement.rescueFloatingFrame(record.facts.frame, on: screens)
         guard let con = treeManage(info, geometry: geometry, floating: record.floats, workspace: workspace,
                                    output: output, hint: hint, atEnd: isStartingUp, focus: takesFocus) else {
             Log.warn("window \(record.id) of \(record.appName) could not be placed in the tree")
@@ -526,6 +523,22 @@ extension WindowManager {
     private func leaveTree(_ con: Con, window: UInt32) {
         noteLeaving(con, window: window)
         treeUnmanage(con)
+    }
+
+    func resumeAfterPermission() {
+        var reacquaint: [WindowRecord] = []
+        for record in records.values {
+            if record.stage == .describing {
+                record.stage = .dormant
+                record.describeAttempts = 0
+            } else if record.stage == .managed, record.description == nil {
+                reacquaint.append(record)
+            }
+        }
+        reacquaintBatch(reacquaint)
+        scheduleTabDeadline()
+        look()
+        scheduleFocusCheck()
     }
 
     // MARK: Tabs

@@ -83,23 +83,30 @@ public enum Placement {
     public static func parkedOrigin(size: CGSize, on screen: ScreenArea, screens: [ScreenArea] = []) -> CGPoint {
         let ordered = [screen] + screens.filter { $0 != screen }
         var best: CGPoint?
-        var least = CGFloat.infinity
+        var least = (actual: CGFloat.infinity, clamped: CGFloat.infinity)
         for display in ordered {
             let area = display.area
             let others = ordered.filter { $0 != display }.map(\.frame)
+            let headroom = min(CGFloat(64), area.height)
             let candidates = [
                 CGPoint(x: area.maxX - 1, y: area.maxY - 1),
                 CGPoint(x: area.minX + 1 - size.width, y: area.maxY - 1),
             ]
             for candidate in candidates {
                 let window = CGRect(origin: candidate, size: size)
-                let exposed = others.reduce(CGFloat(0)) { total, other in
+                let clamped = CGRect(x: candidate.x, y: candidate.y - headroom, width: size.width, height: size.height + headroom)
+                var actualExposed: CGFloat = 0
+                var clampedExposed: CGFloat = 0
+                for other in others {
                     let overlap = other.intersection(window)
-                    return overlap.isNull || overlap.isEmpty ? total : total + overlap.width * overlap.height
+                    if !overlap.isEmpty { actualExposed += overlap.width * overlap.height }
+                    let clampedOverlap = other.intersection(clamped)
+                    if !clampedOverlap.isEmpty { clampedExposed += clampedOverlap.width * clampedOverlap.height }
                 }
-                if exposed == 0 { return candidate }
-                if exposed < least {
-                    least = exposed
+                if clampedExposed == 0 { return candidate }
+                let score = (actual: actualExposed, clamped: clampedExposed)
+                if score < least {
+                    least = score
                     best = candidate
                 }
             }
@@ -115,7 +122,9 @@ public enum Placement {
             return !overlap.isNull && overlap.width > 8 && overlap.height > 8
         }
         guard !onScreen else { return frame }
-        let area = areas.first { !$0.intersection(frame).isNull } ?? areas[0]
+        let area = areas.first { !$0.intersection(frame).isEmpty }
+            ?? screens.first { !$0.frame.intersection(frame).isEmpty }?.area
+            ?? areas[0]
         let width = min(frame.width, area.width)
         let height = min(frame.height, area.height)
         let x = min(max(frame.minX, area.minX), area.maxX - width)

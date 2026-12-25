@@ -255,7 +255,7 @@ extension WindowManager {
         tidying = scheduler.after(1) { [weak self] in
             guard let self else { return }
             self.tidying = nil
-            if self.isRunning { self.tidySpaces() }
+            if self.isRunning, !self.isPausedForPermission { self.tidySpaces() }
         }
     }
 
@@ -303,13 +303,13 @@ extension WindowManager {
     /// every app has answered its frame write, so that the process can end without cutting anything off.
     /// After `limit` what is left is asked for once more, whatever state it is in, and `done` is called
     /// anyway: an app that hangs does not keep ring from leaving.
-    func release(limit: TimeInterval = 1.5, done: @escaping () -> Void) {
+    func release(limit: TimeInterval = 1.5, restoreFrames: Bool? = nil, done: @escaping () -> Void) {
         guard isRunning else { return done() }
         stop()
         let dockKnowsStages = usesSpaces && !stages.created.isEmpty && server.dockPID().flatMap(processStart) != stages.dockStartedAt
         var state = Release(done: done, dockKnowsStages: dockKnowsStages, deadline: scheduler.now + limit)
         // A window parked at a corner goes back to its place in the layout.
-        if !isPausedForPermission {
+        if restoreFrames ?? !isPausedForPermission {
             for id in records.keys.sorted() {
                 guard let record = records[id], record.stage == .managed, tree.con(window: id) != nil,
                       let frame = lastRender?.placement(of: id)?.frame, ledger.requested(id) != frame else { continue }

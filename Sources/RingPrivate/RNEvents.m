@@ -252,7 +252,7 @@ static pid_t owner_running_pid(const RNMissionControlOwner *owner)
     return app ? app.processIdentifier : 0;
 }
 
-static int32_t owner_connection(RNMissionControlOwner *owner, bool refresh)
+static int32_t owner_connection(RNMissionControlOwner *owner, bool refresh, pid_t *outPID)
 {
     os_unfair_lock_lock(&ownerCacheLock);
     pid_t pid = owner->pid;
@@ -260,6 +260,7 @@ static int32_t owner_connection(RNMissionControlOwner *owner, bool refresh)
     os_unfair_lock_unlock(&ownerCacheLock);
 
     if (!refresh && pid > 0 && conn != 0 && kill(pid, 0) == 0) {
+        if (outPID) *outPID = pid;
         return conn;
     }
 
@@ -271,6 +272,7 @@ static int32_t owner_connection(RNMissionControlOwner *owner, bool refresh)
     owner->pid = pid;
     owner->connection = conn;
     os_unfair_lock_unlock(&ownerCacheLock);
+    if (outPID) *outPID = pid;
     return conn;
 }
 
@@ -321,13 +323,16 @@ static bool owner_shows(RNMissionControlOwner *owner)
 {
     const RNOptionalFunctions *opt = rn_opt_fn();
     int32_t cid = rn_main_connection();
+    pid_t pid = 0;
+    bool havePID = false;
     if (cid && opt->SLSGetOnScreenWindowCount && opt->SLSGetOnScreenWindowList && opt->SLSGetWindowLevel) {
-        int32_t conn = owner_connection(owner, false);
+        int32_t conn = owner_connection(owner, false, &pid);
+        havePID = true;
         if (conn) {
             bool ok = false;
             bool showing = owner_shows_fast(owner, cid, conn, opt, &ok);
             if (ok) return showing;
-            conn = owner_connection(owner, true);
+            conn = owner_connection(owner, true, &pid);
             if (conn) {
                 showing = owner_shows_fast(owner, cid, conn, opt, &ok);
                 if (ok) return showing;
@@ -336,15 +341,21 @@ static bool owner_shows(RNMissionControlOwner *owner)
     }
 
     @autoreleasepool {
-        pid_t pid = owner_running_pid(owner);
+        if (!havePID) pid = owner_running_pid(owner);
         if (!pid) return false;
         NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID));
         for (NSDictionary *window in windows) {
             if ([window[(__bridge NSString *)kCGWindowOwnerPID] intValue] != pid) continue;
             if ([window[(__bridge NSString *)kCGWindowLayer] intValue] != owner->windowLevel) continue;
-            CGRect frame = CGRectNull;
-            CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)window[(__bridge NSString *)kCGWindowBounds], &frame);
-            if (owner->coversDisplay && !is_display_sized(frame.size)) continue;
+            if (owner->coversDisplay) {
+                CFTypeRef bounds = (__bridge CFTypeRef)window[(__bridge NSString *)kCGWindowBounds];
+                CGRect frame = CGRectNull;
+                if (!bounds || CFGetTypeID(bounds) != CFDictionaryGetTypeID()
+                    || !CGRectMakeWithDictionaryRepresentation((CFDictionaryRef)bounds, &frame)
+                    || !is_display_sized(frame.size)) {
+                    continue;
+                }
+            }
             return true;
         }
         return false;

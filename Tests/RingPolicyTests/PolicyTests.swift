@@ -696,6 +696,10 @@ private func target(_ id: UInt32, visible: Bool, space: UInt64?, screen: ScreenA
     #expect(Placement.parkedOrigin(size: size, on: screenA, screens: [screenA, right]) == CGPoint(x: -699, y: 899))
     #expect(Placement.parkedOrigin(size: size, on: screenA, screens: [screenA, right, left]) == CGPoint(x: 3359, y: 1079))
     #expect(Placement.parkedOrigin(size: size, on: screenA, screens: [screenA, below]) == CGPoint(x: 1439, y: 1799))
+
+    let tallLeft = ScreenArea(frame: CGRect(x: -1920, y: 0, width: 1920, height: 1080))
+    let shorterRight = ScreenArea(frame: CGRect(x: 0, y: 0, width: 1440, height: 1060))
+    #expect(Placement.parkedOrigin(size: size, on: tallLeft, screens: [tallLeft, shorterRight]) == CGPoint(x: -2619, y: 1079))
 }
 
 @Test func rescueFloatingFramePullsCornerParkedWindowsBackOnScreen() {
@@ -709,4 +713,9 @@ private func target(_ id: UInt32, visible: Bool, space: UInt64?, screen: ScreenA
 
     let yClamped = CGRect(x: 1439, y: 860, width: 500, height: 400)
     #expect(Placement.rescueFloatingFrame(yClamped, on: [screen]) == CGRect(x: 940, y: 500, width: 500, height: 400))
+
+    let right = ScreenArea(frame: CGRect(x: 1440, y: 0, width: 1920, height: 1080),
+                           visibleFrame: CGRect(x: 1440, y: 25, width: 1920, height: 1055))
+    let touchingFirstEdge = CGRect(x: 1440, y: 1079, width: 500, height: 400)
+    #expect(Placement.rescueFloatingFrame(touchingFirstEdge, on: [screen, right]) == CGRect(x: 1440, y: 680, width: 500, height: 400))
 }

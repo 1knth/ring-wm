@@ -88,6 +88,7 @@ extension WindowManager {
         directAgents()
         let orderedScreens = result.outputs.map { ScreenArea(frame: $0.frame, visibleFrame: $0.visibleFrame) }
         let plan = Placement.plan(targets: targets, spaces: spaces, screens: orderedScreens)
+        cornerParked = plan.parked
 
         // Spaces first: a window that goes off screen leaves at once, and one that comes on screen already has
         // its frame, because hidden workspaces are laid out too.
@@ -162,7 +163,7 @@ extension WindowManager {
             let radius: (UInt32) -> CGFloat = { [weak self] window in
                 guard let self, let record = self.records[window] else { return 0 }
                 if let radius = record.cornerRadius { return radius }
-                if let radius = record.facts.cornerRadius ?? self.server.cornerRadius(window) {
+                if let radius = self.server.cornerRadius(window) {
                     record.cornerRadius = radius
                     return radius
                 }
@@ -358,11 +359,11 @@ extension WindowManager {
         }
     }
 
-    /// An app moved or resized its own window. A floating window may: its new frame goes into the tree. A tiled
-    /// one is put back, unless the app keeps insisting.
     private func movedByItself(_ record: WindowRecord, to frame: CGRect) {
         guard let con = tree.con(window: record.id) else { return }
-        if con.isInsideFloating {
+        let canAdoptFloating = con.isInsideFloating && !cornerParked.contains(record.id)
+            && (usesSpaces || lastRender?.placement(of: record.id)?.isVisible == true)
+        if canAdoptFloating {
             floatingWindow(con, record, movedTo: frame)
         } else if ledger.reassert(record.id, foreign: frame, now: scheduler.now), let wanted = ledger.requested(record.id) {
             Log.debug("window \(record.id) was moved to \(frame) without ring; putting it back at \(wanted)")
@@ -467,7 +468,7 @@ extension WindowManager {
     }
 
     func modifierDragMoved(to point: CGPoint) {
-        guard let drag = modifierDrag, let record = records[drag.window], record.stage == .managed else { return }
+        guard !isPausedForPermission, let drag = modifierDrag, let record = records[drag.window], record.stage == .managed else { return }
         var frame = drag.original
         let dx = point.x - drag.start.x, dy = point.y - drag.start.y
         switch drag.kind {
