@@ -87,6 +87,7 @@ start_at_login yes
 #   stage  - per-workspace native Spaces
 #   space  - one hidden Space for all inactive workspaces
 #   corner - park hidden windows at a screen corner (no private Space APIs)
+# macOS 27.3 and later refuse the private Space calls, so every method parks at the corner there.
 hide_method auto
 
 # Reserve screen edges for custom status bars (e.g. SketchyBar).

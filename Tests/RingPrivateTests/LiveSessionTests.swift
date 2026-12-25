@@ -1,4 +1,5 @@
 import AppKit
+import RingAX
 import RingPrivate
 import Testing
 
@@ -8,12 +9,13 @@ import Testing
 
     @Test func capabilitiesResolve() {
         let capabilities = rn_capabilities()
+        let bridgeAcceptsOperations = !AXRegistry.grantsPerApp
         #expect(capabilities.connection)
         #expect(capabilities.spaces)
         #expect(capabilities.windowQuery)
-        #expect(capabilities.bridgedMove)
-        #expect(capabilities.spaceCreate)
-        #expect(capabilities.spaceDestroy)
+        #expect(capabilities.bridgedMove == bridgeAcceptsOperations)
+        #expect(capabilities.spaceCreate == bridgeAcceptsOperations)
+        #expect(capabilities.spaceDestroy == bridgeAcceptsOperations)
         #expect(capabilities.notifyProcs)
         #expect(capabilities.connectionNotifyProcs)
         #expect(capabilities.focus)
@@ -168,7 +170,7 @@ import Testing
         #expect(pump(until: { DesktopSnapshot.now() == start }, timeout: 2), "\(DesktopSnapshot.now()) vs \(start)")
     }
 
-    @Test @MainActor func bridgedMoveRoundTrip() async throws {
+    @Test(.enabled(if: rn_capabilities().bridgedMove)) @MainActor func bridgedMoveRoundTrip() async throws {
         let start = DesktopSnapshot.now()
         let display = try #require(mainDisplay())
         let home = display.currentSpaceID
@@ -288,7 +290,7 @@ import Testing
         #expect(!receivedEvents.contains { $0.windowID == quiet.id })
     }
 
-    @Test @MainActor func spaceCreateAndDestroyRoundTrip() throws {
+    @Test(.enabled(if: rn_capabilities().spaceCreate)) @MainActor func spaceCreateAndDestroyRoundTrip() throws {
         TestWindow.setUpAppKit()
         let start = DesktopSnapshot.now()
         let display = try #require(start.displays.first)
