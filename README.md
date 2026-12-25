@@ -2,6 +2,8 @@
 
 A fast, i3-compatible tiling window manager for macOS 15+ that works with System Integrity Protection (SIP) enabled.
 
+> **Note:** macOS 26 and 27 support has not been tested on a real Mac yet. Issues and PRs are appreciated.
+
 `ring` speaks i3's config language and IPC protocol, places each workspace on its own native macOS Space ("stage") for sub-frame workspace switching (up to macOS 27.2), ships a pure-C `ring-msg` client for ~2 ms bar and script queries, and includes a live menu bar border customizer.
 
 ## Highlights
