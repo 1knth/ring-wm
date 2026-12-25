@@ -120,3 +120,30 @@ private func gaps(top: Int) -> Gaps { Gaps(inner: 0, top: top, right: 0, bottom:
     #expect(config.deniesFocus(to: MatchCandidate(conID: 6, windowID: 15, role: "AXDialog"), focused: nil))
     #expect(!config.deniesFocus(to: other, focused: nil))
 }
+
+@Test func loadPreservesExistingConfigAndWritesDefaultOnlyWhenMissing() throws {
+    let root = NSTemporaryDirectory() + "ring-config-loader-\(UUID().uuidString)"
+    let configPath = root + "/ring/config"
+    defer { try? FileManager.default.removeItem(atPath: root) }
+
+    let environment = ["XDG_CONFIG_HOME": root]
+    let created = ConfigLoader.load(path: nil, environment: environment)
+    #expect(created.errors.isEmpty)
+    #expect(created.path == configPath)
+    #expect(try String(contentsOfFile: configPath, encoding: .utf8) == defaultConfig)
+
+    let custom = """
+        set $mod Mod4
+        gaps inner 17
+        bindsym $mod+w layout tabbed
+        """
+    try custom.write(toFile: configPath, atomically: true, encoding: .utf8)
+
+    let preserved = ConfigLoader.load(path: nil, environment: environment)
+    #expect(preserved.errors.isEmpty)
+    #expect(preserved.path == configPath)
+    #expect(preserved.text == custom)
+    #expect(preserved.config.gaps.inner == 17)
+    #expect(preserved.config.bindings.map(\.keyDescription) == ["Mod4+w"])
+    #expect(try String(contentsOfFile: configPath, encoding: .utf8) == custom)
+}

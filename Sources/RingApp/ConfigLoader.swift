@@ -41,8 +41,9 @@ enum ConfigLoader {
 
     /// Reads the config. With no path given, the default file is used and written first if it does not exist.
     /// A file that cannot be read leaves ring on the default config, with the reason among the errors.
-    static func load(path explicit: String?) -> LoadedConfig {
-        let path = explicit.map { absolute($0) } ?? defaultPath()
+    static func load(path explicit: String?,
+                     environment: [String: String] = ProcessInfo.processInfo.environment) -> LoadedConfig {
+        let path = explicit.map { absolute($0) } ?? defaultPath(environment: environment)
         let manager = FileManager.default
         if explicit == nil, !manager.fileExists(atPath: path) {
             do {

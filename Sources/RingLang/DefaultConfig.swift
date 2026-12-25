@@ -1,11 +1,11 @@
 /// The config ring writes to `~/.config/ring/config` on first launch: i3's stock config adapted for macOS.
 public let defaultConfig = #"""
-# This is ring's config file. ring reads i3's config format, so the i3 User's
-# Guide applies: https://i3wm.org/docs/userguide.html
+# This is ring's config file. ring reads standard i3 configs as well, so the i3
+# User's Guide applies: https://i3wm.org/docs/userguide.html
 #
-# Modifiers: Mod1 is Option, Mod4 is Command, plus Shift and Control.
+# Modifiers: Alt (Option / Mod1), Cmd (Command / Mod4), Shift, and Ctrl all work.
 
-set $mod Mod1
+set $mod Alt
 
 # Font for window titles. Without a font line, the system font is used.
 # font pango:Menlo 10
@@ -60,9 +60,9 @@ bindsym $mod+v split v
 # enter fullscreen mode for the focused container
 bindsym $mod+f fullscreen toggle
 
-# change container layout (stacked, tabbed, toggle split)
-bindsym $mod+s layout stacking
-bindsym $mod+w layout tabbed
+# change container layout (tabbed, stacked, toggle split)
+bindsym $mod+comma layout tabbed
+bindsym $mod+slash layout stacking
 bindsym $mod+e layout toggle split
 
 # toggle tiling / floating
