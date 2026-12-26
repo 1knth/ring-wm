@@ -171,8 +171,9 @@ final class AXBridge: Accessibility {
 
     @discardableResult
     func setHidden(_ hidden: Bool, for pid: Int32) -> Bool {
-        guard let running = NSRunningApplication(processIdentifier: pid) else { return false }
-        return hidden ? running.hide() : running.unhide()
+        guard let running = NSRunningApplication(processIdentifier: pid), !running.isTerminated else { return false }
+        _ = hidden ? running.hide() : running.unhide()
+        return true
     }
 
     func forget(_ window: UInt32, pid: Int32) {
