@@ -824,3 +824,87 @@ func workspacesHideAppsOrParkFallbackWindowsWhereMacOSRefusesSpaceCalls(hideMeth
     #expect(h.desktop.keyWindow == robloxWin)
     h.expectSound()
 }
+
+@Test func minimumWidthWindowRebalancesAndDoesNotFlickerOnWorkspaceSwitch() {
+    let displays = [
+        FakeDesktop.Display(key: "A", frame: CGRect(x: 0, y: 0, width: 1512, height: 982), spaces: [SpaceEntry(id: 1)], shown: 1),
+    ]
+    let h = Harness(config: "default_border pixel 4\ngaps inner 8\n", displays: displays)
+    h.desktop.capabilities = refusesSpaceCalls
+    let chrome = h.desktop.launch("Chrome")
+    let roblox = h.desktop.launch("Roblox")
+    let spotify = h.desktop.launch("Spotify")
+    let chromeWin = h.desktop.open(chrome, "Chrome")
+    let robloxWin = h.desktop.open(roblox, "Roblox") { $0.minSize = CGSize(width: 800, height: 400) }
+    h.start()
+
+    let chromeFrame = h.desktop.frame(of: chromeWin)
+    let robloxFrame = h.desktop.frame(of: robloxWin)
+    #expect(chromeFrame.width == 672)
+    #expect(robloxFrame.width == 800)
+    #expect(chromeFrame.maxX < robloxFrame.minX)
+    #expect(robloxFrame.maxX <= 1512)
+    #expect(robloxFrame.minX == 700)
+
+    h.show("2")
+    _ = h.desktop.open(spotify, "Spotify")
+    h.wait(0.5)
+    #expect(h.wm.ringHiddenPIDs.contains(chrome))
+    #expect(h.wm.ringHiddenPIDs.contains(roblox))
+
+    h.desktop.clearLog()
+    h.show("1")
+    h.wait(0.5)
+    #expect(h.desktop.frame(of: chromeWin) == chromeFrame)
+    #expect(h.desktop.frame(of: robloxWin) == robloxFrame)
+    #expect(!h.desktop.log.contains { $0.hasPrefix("frame \(robloxWin)") })
+    #expect(!h.desktop.log.contains { $0.hasPrefix("frame \(chromeWin)") })
+    h.expectSound()
+}
+
+@Test func twoMinimumWidthWindowsClampRightOriginToPreventUnhidePingPong() {
+    let displays = [
+        FakeDesktop.Display(key: "A", frame: CGRect(x: 0, y: 0, width: 1512, height: 982), spaces: [SpaceEntry(id: 1)], shown: 1),
+    ]
+    let h = Harness(config: "default_border pixel 4\ngaps inner 8\n", displays: displays)
+    h.desktop.capabilities = refusesSpaceCalls
+    let spotify = h.desktop.launch("Spotify")
+    let roblox = h.desktop.launch("Roblox")
+    let ghostty = h.desktop.launch("Ghostty")
+    let spotifyWin = h.desktop.open(spotify, "Spotify") { $0.minSize = CGSize(width: 800, height: 400) }
+    let robloxWin = h.desktop.open(roblox, "Roblox") { $0.minSize = CGSize(width: 800, height: 400) }
+    h.start()
+
+    let spotifyFrame = h.desktop.frame(of: spotifyWin)
+    let robloxFrame = h.desktop.frame(of: robloxWin)
+    #expect(spotifyFrame.width == 800)
+    #expect(robloxFrame.width == 800)
+    #expect(robloxFrame.minX == 712)
+    #expect(robloxFrame.maxX == 1512)
+    #expect(h.wm.ledger.requested(robloxWin)?.minX == 712)
+
+    h.show("2")
+    _ = h.desktop.open(ghostty, "Ghostty")
+    h.wait(0.5)
+    #expect(h.wm.ringHiddenPIDs.contains(spotify))
+    #expect(h.wm.ringHiddenPIDs.contains(roblox))
+
+    h.desktop.clearLog()
+    h.show("1")
+    h.wait(0.5)
+    #expect(h.desktop.frame(of: spotifyWin) == spotifyFrame)
+    #expect(h.desktop.frame(of: robloxWin) == robloxFrame)
+    #expect(!h.desktop.log.contains { $0.hasPrefix("frame \(robloxWin)") })
+
+    h.desktop.clearLog()
+    h.run("focus left")
+    h.wait(0.5)
+    #expect(h.desktop.keyWindow == spotifyWin)
+    #expect(h.desktop.log.contains("raise \(spotifyWin)"))
+    h.desktop.clearLog()
+    h.run("focus right")
+    h.wait(0.5)
+    #expect(h.desktop.keyWindow == robloxWin)
+    #expect(h.desktop.log.contains("raise \(robloxWin)"))
+    h.expectSound()
+}

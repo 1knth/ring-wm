@@ -199,3 +199,78 @@ import Testing
     #expect(first == second)
     #expect(fixture.tree.allCons.map { [$0.rect, $0.windowRect, $0.decoRect] } == rects)
 }
+
+@Test func horizontalSplitRebalancesForMinimumWidthWindow() {
+    let fixture = Fixture {
+        $0.gaps = Gaps(inner: 8)
+        $0.defaultBorderWidth = 4
+    }
+    let output = fixture.output(frame: rect(0, 0, 1512, 982))
+    let workspace = fixture.workspace("1", on: output, layout: .splith)
+    let chrome = fixture.window("Chrome", in: workspace, percent: 0.5)
+    let roblox = fixture.window("Roblox", in: workspace, percent: 0.5)
+
+    let result = fixture.render(minSizes: [roblox.windowID: CGSize(width: 800, height: 400)])
+    let chromeFrame = result.placement(of: chrome)!.frame
+    let robloxFrame = result.placement(of: roblox)!.frame
+
+    #expect(robloxFrame.width == 800)
+    #expect(chromeFrame.width == 672)
+    #expect(chrome.rect.maxX + 8 == roblox.rect.minX)
+    #expect(chromeFrame.maxX < robloxFrame.minX)
+    #expect(robloxFrame.maxX <= 1512)
+    #expect(roblox.rect.maxX == 1504)
+}
+
+@Test func verticalSplitRebalancesForMinimumHeightWindow() {
+    let fixture = Fixture {
+        $0.gaps = Gaps(inner: 8)
+        $0.defaultBorderWidth = 4
+    }
+    let output = fixture.output(frame: rect(0, 0, 1000, 1000))
+    let workspace = fixture.workspace("1", on: output, layout: .splitv)
+    let top = fixture.window("Top", in: workspace, percent: 0.5)
+    let bottom = fixture.window("Bottom", in: workspace, percent: 0.5)
+
+    let result = fixture.render(minSizes: [bottom.windowID: CGSize(width: 0, height: 600)])
+    let topFrame = result.placement(of: top)!.frame
+    let bottomFrame = result.placement(of: bottom)!.frame
+
+    #expect(bottomFrame.height == 600)
+    #expect(topFrame.height == 360)
+    #expect(top.rect.maxY + 8 == bottom.rect.minY)
+    #expect(topFrame.maxY < bottomFrame.minY)
+    #expect(bottomFrame.maxY <= 1000)
+}
+
+@Test func minimumSizeRebalancingLeavesTreePercentsUntouched() {
+    let fixture = Fixture {
+        $0.gaps = Gaps(inner: 8)
+        $0.defaultBorderWidth = 4
+    }
+    let output = fixture.output(frame: rect(0, 0, 1512, 982))
+    let workspace = fixture.workspace("1", on: output, layout: .splith)
+    let chrome = fixture.window("Chrome", in: workspace, percent: 0.5)
+    let roblox = fixture.window("Roblox", in: workspace, percent: 0.5)
+    let minSizes: [WindowID: CGSize] = [roblox.windowID: CGSize(width: 800, height: 400)]
+
+    let narrow = fixture.render(minSizes: minSizes)
+    #expect(narrow.placement(of: roblox)!.frame.width == 800)
+    #expect(chrome.percent == 0.5)
+    #expect(roblox.percent == 0.5)
+
+    output.output?.frame = rect(0, 0, 2000, 1000)
+    output.output?.visibleFrame = rect(0, 0, 2000, 1000)
+    let wide = fixture.render(minSizes: minSizes)
+    #expect(wide.placement(of: chrome)!.frame.width == 980)
+    #expect(wide.placement(of: roblox)!.frame.width == 980)
+    #expect(chrome.percent == 0.5)
+    #expect(roblox.percent == 0.5)
+
+    workspace.nodes.removeAll { $0 === roblox }
+    workspace.focusOrder.removeAll { $0 === roblox }
+    let other = fixture.window("Other", in: workspace, percent: 0.5)
+    let replaced = fixture.render(minSizes: minSizes)
+    #expect(replaced.placement(of: chrome)!.frame.width == 980)
+    #expect(replaced.placement(of: other)!.frame.width == 980)
+}

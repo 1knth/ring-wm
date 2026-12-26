@@ -2263,7 +2263,7 @@ private let bordered = "default_border pixel 2\nhide_method stage\n"
     let wideApp = overlapping.desktop.launch("Discord")
     let narrowApp = overlapping.desktop.launch("Chrome")
     let wide = overlapping.desktop.open(wideApp, "wide") { $0.minSize = CGSize(width: 900, height: 300) }
-    let covered = overlapping.desktop.open(narrowApp, "covered")
+    let covered = overlapping.desktop.open(narrowApp, "covered") { $0.minSize = CGSize(width: 900, height: 300) }
     overlapping.start()
     #expect(overlapping.desktop.frame(of: wide).width == 900)
     overlapping.run("focus left")
@@ -2361,5 +2361,33 @@ private let bordered = "default_border pixel 2\nhide_method stage\n"
 
     #expect(h.wm.ledger.settled(window) == clamped)
     #expect(h.overlays.borders.first { $0.window == window }?.frame == clamped)
+    h.expectSound()
+}
+
+@Test func transientMinSizeReadbackRecoversWhenWindowLaterShrinks() {
+    let displays = [
+        FakeDesktop.Display(key: "A", frame: rect(0, 0, 1512, 982), spaces: [SpaceEntry(id: 1)], shown: 1),
+    ]
+    let h = Harness(config: "default_border pixel 4\ngaps inner 8\n", displays: displays)
+    let chrome = h.desktop.launch("Chrome")
+    let roblox = h.desktop.launch("Roblox")
+    let chromeWin = h.desktop.open(chrome, "Chrome")
+    let robloxWin = h.desktop.open(roblox, "Roblox") { $0.minSize = CGSize(width: 800, height: 400) }
+    h.start()
+
+    #expect(h.wm.windowMinSizes[robloxWin]?.width == 800)
+    #expect(h.desktop.frame(of: robloxWin).width == 800)
+    #expect(h.desktop.frame(of: chromeWin).width == 672)
+
+    h.desktop.accessibility.setFrameOverride = { id, frame in
+        h.desktop.setFrame(id, frame)
+        return frame
+    }
+    h.desktop.setFrame(robloxWin, rect(764, 12, 600, 958))
+    h.settle()
+
+    #expect(h.wm.windowMinSizes[robloxWin] == nil)
+    #expect(h.desktop.frame(of: chromeWin).width == 736)
+    #expect(h.desktop.frame(of: robloxWin).width == 736)
     h.expectSound()
 }

@@ -719,6 +719,32 @@ private func target(_ id: UInt32, visible: Bool, space: UInt64?, screen: ScreenA
     #expect(frame.maxX == left.area.minX + 1)
 }
 
+@Test func placementClampsVisibleTiledOriginWhenMinimumSizeOverhangsScreen() {
+    let screen = ScreenArea(frame: CGRect(x: 0, y: 0, width: 1512, height: 982),
+                            visibleFrame: CGRect(x: 0, y: 0, width: 1512, height: 982))
+    let right = WindowTarget(
+        id: 201,
+        frame: CGRect(x: 764, y: 12, width: 736, height: 958),
+        visible: true,
+        space: nil,
+        screen: screen,
+        minSize: CGSize(width: 800, height: 400)
+    )
+    let bottom = WindowTarget(
+        id: 202,
+        frame: CGRect(x: 12, y: 500, width: 736, height: 470),
+        visible: true,
+        space: 1,
+        screen: screen,
+        minSize: CGSize(width: 400, height: 600)
+    )
+    let plan = Placement.plan(targets: [right, bottom], spaces: [201: 1, 202: 1], screens: [screen])
+    #expect(plan.frames[201]?.origin == CGPoint(x: 712, y: 12))
+    #expect(plan.frames[201]?.size == CGSize(width: 736, height: 958))
+    #expect(plan.frames[202]?.origin == CGPoint(x: 12, y: 382))
+    #expect(plan.frames[202]?.size == CGSize(width: 736, height: 470))
+}
+
 @Test func parkedCornerAvoidsNeighbouringScreensAndDock() {
     let size = CGSize(width: 700, height: 800)
     let right = ScreenArea(frame: CGRect(x: 1440, y: 0, width: 1920, height: 1080))

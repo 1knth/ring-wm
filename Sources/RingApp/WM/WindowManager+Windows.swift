@@ -177,6 +177,11 @@ extension WindowManager {
         }
         if record.stage != previousStage { return true }
         if record.stage == .managed {
+            var relaxedMinSize = false
+            if !record.isDragged, !facts.isChangingFullscreen, modifierDrag?.window != id,
+               facts.isVisible, !facts.isMinimized, !facts.isAppHidden, !cornerParked.contains(id) {
+                relaxedMinSize = relaxMinSize(for: id, observed: facts.frame.size)
+            }
             if ringHiddenPIDs.contains(facts.pid), previous.isAppHidden, !facts.isAppHidden, facts.isVisible {
                 ringHiddenPIDs.remove(facts.pid)
                 if server.frontPID() == facts.pid {
@@ -185,6 +190,7 @@ extension WindowManager {
                     return true
                 }
             }
+            if relaxedMinSize { return true }
             if !record.isDragged, !facts.isChangingFullscreen, modifierDrag?.window != id,
                ledger.reconcile(id, at: facts.frame) { return true }
             if facts.isChangingFullscreen != previous.isChangingFullscreen { return true }
@@ -204,6 +210,7 @@ extension WindowManager {
         suspendHints[record.id] = nil
         tabs.forget(record.id)
         ledger.forget(record.id)
+        windowMinSizes[record.id] = nil
         clearTrailingReassert(record.id)
         dragged.remove(record.id)
         apps.forget(record.id, pid: record.pid)
@@ -489,6 +496,7 @@ extension WindowManager {
         record.isDragged = false
         dragged.remove(id)
         ledger.forget(id)
+        windowMinSizes[id] = nil
         clearTrailingReassert(id)
         pruneRingHiddenPID(record.pid)
         guard let con = tree.con(window: id) else { return }

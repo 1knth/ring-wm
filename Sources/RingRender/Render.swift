@@ -3,8 +3,8 @@ import RingModel
 import Foundation
 
 @discardableResult
-public func render(_ tree: Tree) -> RenderResult {
-    var pass = RenderPass(tree: tree)
+public func render(_ tree: Tree, minSizes: [WindowID: CGSize] = [:]) -> RenderResult {
+    var pass = RenderPass(tree: tree, minSizes: minSizes)
     return pass.run()
 }
 
@@ -43,6 +43,7 @@ private struct WorkspaceStack {
 private struct RenderPass {
     let tree: Tree
     let settings: TreeSettings
+    let minSizes: [WindowID: CGSize]
 
     var leafWidths: [ObjectIdentifier: EdgeWidths] = [:]
     var shown: Set<ObjectIdentifier> = []
@@ -56,8 +57,9 @@ private struct RenderPass {
     var outputs: [OutputLayout] = []
     var stacks: [WorkspaceStack] = []
 
-    init(tree: Tree) {
+    init(tree: Tree, minSizes: [WindowID: CGSize] = [:]) {
         self.tree = tree
+        self.minSizes = minSizes
         settings = tree.settings
     }
 
@@ -254,6 +256,27 @@ private struct RenderPass {
                         }
                     }
                 }
+                if !minSizes.isEmpty, !isFloating {
+                    withUnsafeTemporaryAllocation(of: Int.self, capacity: count) { childMins in
+                        var overflows = false
+                        for index in 0..<count {
+                            let childAdj = childAdjacentMask(
+                                base: adjacentMask, horizontal: horizontal, index: index, count: count
+                            )
+                            let minSize = minimumCellSize(
+                                of: children[index], context: context,
+                                adjacentMask: childAdj, insideStackedOrTabbed: insideStackedOrTabbed,
+                                parentIsSplit: true
+                            )
+                            let minLength = horizontal ? minSize.width : minSize.height
+                            childMins[index] = minLength
+                            if minLength > sizes[index] { overflows = true }
+                        }
+                        if overflows {
+                            rebalance(sizes: sizes, minimums: childMins, total: total)
+                        }
+                    }
+                }
                 var offset = 0
                 for index in 0..<count {
                     let size = sizes[index]
@@ -261,14 +284,9 @@ private struct RenderPass {
                         ? IntRect(x: area.x + offset, y: area.y, width: size, height: area.height)
                         : IntRect(x: area.x, y: area.y + offset, width: area.width, height: size)
                     offset &+= size
-                    var childAdj = adjacentMask
-                    if horizontal {
-                        if index > 0 { childAdj |= Self.adjLeft }
-                        if index + 1 < count { childAdj |= Self.adjRight }
-                    } else {
-                        if index > 0 { childAdj |= Self.adjUp }
-                        if index + 1 < count { childAdj |= Self.adjDown }
-                    }
+                    let childAdj = childAdjacentMask(
+                        base: adjacentMask, horizontal: horizontal, index: index, count: count
+                    )
                     layout(children[index], cell: cell.sanitized, context: context,
                            insideFullscreen: insideFullscreen, isFloating: isFloating,
                            adjacentMask: childAdj, insideStackedOrTabbed: insideStackedOrTabbed,
@@ -353,6 +371,152 @@ private struct RenderPass {
             if rect.maxY == workspace.maxY { widths.bottom = 0 }
         }
         return widths
+    }
+
+    private func childAdjacentMask(base: UInt8, horizontal: Bool, index: Int, count: Int) -> UInt8 {
+        var mask = base
+        if horizontal {
+            if index > 0 { mask |= Self.adjLeft }
+            if index + 1 < count { mask |= Self.adjRight }
+        } else {
+            if index > 0 { mask |= Self.adjUp }
+            if index + 1 < count { mask |= Self.adjDown }
+        }
+        return mask
+    }
+
+    private func minimumCellSize(of con: Con, context: WorkspaceContext, adjacentMask: UInt8,
+                                 insideStackedOrTabbed: Bool, parentIsSplit: Bool) -> (width: Int, height: Int) {
+        if con === context.fullscreen { return (0, 0) }
+        var gapW = 0
+        var gapH = 0
+        if context.gaps.inner != 0, parentIsSplit, !insideStackedOrTabbed,
+           con.nodes.isEmpty || isStackedOrTabbed(con) {
+            let inner = context.gaps.inner
+            let half = inner / 2
+            let top = (adjacentMask & Self.adjUp) != 0 ? half : inner
+            let left = (adjacentMask & Self.adjLeft) != 0 ? half : inner
+            let bottom = (adjacentMask & Self.adjDown) != 0 ? half : inner
+            let right = (adjacentMask & Self.adjRight) != 0 ? half : inner
+            gapW = left + right
+            gapH = top + bottom
+        }
+        if let window = con.window {
+            guard let raw = minSizes[window.id] else { return (0, 0) }
+            let rawW = raw.width > 0 ? Int(ceil(raw.width)) : 0
+            let rawH = raw.height > 0 ? Int(ceil(raw.height)) : 0
+            guard rawW > 0 || rawH > 0 else { return (0, 0) }
+            let widths = minimumBorderWidths(of: con, context: context, adjacentMask: adjacentMask)
+            return (
+                rawW > 0 ? rawW + widths.left + widths.right + gapW : 0,
+                rawH > 0 ? rawH + widths.top + widths.bottom + gapH : 0
+            )
+        }
+        let children = con.nodes
+        guard !children.isEmpty else { return (0, 0) }
+        let childInsideTabs = insideStackedOrTabbed || isStackedOrTabbed(con)
+        var width = 0
+        var height = 0
+        switch arrangement(of: con) {
+        case .splith, .output:
+            for index in 0..<children.count {
+                let childAdj = childAdjacentMask(base: adjacentMask, horizontal: true, index: index, count: children.count)
+                let childMin = minimumCellSize(
+                    of: children[index], context: context,
+                    adjacentMask: childAdj, insideStackedOrTabbed: childInsideTabs, parentIsSplit: true
+                )
+                width += childMin.width
+                height = max(height, childMin.height)
+            }
+        case .splitv:
+            for index in 0..<children.count {
+                let childAdj = childAdjacentMask(base: adjacentMask, horizontal: false, index: index, count: children.count)
+                let childMin = minimumCellSize(
+                    of: children[index], context: context,
+                    adjacentMask: childAdj, insideStackedOrTabbed: childInsideTabs, parentIsSplit: true
+                )
+                width = max(width, childMin.width)
+                height += childMin.height
+            }
+        case .tabbed, .stacked:
+            for child in children {
+                let childMin = minimumCellSize(
+                    of: child, context: context,
+                    adjacentMask: adjacentMask, insideStackedOrTabbed: true, parentIsSplit: false
+                )
+                width = max(width, childMin.width)
+                height = max(height, childMin.height)
+            }
+        }
+        return (width > 0 ? width + gapW : 0, height > 0 ? height + gapH : 0)
+    }
+
+    private func minimumBorderWidths(of con: Con, context: WorkspaceContext, adjacentMask: UInt8) -> EdgeWidths {
+        guard con.borderStyle != .none else { return .zero }
+        let width = con.borderWidth >= 0 ? con.borderWidth : max(settings.defaultBorderWidth, 0)
+        var widths = EdgeWidths(top: width, right: width, bottom: width, left: width)
+        guard context.gaps.inner == 0 else { return widths }
+        let mode = settings.hideEdgeBorders
+        if mode == .vertical || mode == .both {
+            if (adjacentMask & Self.adjLeft) == 0 { widths.left = 0 }
+            if (adjacentMask & Self.adjRight) == 0 { widths.right = 0 }
+        }
+        if mode == .horizontal || mode == .both {
+            if (adjacentMask & Self.adjUp) == 0 { widths.top = 0 }
+            if (adjacentMask & Self.adjDown) == 0 { widths.bottom = 0 }
+        }
+        return widths
+    }
+
+    private func rebalance(sizes: UnsafeMutableBufferPointer<Int>, minimums: UnsafeMutableBufferPointer<Int>, total: Int) {
+        let count = sizes.count
+        let floor = max(1, min(100, total / count))
+        var totalDeficit = 0
+        var totalSlack = 0
+        for index in 0..<count {
+            let minLen = minimums[index]
+            if minLen > sizes[index] {
+                totalDeficit += minLen - sizes[index]
+            } else {
+                totalSlack += max(0, sizes[index] - max(floor, minLen))
+            }
+        }
+        let transfer = min(totalDeficit, totalSlack)
+        guard transfer > 0 else { return }
+
+        var removed = 0
+        for index in 0..<count {
+            let slack = sizes[index] - max(floor, minimums[index])
+            guard slack > 0 else { continue }
+            let take = min(slack, (slack * transfer) / totalSlack)
+            sizes[index] -= take
+            removed += take
+        }
+        var remRemove = transfer - removed
+        while remRemove > 0 {
+            for index in 0..<count where remRemove > 0 {
+                guard sizes[index] > max(floor, minimums[index]) else { continue }
+                sizes[index] -= 1
+                remRemove -= 1
+            }
+        }
+
+        var added = 0
+        for index in 0..<count {
+            let deficit = minimums[index] - sizes[index]
+            guard deficit > 0 else { continue }
+            let give = min(deficit, (deficit * transfer) / totalDeficit)
+            sizes[index] += give
+            added += give
+        }
+        var remAdd = transfer - added
+        while remAdd > 0 {
+            for index in 0..<count where remAdd > 0 {
+                guard minimums[index] > sizes[index] else { continue }
+                sizes[index] += 1
+                remAdd -= 1
+            }
+        }
     }
 
     // MARK: Collection

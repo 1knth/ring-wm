@@ -13,7 +13,7 @@ extension WindowManager {
         // While Mission Control is up, windows are not where they seem to be; the commit runs when it closes.
         guard isRunning, !isPausedForPermission, !isMissionControlActive else { return }
         Trace.mark("queue")
-        let result = render(tree)
+        let result = render(tree, minSizes: windowMinSizes)
         lastRender = result
         Trace.mark("render")
         noteKeyWindowHidden(result)
@@ -97,8 +97,9 @@ extension WindowManager {
                 ?? front.map { ScreenArea(frame: $0.frame, visibleFrame: $0.visibleFrame) }
             let currentFrame = actualFrame(of: placement.window) ?? record.facts.frame
             let actualSize = currentFrame.width >= 1 && currentFrame.height >= 1 ? currentFrame.size : nil
+            let minSize = (!placement.isFloating && !placement.isFullscreen) ? windowMinSizes[placement.window] : nil
             targets.append(WindowTarget(id: placement.window, frame: placement.frame, visible: placement.isVisible,
-                                        space: space, screen: targetScreen, actualSize: actualSize))
+                                        space: space, screen: targetScreen, actualSize: actualSize, minSize: minSize))
             spaces[placement.window] = record.facts.spaceID
             wanted[placement.window] = space
         }
@@ -231,16 +232,28 @@ extension WindowManager {
                 if self.isRunning, !self.isPausedForPermission,
                    let current = self.records[id], current.stage == .managed,
                    !current.isDragged, !current.facts.isChangingFullscreen,
-                   self.modifierDrag?.window != id,
-                   let live {
-                    if self.ledger.sighted(id, at: live) == .foreign {
-                        self.frameChanged(id)
-                        return
+                   self.modifierDrag?.window != id {
+                    if isCurrent, self.held?.contains(id) != true, !self.cornerParked.contains(id),
+                       let placement = self.lastRender?.placement(of: id),
+                       placement.isVisible, !placement.isFloating, !placement.isFullscreen {
+                        let observed = CGSize(
+                            width: min(actual.width, live?.width ?? actual.width),
+                            height: min(actual.height, live?.height ?? actual.height)
+                        )
+                        if self.recordMinSize(for: id, observed: observed, requested: frame.size) {
+                            self.scheduleCommit()
+                        }
                     }
-                    if self.ledger.reconcile(id, at: live) {
-                        self.records[id]?.facts.frame = live
-                        self.scheduleCommit()
-                        return
+                    if let live {
+                        if self.ledger.sighted(id, at: live) == .foreign {
+                            self.frameChanged(id)
+                            return
+                        }
+                        if self.ledger.reconcile(id, at: live) {
+                            self.records[id]?.facts.frame = live
+                            self.scheduleCommit()
+                            return
+                        }
                     }
                 }
                 if isCurrent, settled != frame {
@@ -319,6 +332,45 @@ extension WindowManager {
         return ledger.settled(window)
     }
 
+    func recordMinSize(for id: UInt32, observed: CGSize, requested: CGSize) -> Bool {
+        guard observed.width >= 1, observed.height >= 1 else { return false }
+        let previous = windowMinSizes[id] ?? .zero
+        var next = previous
+        if observed.width > requested.width + 2 {
+            if previous.width == 0 || abs(observed.width - previous.width) > 1 {
+                next.width = observed.width
+            }
+        } else if previous.width > 0, observed.width < previous.width - 2 {
+            next.width = 0
+        }
+        if observed.height > requested.height + 2 {
+            if previous.height == 0 || abs(observed.height - previous.height) > 1 {
+                next.height = observed.height
+            }
+        } else if previous.height > 0, observed.height < previous.height - 2 {
+            next.height = 0
+        }
+        guard next != previous else { return false }
+        windowMinSizes[id] = (next.width > 0 || next.height > 0) ? next : nil
+        return true
+    }
+
+    func relaxMinSize(for id: UInt32, observed size: CGSize) -> Bool {
+        guard size.width >= 1, size.height >= 1, var recorded = windowMinSizes[id] else { return false }
+        var changed = false
+        if recorded.width > 0, size.width < recorded.width - 2 {
+            recorded.width = 0
+            changed = true
+        }
+        if recorded.height > 0, size.height < recorded.height - 2 {
+            recorded.height = 0
+            changed = true
+        }
+        guard changed else { return false }
+        windowMinSizes[id] = (recorded.width > 0 || recorded.height > 0) ? recorded : nil
+        return true
+    }
+
     static let overlaySettle: TimeInterval = 0.05
     static let overlayCheckLimit = 6
 
@@ -388,6 +440,10 @@ extension WindowManager {
         record.facts.frame = frame
         guard record.stage == .managed, !facts.isChangingFullscreen, !isMissionControlActive,
               modifierDrag?.window != id else { return }
+        if facts.isVisible, !facts.isMinimized, !facts.isAppHidden, !cornerParked.contains(id),
+           relaxMinSize(for: id, observed: frame.size) {
+            scheduleCommit()
+        }
         switch ledger.sighted(id, at: frame) {
         case .expected:
             if ledger.reconcile(id, at: frame) { scheduleCommit() }

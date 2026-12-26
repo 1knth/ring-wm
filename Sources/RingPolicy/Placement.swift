@@ -35,14 +35,17 @@ public struct WindowTarget: Equatable, Sendable {
     public var space: UInt64?
     public var screen: ScreenArea?
     public var actualSize: CGSize?
+    public var minSize: CGSize?
 
-    public init(id: UInt32, frame: CGRect, visible: Bool, space: UInt64?, screen: ScreenArea?, actualSize: CGSize? = nil) {
+    public init(id: UInt32, frame: CGRect, visible: Bool, space: UInt64?, screen: ScreenArea?,
+                actualSize: CGSize? = nil, minSize: CGSize? = nil) {
         self.id = id
         self.frame = frame
         self.visible = visible
         self.space = space
         self.screen = screen
         self.actualSize = actualSize
+        self.minSize = minSize
     }
 }
 
@@ -67,14 +70,14 @@ public enum Placement {
         for target in targets {
             if let destination = target.space {
                 if spaces[target.id] != destination { plan.moves[destination, default: []].append(target.id) }
-                plan.frames[target.id] = target.frame
+                plan.frames[target.id] = clampOrigin(target.frame, minSize: target.minSize, to: target.screen)
             } else if target.visible {
                 // On screen with no Space of ring's choosing: it stays on the Space it is on.
-                plan.frames[target.id] = target.frame
+                plan.frames[target.id] = clampOrigin(target.frame, minSize: target.minSize, to: target.screen)
             } else if let screen = target.screen {
                 let effectiveSize = CGSize(
-                    width: max(target.frame.width, target.actualSize?.width ?? 0),
-                    height: max(target.frame.height, target.actualSize?.height ?? 0)
+                    width: max(target.frame.width, target.actualSize?.width ?? 0, target.minSize?.width ?? 0),
+                    height: max(target.frame.height, target.actualSize?.height ?? 0, target.minSize?.height ?? 0)
                 )
                 let origin = parkedOrigin(size: effectiveSize, on: screen, screens: screens)
                 plan.frames[target.id] = CGRect(origin: origin, size: effectiveSize)
@@ -84,6 +87,20 @@ public enum Placement {
             }
         }
         return plan
+    }
+
+    private static func clampOrigin(_ frame: CGRect, minSize: CGSize?, to screen: ScreenArea?) -> CGRect {
+        guard let minSize, let area = screen?.area else { return frame }
+        var clamped = frame
+        let effectiveWidth = max(frame.width, minSize.width)
+        if frame.minX + effectiveWidth > area.maxX {
+            clamped.origin.x = max(area.minX, area.maxX - effectiveWidth)
+        }
+        let effectiveHeight = max(frame.height, minSize.height)
+        if frame.minY + effectiveHeight > area.maxY {
+            clamped.origin.y = max(area.minY, area.maxY - effectiveHeight)
+        }
+        return clamped
     }
 
     public static func parkedOrigin(size: CGSize, on screen: ScreenArea, screens: [ScreenArea] = []) -> CGPoint {

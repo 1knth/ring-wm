@@ -104,6 +104,7 @@ final class WindowManager {
     var overlayChecks = 0
     var drawnStacking: [ConID: [UInt32]] = [:]
     var ledger = FrameLedger()
+    var windowMinSizes: [UInt32: CGSize] = [:]
     var trailingReasserts: [UInt32: ScheduledWork] = [:]
     var trailingRejected: [UInt32: CGRect] = [:]
     var tabs = TabTracker()
@@ -312,6 +313,7 @@ final class WindowManager {
         for work in trailingReasserts.values { work.cancel() }
         trailingReasserts.removeAll()
         trailingRejected.removeAll()
+        windowMinSizes.removeAll()
         for (pid, app) in agents where app.assignedSpace != nil {
             server.assign(pid, toSpace: 0)
             agents[pid]?.assignedSpace = nil
