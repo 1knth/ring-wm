@@ -294,6 +294,7 @@ final class StatusItem: NSObject, NSMenuDelegate {
         if state.runState != .running {
             menu.addItem(state.runState == .stopped ? action("Start ring", #selector(toggleRing)) : note("Stopping ring…"))
             menu.addItem(.separator())
+            menu.addItem(action("Keyboard Shortcuts…", #selector(openShortcuts)))
             menu.addItem(appearanceMenu(isRunning: false))
             menu.addItem(miscMenu(for: state))
             if let updateItem = activeUpdateMenuItem(for: state.updateState) {
@@ -361,6 +362,7 @@ final class StatusItem: NSObject, NSMenuDelegate {
         }
         menu.addItem(.separator())
 
+        menu.addItem(action("Keyboard Shortcuts…", #selector(openShortcuts)))
         menu.addItem(appearanceMenu(isRunning: true))
         menu.addItem(miscMenu(for: state))
         if let updateItem = activeUpdateMenuItem(for: state.updateState) {
@@ -381,7 +383,6 @@ final class StatusItem: NSObject, NSMenuDelegate {
         if isRunning {
             menu.addItem(command("Reload Config", "reload"))
         }
-        menu.addItem(action("Keyboard Shortcuts…", #selector(openShortcuts)))
         let parent = NSMenuItem(title: "Appearance", action: nil, keyEquivalent: "")
         parent.submenu = menu
         return parent

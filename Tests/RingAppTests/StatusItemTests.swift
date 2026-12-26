@@ -208,6 +208,7 @@ private func alpha(in bitmap: NSBitmapImageRep, at point: NSPoint) -> CGFloat {
         "Workspace 1",
         "Layout",
         "Window",
+        "Keyboard Shortcuts…",
         "Appearance",
         "Misc",
         "Pause Tiling",
@@ -228,9 +229,8 @@ private func alpha(in bitmap: NSBitmapImageRep, at point: NSPoint) -> CGFloat {
         "Menu Bar",
         "Open Config",
         "Reload Config",
-        "Keyboard Shortcuts…",
     ])
-    let shortcutsItem = try #require(runningAppearance.items.first { $0.title == "Keyboard Shortcuts…" })
+    let shortcutsItem = try #require(menu.items.first { $0.title == "Keyboard Shortcuts…" })
     #expect(shortcutsItem.isEnabled)
     try trigger(shortcutsItem)
     #expect(shortcutsCalls == 1)
@@ -260,6 +260,7 @@ private func alpha(in bitmap: NSBitmapImageRep, at point: NSPoint) -> CGFloat {
     let stoppingTitles = menu.items.filter { !$0.isSeparatorItem }.map(\.title)
     #expect(stoppingTitles == [
         "Stopping ring…",
+        "Keyboard Shortcuts…",
         "Appearance",
         "Misc",
         "Quit ring",
@@ -271,7 +272,6 @@ private func alpha(in bitmap: NSBitmapImageRep, at point: NSPoint) -> CGFloat {
         "Borders (Experimental)…",
         "Menu Bar",
         "Open Config",
-        "Keyboard Shortcuts…",
     ])
     let stoppingMisc = try #require(menu.items.first { $0.title == "Misc" }?.submenu)
     #expect(stoppingMisc.items.filter { !$0.isSeparatorItem }.map(\.title) == [
@@ -287,16 +287,20 @@ private func alpha(in bitmap: NSBitmapImageRep, at point: NSPoint) -> CGFloat {
     #expect(stoppedTitles == [
         "Another ring is already running",
         "Start ring",
+        "Keyboard Shortcuts…",
         "Appearance",
         "Misc",
         "Quit ring",
     ])
+    let stoppedShortcutsItem = try #require(menu.items.first { $0.title == "Keyboard Shortcuts…" })
+    #expect(stoppedShortcutsItem.isEnabled)
+    try trigger(stoppedShortcutsItem)
+    #expect(shortcutsCalls == 2)
     let stoppedAppearance = try #require(menu.items.first { $0.title == "Appearance" }?.submenu)
     #expect(stoppedAppearance.items.filter { !$0.isSeparatorItem }.map(\.title) == [
         "Borders (Experimental)…",
         "Menu Bar",
         "Open Config",
-        "Keyboard Shortcuts…",
     ])
     let stoppedMisc = try #require(menu.items.first { $0.title == "Misc" }?.submenu)
     #expect(stoppedMisc.items.filter { !$0.isSeparatorItem }.map(\.title) == [

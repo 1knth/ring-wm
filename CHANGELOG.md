@@ -13,7 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Per-monitor workspaces (`workspace_scope = "output"`) with canonical 1-based monitor indexing, unplug/replug workspace preservation, and a one-handed `` Alt + ` `` (`mode "monitor"`) leader mode.
 - Built-in GitHub Releases self-updater (`Misc ▸ Check for Updates…` and `ring update [--check]`).
 - Bundled general agent skill (`skills/ring/SKILL.md` inside `ring.app`) and `ring skill [show|install|uninstall]` CLI command.
-- Consent-gated onboarding window with clearer setup pointers and a post-permission Keyboard Shortcuts guide (also reachable from `Appearance ▸ Keyboard Shortcuts…`).
+- Consent-gated onboarding window with clearer setup pointers and a post-permission Keyboard Shortcuts guide (also reachable directly from `Keyboard Shortcuts…` in the Ring menu bar menu).
 
 ### Changed
 
