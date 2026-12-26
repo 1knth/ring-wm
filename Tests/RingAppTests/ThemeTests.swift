@@ -29,14 +29,6 @@ import Testing
     #expect(RGBA.hex(0xff8000) == RGBA(red: 1, green: 128.0 / 255, blue: 0, alpha: 1))
 }
 
-@Test func focusedTabTitleFallsBackToFocusedInactive() {
-    var theme = Theme()
-    #expect(theme.colors(for: .focusedTabTitle) == theme.focusedInactive)
-    theme.focusedTabTitle = theme.urgent
-    #expect(theme.colors(for: .focusedTabTitle) == theme.urgent)
-}
-
-/// One output with one workspace holding two windows side by side, the left one focused.
 private func twoWindowTree() -> (Tree, RenderResult) {
     let tree = Tree()
     let output = tree.makeCon(.output, layout: .output)
@@ -78,21 +70,6 @@ private func twoWindowTree() -> (Tree, RenderResult) {
     #expect(focused.frame == result.placement(of: 11)?.frame)
     #expect(focused.colors.allSatisfy { $0 == theme.focused.childBorder })
     let other = try #require(drawings.first { $0.window == 12 })
-    // Under a title bar the top edge is not drawn.
-    #expect(other.widths[0] == 0)
+    #expect(other.widths == [2, 2, 2, 2])
     #expect(other.colors[1] == theme.unfocused.childBorder)
-}
-
-@Test func titleBarsAreAnchoredToTheirWindow() throws {
-    let (_, result) = twoWindowTree()
-    let theme = Theme()
-    let bars = Drawings.titleBars(result, theme: theme)
-    #expect(bars.count == 1)
-    let bar = try #require(bars.first)
-    #expect(bar.above == 12)
-    #expect(bar.tabs.count == 1)
-    #expect(bar.tabs[0].title == "w12")
-    #expect(bar.tabs[0].background == theme.unfocused.background)
-    #expect(bar.tabs[0].text == theme.unfocused.text)
-    #expect(bar.tabs[0].border == theme.unfocused.border)
 }

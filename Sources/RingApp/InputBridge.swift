@@ -29,7 +29,6 @@ final class InputBridge: Input {
         tap.onEvent = { [weak self] event in self?.handle(event) }
         tap.pointerRegion = { [weak self] point in
             switch self?.areaAt?(point) {
-            case .titlebar: return .titlebar
             case .border: return .border
             case .content: return .content
             case .root: return .root

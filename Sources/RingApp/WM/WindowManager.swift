@@ -89,13 +89,9 @@ final class WindowManager {
     var wantedSpaces: [UInt32: UInt64] = [:]
     var cornerParked: Set<UInt32> = []
     var ringHiddenPIDs: Set<Int32> = []
-    /// Where each of ring's own border and title bar windows is. See `placeOverlays`.
     var overlayPlaces: [UInt32: OverlayPlace] = [:]
-    /// The look that follows a border being put up or moved, and how many of them came one after the other
-    /// without every border being found in place.
     var overlayCheck: ScheduledWork?
     var overlayChecks = 0
-    /// The stacking order each workspace's borders and title bars were last put in, by workspace.
     var drawnStacking: [ConID: [UInt32]] = [:]
     var ledger = FrameLedger()
     var trailingReasserts: [UInt32: ScheduledWork] = [:]
@@ -252,7 +248,6 @@ final class WindowManager {
         input.onAction = { [weak self] action in self?.handle(action) }
         input.areaAt = { [weak self] point in self?.area(at: point) }
         input.claimsDrag = { [weak self] kind, point in self?.claimsDrag(kind, at: point) ?? false }
-        overlays.onTitleBar = { [weak self] event in self?.handle(event) }
         bindingProblems = input.load(config)
         input.reportsPointerMoves = config.focusFollowsMouse
         isMissionControlActive = server.isMissionControlShowing
@@ -306,11 +301,10 @@ final class WindowManager {
             server.assign(pid, toSpace: 0)
             agents[pid]?.assignedSpace = nil
         }
-        overlays.show(borders: [], titleBars: [], font: theme.font, fontSize: theme.fontSize, restack: false)
+        overlays.show(borders: [], restack: false)
         server.onEvent = nil
         apps.onEvent = nil
         input.onAction = nil
-        overlays.onTitleBar = nil
     }
 
     // MARK: Scheduling

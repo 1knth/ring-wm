@@ -3,13 +3,6 @@ import RingLang
 import RingPolicy
 import Foundation
 
-// What the window manager needs from macOS, as protocols. The real implementations wrap RingPrivate (SkyLight),
-// RingAX (Accessibility), RingInput (the event tap) and RingOverlay (borders and title bars); the tests put a
-// simulated desktop behind the same protocols, so window lifecycles, workspace switches and focus are tested
-// without a screen. Everything here is called on the main thread and calls back on the main thread.
-
-// MARK: WindowServer
-
 struct ServerCapabilities: Equatable {
     /// Windows of other apps can be moved to another Space.
     var moveToSpace = true
@@ -210,118 +203,37 @@ struct RGBA: Equatable {
     static let clear = RGBA(red: 0, green: 0, blue: 0, alpha: 0)
 }
 
-/// A border ring around one window. Widths and colours run top, right, bottom, left.
 struct BorderDrawing: Equatable {
     var window: UInt32
-    /// The window's own frame; the ring is drawn outside it.
     var frame: CGRect
     var widths: [CGFloat]
     var colors: [RGBA]
     var radius: CGFloat
-    /// The window is on screen. A window of a hidden workspace keeps the border it was given while it was.
     var isOnScreen = true
 }
 
-struct TabDrawing: Equatable {
-    enum Alignment: Equatable { case left, center, right }
-
-    /// The container the tab stands for.
-    var con: Int
-    var rect: CGRect
-    var title: String
-    /// Marks to show beside the title, each drawn as `[mark]`.
-    var marks: [String]
-    var border: RGBA
-    var background: RGBA
-    var text: RGBA
-    var alignment: Alignment
-}
-
-/// The title row of a tabbed or stacked container, or the title bar of a window with a normal border.
-struct TitleBarDrawing: Equatable {
-    /// The container whose title bar this is.
-    var con: Int
-    var rect: CGRect
-    /// A window the bar is stacked just above, so it shares the window's place among other windows.
-    var above: UInt32?
-    var tabs: [TabDrawing]
-    /// The bar's workspace is on screen. One of a hidden workspace keeps the bar it was given while it was.
-    var isOnScreen = true
-    /// The window whose own title bar this is. Nil for the tabs of a tabbed or stacked container.
-    var window: UInt32?
-
-    /// The bar as it is when its window is at `frame` rather than at `layout`, where the layout has it: moved
-    /// along with the window and as much wider or narrower as the window is.
-    func fitted(to frame: CGRect, from layout: CGRect) -> TitleBarDrawing {
-        guard frame != layout, rect.width > 0 else { return self }
-        var bar = self
-        bar.rect.origin.x += frame.minX - layout.minX
-        bar.rect.origin.y += frame.minY - layout.minY
-        bar.rect.size.width = max(rect.width + frame.width - layout.width, 1)
-        let scale = bar.rect.width / rect.width
-        for index in bar.tabs.indices {
-            let tab = tabs[index].rect
-            bar.tabs[index].rect = CGRect(x: bar.rect.minX + (tab.minX - rect.minX) * scale,
-                                          y: tab.minY + frame.minY - layout.minY,
-                                          width: tab.width * scale, height: tab.height)
-        }
-        return bar
-    }
-}
-
-enum TitleBarEvent: Equatable {
-    /// Buttons are numbered as in X11: 1 left, 2 middle, 3 right.
-    case clicked(tab: Int, button: Int)
-    /// A scroll step over a bar: 4 up, 5 down, 6 left, 7 right.
-    case scrolled(bar: Int, button: Int)
-    /// A tab was dragged and dropped at a point on screen.
-    case dropped(tab: Int, at: CGPoint)
-}
-
-/// One of ring's own windows that decorates another app's.
 struct OverlayWindow: Equatable {
     var id: UInt32
-    /// The window it is stacked against.
     var target: UInt32
 }
 
-/// Where one of ring's own windows is, as far as ring knows.
 struct OverlayPlace: Equatable {
-    /// The Space it is on: what WindowServer last said, or what ring asked for since. Nil when it has not
-    /// been read since it came on screen.
     var space: UInt64?
-    /// Set while that is not what WindowServer said: the time from which its answer counts.
     var readAfter: TimeInterval?
 }
 
 protocol Overlays: AnyObject {
-    var onTitleBar: ((TitleBarEvent) -> Void)? { get set }
-    /// Whether every border and title bar is a window on one Space, which the window manager keeps on the
-    /// Space of the window it decorates. Otherwise they are on all Spaces at once.
     var pinsToSpaces: Bool { get set }
-    /// The borders and title bars that are up.
     var windows: [OverlayWindow] { get }
-    /// Those that were put on screen since the last call: each is on the Space that was current then,
-    /// wherever it was kept before.
     func takeFreshWindows() -> [UInt32]
-    /// Shows exactly these borders and title bars. With `restack` each one is put next to its window in the
-    /// stacking order again; without it only those that are new are.
-    func show(borders: [BorderDrawing], titleBars: [TitleBarDrawing], font: String, fontSize: CGFloat, restack: Bool)
-    /// Moves a window's border along with it while it is dragged.
+    func show(borders: [BorderDrawing], restack: Bool)
     func follow(_ window: UInt32, to frame: CGRect)
-    /// Gives a title bar that is up a new place and size, while its window is dragged or resized.
-    func follow(_ bar: TitleBarDrawing)
-    /// A window was raised: put its border back next to it.
     func restack(_ window: UInt32)
     func setHidden(_ hidden: Bool)
 }
 
-// MARK: Input
-
-/// What a point on screen is part of, for mouse bindings.
 enum PointerArea: Equatable {
-    case titlebar, border, content
-    /// The desktop: no managed window is there.
+    case border, content
     case root
 }
 

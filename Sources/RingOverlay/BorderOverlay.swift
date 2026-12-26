@@ -53,7 +53,7 @@ public final class BorderOverlay {
     }
 
     init(server: OverlayWindowServer) {
-        panels = OverlayPanels(server: server, acceptsMouseEvents: false) { RingView(frame: .zero) }
+        panels = OverlayPanels(server: server) { RingView(frame: .zero) }
         server.displaysChanged = { [weak self] in self?.displaysChanged() }
     }
 

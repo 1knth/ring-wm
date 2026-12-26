@@ -1275,11 +1275,7 @@ func draggingATiledWindowAcrossMonitorsDropsItEvenWhenResized(extraConfig: Strin
     #expect(h.con(a).workspace?.outputCon?.name == "B")
     #expect(h.con(a).workspace === h.con(dialog).workspace)
     #expect(h.desktop.frame(of: a) == rect(1512, 0, 1920, 1080))
-
-    h.overlays.onTitleBar?(.dropped(tab: h.con(b).id, at: CGPoint(x: 1900, y: 350)))
-    h.settle()
-    #expect(h.con(b).workspace?.outputCon?.name == "B")
-    #expect(h.con(b).workspace === h.con(dialog).workspace)
+    _ = b
     h.expectSound()
 }
 
@@ -2127,33 +2123,6 @@ private let bordered = "default_border pixel 2\n"
     #expect(next.tree.focusedWorkspace?.nodes.compactMap { $0.window?.title } == ["a", "b"])
     _ = b
     next.expectSound()
-}
-
-@Test func aWindowsOwnTitleBarGoesWithItWhileItIsDragged() throws {
-    let h = Harness(config: "default_border normal 2\ndefault_floating_border normal 2\n")
-    let app = h.desktop.launch("Ghostty")
-    h.desktop.open(app, "a")
-    let d = h.desktop.open(app, "dialog", frame: rect(200, 200, 300, 200)) { $0.subrole = "AXDialog" }
-    h.start()
-    func bar() throws -> TitleBarDrawing { try #require(h.overlays.titleBars.first { $0.window == d }) }
-    let before = try bar()
-    let start = h.desktop.frame(of: d)
-    h.pressMouse(at: CGPoint(x: start.midX, y: start.minY + 5))
-    // Moved and made wider, with the button still down: the bar is on the window at once, without a commit.
-    let moved = start.offsetBy(dx: 100, dy: 50).insetBy(dx: -20, dy: 0)
-    h.desktop.setFrame(d, moved)
-    h.settle()
-    #expect(try bar().rect == CGRect(x: before.rect.minX + 80, y: before.rect.minY + 50,
-                                     width: before.rect.width + 40, height: before.rect.height))
-    #expect(try bar().tabs[0].rect.width == before.tabs[0].rect.width + 40)
-    // A commit in the middle of the drag leaves it there.
-    h.wm.scheduleCommit()
-    h.settle()
-    #expect(try bar().rect.origin == CGPoint(x: before.rect.minX + 80, y: before.rect.minY + 50))
-    h.releaseMouse()
-    #expect(try bar().rect.origin == CGPoint(x: before.rect.minX + 80, y: before.rect.minY + 50))
-    #expect(try bar().rect.width == before.rect.width + 40)
-    h.expectSound()
 }
 
 @Test func aRestoredTreeTakesItsWindowsTitlesFromTheWindows() throws {

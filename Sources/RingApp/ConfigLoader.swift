@@ -2,9 +2,6 @@ import AppKit
 import RingLang
 import RingModel
 
-// From the config file to what the window manager runs on. RingLang parses the file; this finds it, writes the
-// default one on a first run, and turns the parts that need the machine (the displays, the fonts) into values.
-
 struct LoadedConfig {
     /// The file that was read. Empty when ring runs on built-in defaults because none could be read or written.
     var path: String
@@ -107,23 +104,12 @@ enum ConfigLoader {
         return resolved
     }
 
-    // MARK: Looks
-
     static func theme(_ config: Config) -> Theme {
         var theme = Theme()
         theme.focused = colors(config.colors.focused)
         theme.focusedInactive = colors(config.colors.focusedInactive)
         theme.unfocused = colors(config.colors.unfocused)
         theme.urgent = colors(config.colors.urgent)
-        theme.focusedTabTitle = config.colors.focusedTabTitle.map(colors)
-        switch config.titleAlign {
-        case .left: theme.titleAlign = .left
-        case .center: theme.titleAlign = .center
-        case .right: theme.titleAlign = .right
-        }
-        let font = font(config.font)
-        theme.font = font.family
-        theme.fontSize = font.size
         return theme
     }
 
@@ -135,32 +121,6 @@ enum ConfigLoader {
     static func rgba(_ color: Color) -> RGBA {
         RGBA(red: Double(color.red) / 255, green: Double(color.green) / 255, blue: Double(color.blue) / 255,
              alpha: Double(color.alpha) / 255)
-    }
-
-    /// An i3 `font` value as a family and a size in points on screen. i3 sizes are points at 96 dpi, a third
-    /// larger than macOS points; a size written with `px` is taken as it is. Without a `font` line the system
-    /// font is used.
-    static func font(_ value: String?) -> (family: String, size: CGFloat) {
-        guard var text = value?.trimmingCharacters(in: .whitespaces), !text.isEmpty else { return ("system", 11) }
-        if text.lowercased().hasPrefix("pango:") { text = String(text.dropFirst(6)) }
-        var words = text.split(separator: " ").map(String.init)
-        var size: CGFloat = 8 * 96 / 72
-        if let last = words.last {
-            let lowered = last.lowercased()
-            if lowered.hasSuffix("px"), let pixels = Double(lowered.dropLast(2)) {
-                size = CGFloat(pixels)
-                words.removeLast()
-            } else if let points = Double(lowered.hasSuffix("pt") ? String(lowered.dropLast(2)) : lowered) {
-                size = CGFloat(points) * 96 / 72
-                words.removeLast()
-            }
-        }
-        // Pango puts style words after the family; the family is what is left of them.
-        let styles: Set<String> = ["bold", "italic", "oblique", "regular", "medium", "light", "semibold", "semi-bold",
-                                   "heavy", "black", "thin", "condensed", "normal", "book"]
-        while let last = words.last, styles.contains(last.lowercased()) { words.removeLast() }
-        let family = words.joined(separator: " ")
-        return (family.isEmpty ? "system" : family, (size * 2).rounded() / 2)
     }
 
     // MARK: Workspaces

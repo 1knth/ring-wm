@@ -103,9 +103,6 @@ hide_method auto
 output * reserve bottom 30
 output dell reserve top 34
 
-# Show a row of window titles above tabbed and stacked containers. Off by default.
-tab_bars yes
-
 # Run a shell command whenever an IPC event fires:
 # events: workspace, window, output, mode, binding, shutdown, tick
 # Hook environment variables: RING_EVENT, RING_CHANGE, RING_WORKSPACE, RING_PREV_WORKSPACE, RING_OUTPUT
@@ -187,7 +184,7 @@ reserve top 0 bottom 30
 
 ### QuickZsh
 
-[QuickZsh](https://github.com/1knth/quickzsh) finds and connects to `ring` by itself; neither side needs any config. Bars should reserve their space with `reserve`, not `gaps`, which overwrites your own gaps and stays behind if the bar crashes. If your bar shows the tabs of tabbed and stacked containers, leave ring's own off (`tab_bars no`, the default).
+[QuickZsh](https://github.com/1knth/quickzsh) finds and connects to `ring` by itself; neither side needs any config. Bars should reserve their space with `reserve`, not `gaps`, which overwrites your own gaps and stays behind if the bar crashes.
 
 ### Isolated agent workspaces (`agent` commands)
 

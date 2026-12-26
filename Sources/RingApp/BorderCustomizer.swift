@@ -28,7 +28,7 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     private var isSyncingControls = false
 
     private let previewView = BorderPreviewView()
-    private let styleControl = NSSegmentedControl(labels: ["None", "Pixel", "Normal"], trackingMode: .selectOne, target: nil, action: nil)
+    private let styleControl = NSSegmentedControl(labels: ["None", "Pixel"], trackingMode: .selectOne, target: nil, action: nil)
     private let widthSlider = NSSlider(value: 2, minValue: 1, maxValue: 12, target: nil, action: nil)
     private let widthValueLabel = NSTextField(labelWithString: "2 pt")
     private let floatingPopup = NSPopUpButton(frame: .zero, pullsDown: false)
@@ -250,12 +250,12 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         floatingWidthLabel.widthAnchor.constraint(equalToConstant: 32).isActive = true
 
         floatingPopup.controlSize = .small
-        floatingPopup.addItems(withTitles: ["Match Tiled", "None", "Pixel", "Normal"])
+        floatingPopup.addItems(withTitles: ["Match Tiled", "None", "Pixel"])
         floatingPopup.target = self
         floatingPopup.action = #selector(floatingStyleChanged)
 
         floatingWidthStepper.controlSize = .small
-        floatingWidthStepper.minValue = 0
+        floatingWidthStepper.minValue = 1
         floatingWidthStepper.maxValue = 12
         floatingWidthStepper.increment = 1
         floatingWidthStepper.valueWraps = false
@@ -381,17 +381,15 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
 
         switch current.defaultBorder.style {
         case .none: styleControl.selectedSegment = 0
-        case .pixel: styleControl.selectedSegment = 1
-        case .normal: styleControl.selectedSegment = 2
+        case .pixel, .normal: styleControl.selectedSegment = 1
         }
 
         let hasWidth = current.defaultBorder.style != .none
         let maxWidth = max(12, current.defaultBorder.width)
-        widthSlider.minValue = current.defaultBorder.style == .normal ? 0 : 1
         widthSlider.maxValue = Double(maxWidth)
         widthSlider.isEnabled = hasWidth
         if hasWidth {
-            widthSlider.doubleValue = Double(min(max(current.defaultBorder.width, Int(widthSlider.minValue)), maxWidth))
+            widthSlider.doubleValue = Double(min(max(current.defaultBorder.width, 1), maxWidth))
             widthValueLabel.stringValue = "\(current.defaultBorder.width) pt"
         } else {
             widthSlider.doubleValue = Double(min(max(lastTiledWidth, 1), maxWidth))
@@ -404,16 +402,14 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         } else {
             switch current.defaultFloatingBorder.style {
             case .none: floatingPopup.selectItem(at: 1)
-            case .pixel: floatingPopup.selectItem(at: 2)
-            case .normal: floatingPopup.selectItem(at: 3)
+            case .pixel, .normal: floatingPopup.selectItem(at: 2)
             }
         }
         let showFloatingWidth = !matchesTiled && current.defaultFloatingBorder.style != .none
         floatingWidthLabel.isHidden = !showFloatingWidth
         floatingWidthStepper.isHidden = !showFloatingWidth
         if showFloatingWidth {
-            floatingWidthStepper.minValue = current.defaultFloatingBorder.style == .normal ? 0 : 1
-            floatingWidthStepper.doubleValue = Double(min(max(current.defaultFloatingBorder.width, Int(floatingWidthStepper.minValue)), 12))
+            floatingWidthStepper.doubleValue = Double(min(max(current.defaultFloatingBorder.width, 1), 12))
             floatingWidthLabel.stringValue = "\(current.defaultFloatingBorder.width) pt"
         }
 
@@ -547,12 +543,9 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         switch styleControl.selectedSegment {
         case 0:
             next.defaultBorder = BorderSetting(style: .none, width: 0)
-        case 1:
+        default:
             let width = current.defaultBorder.width > 0 ? current.defaultBorder.width : lastTiledWidth
             next.defaultBorder = BorderSetting(style: .pixel, width: max(1, width))
-        default:
-            let width = current.defaultBorder.style == .none ? lastTiledWidth : current.defaultBorder.width
-            next.defaultBorder = BorderSetting(style: .normal, width: max(0, width))
         }
         if floatingMatched { next.defaultFloatingBorder = next.defaultBorder }
         applyChange(next)
@@ -577,12 +570,9 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
             next.defaultFloatingBorder = next.defaultBorder
         case 1:
             next.defaultFloatingBorder = BorderSetting(style: .none, width: 0)
-        case 2:
+        default:
             let width = current.defaultFloatingBorder.width > 0 ? current.defaultFloatingBorder.width : lastFloatingWidth
             next.defaultFloatingBorder = BorderSetting(style: .pixel, width: max(1, width))
-        default:
-            let width = current.defaultFloatingBorder.style == .none ? lastFloatingWidth : current.defaultFloatingBorder.width
-            next.defaultFloatingBorder = BorderSetting(style: .normal, width: max(0, width))
         }
         applyChange(next)
     }
@@ -809,7 +799,7 @@ private final class BorderPreviewView: NSView {
         let hideHorizontal = hideEdges == .horizontal || hideEdges == .both
         let hideVertical = hideEdges == .vertical || hideEdges == .both
 
-        let topWidth = (style == .normal || hideHorizontal) ? 0 : baseWidth
+        let topWidth = hideHorizontal ? 0 : baseWidth
         let bottomWidth = hideHorizontal ? 0 : baseWidth
         let leftWidth = (hideVertical && outerLeft) ? 0 : baseWidth
         let rightWidth = (hideVertical && outerRight) ? 0 : baseWidth
@@ -854,46 +844,30 @@ private final class BorderPreviewView: NSView {
         context.setFillColor(fill)
         context.fill(innerRect)
 
-        if style == .normal {
-            let titleRect = CGRect(x: innerRect.minX, y: innerRect.minY, width: innerRect.width, height: 14)
-            context.setFillColor(colors.background.cgColor)
-            context.fill(titleRect)
-            context.setStrokeColor(colors.border.cgColor)
-            context.setLineWidth(1)
-            context.stroke(titleRect.insetBy(dx: 0.5, dy: 0.5))
-            drawText(title, in: titleRect.insetBy(dx: 5, dy: 1), color: colors.text.nsColor, size: 8.5, weight: .medium)
-
-            let barColor = (isDark ? NSColor.white : NSColor.black).withAlphaComponent(0.10).cgColor
-            context.setFillColor(barColor)
-            let lineY = titleRect.maxY + 8
-            context.fill(CGRect(x: innerRect.minX + 8, y: lineY, width: max(0, innerRect.width * 0.58), height: 4))
-            context.fill(CGRect(x: innerRect.minX + 8, y: lineY + 8, width: max(0, innerRect.width * 0.40), height: 4))
-        } else {
-            let dotColors: [NSColor] = [
-                NSColor(srgbRed: 1, green: 0.37, blue: 0.34, alpha: indicatorRight ? 0.9 : 0.35),
-                NSColor(srgbRed: 1, green: 0.74, blue: 0.18, alpha: indicatorRight ? 0.9 : 0.35),
-                NSColor(srgbRed: 0.16, green: 0.79, blue: 0.25, alpha: indicatorRight ? 0.9 : 0.35),
-            ]
-            for (index, dotColor) in dotColors.enumerated() {
-                context.setFillColor(dotColor.cgColor)
-                context.fillEllipse(in: CGRect(x: innerRect.minX + 7 + CGFloat(index) * 8, y: innerRect.minY + 6, width: 5, height: 5))
-            }
-            let bodyTop = innerRect.minY + 14
-            let labelRect = CGRect(
-                x: innerRect.minX + 6,
-                y: bodyTop + (innerRect.maxY - bodyTop - 12) / 2,
-                width: innerRect.width - 12,
-                height: 12
-            )
-            let labelColor = indicatorRight ? NSColor.labelColor : NSColor.secondaryLabelColor
-            drawText(title, in: labelRect, color: labelColor, size: 9.5, weight: indicatorRight ? .medium : .regular, centered: true)
+        let dotColors: [NSColor] = [
+            NSColor(srgbRed: 1, green: 0.37, blue: 0.34, alpha: indicatorRight ? 0.9 : 0.35),
+            NSColor(srgbRed: 1, green: 0.74, blue: 0.18, alpha: indicatorRight ? 0.9 : 0.35),
+            NSColor(srgbRed: 0.16, green: 0.79, blue: 0.25, alpha: indicatorRight ? 0.9 : 0.35),
+        ]
+        for (index, dotColor) in dotColors.enumerated() {
+            context.setFillColor(dotColor.cgColor)
+            context.fillEllipse(in: CGRect(x: innerRect.minX + 7 + CGFloat(index) * 8, y: innerRect.minY + 6, width: 5, height: 5))
         }
+        let bodyTop = innerRect.minY + 14
+        let labelRect = CGRect(
+            x: innerRect.minX + 6,
+            y: bodyTop + (innerRect.maxY - bodyTop - 12) / 2,
+            width: innerRect.width - 12,
+            height: 12
+        )
+        let labelColor = indicatorRight ? NSColor.labelColor : NSColor.secondaryLabelColor
+        drawText(title, in: labelRect, color: labelColor, size: 9.5, weight: indicatorRight ? .medium : .regular)
         context.restoreGState()
     }
 
-    private func drawText(_ text: String, in rect: CGRect, color: NSColor, size: CGFloat, weight: NSFont.Weight, centered: Bool = false) {
+    private func drawText(_ text: String, in rect: CGRect, color: NSColor, size: CGFloat, weight: NSFont.Weight) {
         let paragraph = NSMutableParagraphStyle()
-        paragraph.alignment = centered ? .center : .left
+        paragraph.alignment = .center
         paragraph.lineBreakMode = .byTruncatingTail
         let attributes: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: size, weight: weight),

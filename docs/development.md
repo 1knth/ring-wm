@@ -14,7 +14,7 @@
 Pure Swift Core (headless, deterministic)
 ├── RingModel     Container tree types, geometry, settings, border/gap models
 ├── RingTree      Tree mutations (manage, split, focus, move, resize, float, scratchpad, workspaces)
-├── RingRender    Single-pass layout engine, border/titlebar geometry, hit targets, I3JSON streaming
+├── RingRender    Single-pass layout engine, border geometry, hit targets, I3JSON streaming
 ├── RingLang      i3 config parser, command parser, criteria matcher, default config
 ├── RingPolicy    Pure decision logic: Stages (Spaces), Placement, FocusPolicy, FrameLedger, WindowClassifier
 ├── RingIPC       i3-ipc binary framing, Unix domain socket server/client, socket resolution
@@ -24,7 +24,7 @@ macOS Integration (live desktop / WindowServer / AX)
 ├── RingPrivate   Objective-C bridge to SkyLight / CoreGraphics private APIs (probed dynamically)
 ├── RingAX        Accessibility client, per-app queues, frame writes, window observers
 ├── RingInput     CGEventTap hotkey/mouse matcher, keymap translation, secure-input detection
-└── RingOverlay   Click-through border and tab/stacked title bar NSPanels
+└── RingOverlay   Click-through border NSPanels
 
 Application & Binaries
 ├── RingApp       WindowManager orchestration, AppKit lifecycle, menu bar status item, BorderCustomizer, CLI
@@ -100,7 +100,7 @@ Once verified running (`ps -eo pid,lstart,command | grep ring.app` and `tail ~/L
 - **Commit/input tracing:** set `RING_TRACE=1` to write per-stage timings (`tap`, `binding`, `command`, `render`, `place`, `focus`, `draw`, `events`) to stderr.
 - **Interactive dev tools:**
   - `swift run InputProbe` — inspect raw `CGEventTap` keycodes, modifiers, and mouse events.
-  - `swift run OverlayDemo` — inspect border and title bar rendering standalone.
+  - `swift run OverlayDemo` — inspect border rendering standalone.
   - `swift run AXTestHost` — lightweight Cocoa window fixture used by `RingAXTests` and desktop benchmarks.
 
 ## Release packaging

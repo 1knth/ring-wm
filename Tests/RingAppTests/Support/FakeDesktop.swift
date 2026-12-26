@@ -973,21 +973,16 @@ final class FakeAccessibility: Accessibility {
 }
 
 final class FakeOverlays: Overlays {
-    var onTitleBar: ((TitleBarEvent) -> Void)?
     private(set) var borders: [BorderDrawing] = []
-    private(set) var titleBars: [TitleBarDrawing] = []
     private(set) var isHidden = false
     private(set) var followed: [UInt32: CGRect] = [:]
     var pinsToSpaces = false
-    /// Where the border windows are windows like any other.
     weak var desktop: FakeDesktop?
-    /// A border's own window has the number of the window it surrounds plus this.
     static let borderOffset: UInt32 = 10_000
     var windows: [OverlayWindow] {
         borders.filter { $0.isOnScreen || up.contains($0.window) }
             .map { OverlayWindow(id: $0.window + Self.borderOffset, target: $0.window) }
     }
-    /// The windows whose border has been on screen.
     private var up: Set<UInt32> = []
     private var fresh: [UInt32] = []
     func takeFreshWindows() -> [UInt32] {
@@ -995,13 +990,11 @@ final class FakeOverlays: Overlays {
         return fresh.map { $0 + Self.borderOffset }
     }
 
-    /// How often the overlays were asked to put every border next to its window again.
     private(set) var restacks = 0
 
-    func show(borders: [BorderDrawing], titleBars: [TitleBarDrawing], font: String, fontSize: CGFloat, restack: Bool) {
+    func show(borders: [BorderDrawing], restack: Bool) {
         if restack { restacks += 1 }
         self.borders = borders
-        self.titleBars = titleBars
         for gone in up.subtracting(borders.map(\.window)) { desktop?.panelDown(gone + Self.borderOffset) }
         up.formIntersection(borders.map(\.window))
         for border in borders where border.isOnScreen && up.insert(border.window).inserted {
@@ -1011,10 +1004,6 @@ final class FakeOverlays: Overlays {
     }
 
     func follow(_ window: UInt32, to frame: CGRect) { followed[window] = frame }
-    func follow(_ bar: TitleBarDrawing) {
-        guard let index = titleBars.firstIndex(where: { $0.con == bar.con }) else { return }
-        titleBars[index] = bar
-    }
     func restack(_ window: UInt32) {}
     func setHidden(_ hidden: Bool) { isHidden = hidden }
 }

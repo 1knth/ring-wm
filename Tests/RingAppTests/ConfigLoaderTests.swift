@@ -40,19 +40,6 @@ private func gaps(top: Int) -> Gaps { Gaps(inner: 0, top: top, right: 0, bottom:
     #expect(resolved["LG"] == gaps(top: 4))
 }
 
-@Test func fontsAreSizedForTheScreen() {
-    #expect(ConfigLoader.font(nil).family == "system")
-    #expect(ConfigLoader.font(nil).size == 11)
-    // Points at 96 dpi are a third larger on screen.
-    #expect(ConfigLoader.font("pango:monospace 9").family == "monospace")
-    #expect(ConfigLoader.font("pango:monospace 9").size == 12)
-    #expect(ConfigLoader.font("pango:DejaVu Sans Mono 10").family == "DejaVu Sans Mono")
-    #expect(ConfigLoader.font("pango:DejaVu Sans Mono 10").size == 13.5)
-    #expect(ConfigLoader.font("pango:Helvetica Neue Bold 13px").family == "Helvetica Neue")
-    #expect(ConfigLoader.font("pango:Helvetica Neue Bold 13px").size == 13)
-    #expect(ConfigLoader.font("Menlo").family == "Menlo")
-}
-
 @Test func themeComesFromTheConfig() {
     let loaded = ConfigLoader.parse("""
         client.focused #ff0000 #00ff00 #0000ff #ffff00 #00ffff80
@@ -65,11 +52,7 @@ private func gaps(top: Int) -> Gaps { Gaps(inner: 0, top: top, right: 0, bottom:
     #expect(theme.focused.border == RGBA(red: 1, green: 0, blue: 0, alpha: 1))
     #expect(theme.focused.indicator == RGBA(red: 1, green: 1, blue: 0, alpha: 1))
     #expect(theme.focused.childBorder == RGBA(red: 0, green: 1, blue: 1, alpha: 128.0 / 255))
-    #expect(theme.focusedTabTitle?.background == RGBA.hex(0x222222))
     #expect(theme.unfocused == Theme().unfocused)
-    #expect(theme.titleAlign == .center)
-    #expect(theme.font == "Menlo")
-    #expect(theme.fontSize == 12)
 }
 
 @Test func mentionedWorkspacesComeFromEveryCommandAndRule() {

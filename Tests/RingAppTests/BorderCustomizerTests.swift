@@ -196,4 +196,24 @@ import Testing
     #expect(note.textColor == .secondaryLabelColor)
     #expect(note.alignmentRect(forFrame: note.frame).width <= 288)
     #expect(note.frame.height >= 24)
+
+    func allControls<T: NSView>(of type: T.Type, in view: NSView) -> [T] {
+        var result: [T] = []
+        if let match = view as? T { result.append(match) }
+        for subview in view.subviews { result += allControls(of: type, in: subview) }
+        return result
+    }
+
+    let segmented = try #require(allControls(of: NSSegmentedControl.self, in: contentView).first)
+    #expect((0..<segmented.segmentCount).map { segmented.label(forSegment: $0) } == ["None", "Pixel"])
+
+    let popups = allControls(of: NSPopUpButton.self, in: contentView)
+    let floatingPopup = try #require(popups.first { $0.itemTitles.contains("Match Tiled") })
+    #expect(floatingPopup.itemTitles == ["Match Tiled", "None", "Pixel"])
+
+    let loaded = ConfigLoader.parse("default_border normal 3\ndefault_floating_border normal 4\n", path: "", fileSystem: .inMemory([:]))
+    customizer.present(snapshot: .init(loaded: loaded, containerBorders: [:]), anchor: nil)
+    #expect(segmented.selectedSegment == 1)
+    #expect(floatingPopup.indexOfSelectedItem == 2)
+    customizer.flushAndClose()
 }

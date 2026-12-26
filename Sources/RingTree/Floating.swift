@@ -6,14 +6,12 @@ import Foundation
 // its workspace and carries the position and size; the wrapper's rect includes the window's border.
 
 public extension Tree {
-    /// The space a container's border and title bar take around its window: (horizontal, vertical).
     internal func decoration(of con: Con) -> CGSize {
         let width = CGFloat(con.borderWidth >= 0 ? con.borderWidth
             : (con.isFloating ? settings.defaultFloatingBorderWidth : settings.defaultBorderWidth))
         switch con.borderStyle {
         case .none: return .zero
-        case .pixel: return CGSize(width: 2 * width, height: 2 * width)
-        case .normal: return CGSize(width: 2 * width, height: width + CGFloat(settings.titleBarHeight))
+        case .pixel, .normal: return CGSize(width: 2 * width, height: 2 * width)
         }
     }
 
@@ -82,7 +80,7 @@ public extension Tree {
         // So that the window itself stays where it was.
         if !unplaced {
             wrapper.rect.origin.x -= border.width / 2
-            wrapper.rect.origin.y -= con.borderStyle == .normal ? border.height - border.width / 2 : border.height / 2
+            wrapper.rect.origin.y -= border.height / 2
         }
         checkFloatingSize(wrapper)
 

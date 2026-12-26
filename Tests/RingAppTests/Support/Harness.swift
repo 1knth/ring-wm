@@ -36,7 +36,7 @@ final class Harness {
         self.scheduler = desktop.scheduler
         self.desktop = desktop
         overlays.desktop = desktop
-        let loaded = ConfigLoader.parse("tab_bars yes\n" + config, path: "/config", fileSystem: .inMemory([:]))
+        let loaded = ConfigLoader.parse(config, path: "/config", fileSystem: .inMemory([:]))
         precondition(loaded.errors.isEmpty, "config errors: \(loaded.errors)")
         wm = WindowManager(server: desktop.server, apps: desktop.accessibility, overlays: overlays, input: input,
                            scheduler: scheduler, config: loaded,

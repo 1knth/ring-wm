@@ -39,12 +39,8 @@ private func threeWindows(config: String = plain) -> (Harness, a: UInt32, b: UIn
     let (h, a, b, c) = threeWindows()
     #expect(h.run("layout tabbed"))
     #expect(h.dump == "A{>1:H[T[a b c*]]}")
-    // One window on screen below a row of tabs; the others are on the hidden Space.
     #expect(h.desktop.onScreen() == [c])
-    #expect(h.overlays.titleBars.count == 1)
-    #expect(h.overlays.titleBars[0].tabs.map(\.title) == ["a", "b", "c"])
-    let bar = h.overlays.titleBars[0].rect
-    #expect(h.desktop.frame(of: c) == rect(0, bar.height, 1440, 900 - bar.height))
+    #expect(h.desktop.frame(of: c) == rect(0, 0, 1440, 900))
     #expect(h.run("focus left"))
     h.wait(0.5)
     #expect(h.desktop.onScreen() == [b])

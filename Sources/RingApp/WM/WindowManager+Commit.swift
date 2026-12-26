@@ -7,10 +7,6 @@ import RingTrace
 import RingTree
 import Foundation
 
-// The commit: make the screen match the tree. One layout pass, then Spaces, frames, focus, borders and title
-// bars, and the events the changes produced. Also what comes back from the screen: frames that changed without
-// ring, and the mouse.
-
 extension WindowManager {
     func commit() {
         commitScheduled = false
@@ -231,8 +227,6 @@ extension WindowManager {
         }
     }
 
-    // MARK: Borders and title bars
-
     private func verifyMovedWindows() {
         verification = nil
         guard isRunning, !movedToVerify.isEmpty else { return }
@@ -248,12 +242,10 @@ extension WindowManager {
     }
 
     private func draw(_ result: RenderResult) {
-        let hasAnyDecorations = !result.borders.isEmpty || !result.titleBars.isEmpty
-            || (usesStages && (!result.stagedBorders.isEmpty || !result.stagedTitleBars.isEmpty))
+        let hasBorders = !result.borders.isEmpty || (usesStages && !result.stagedBorders.isEmpty)
         overlays.pinsToSpaces = usesStages
         var borders: [BorderDrawing] = []
-        var titleBars: [TitleBarDrawing] = []
-        if hasAnyDecorations {
+        if hasBorders {
             let radius: (UInt32) -> CGFloat = { [weak self] window in
                 guard let self, let record = self.records[window] else { return 0 }
                 if let radius = record.cornerRadius { return radius }
@@ -266,19 +258,13 @@ extension WindowManager {
                 return 12
             }
             borders = Drawings.borders(result, theme: theme, radius: radius)
-            titleBars = Drawings.titleBars(result, theme: theme)
-            if usesStages, !result.stagedBorders.isEmpty || !result.stagedTitleBars.isEmpty {
+            if usesStages, !result.stagedBorders.isEmpty {
                 var staged: [UInt32: Bool] = [:]
                 staged.reserveCapacity(result.windows.count)
                 for placement in result.windows {
                     staged[placement.window] = placement.workspace.map { stages.stage[$0] != nil } ?? false
                 }
-                if !result.stagedBorders.isEmpty {
-                    borders += Drawings.stagedBorders(result, theme: theme, radius: radius).filter { staged[$0.window] == true }
-                }
-                if !result.stagedTitleBars.isEmpty {
-                    titleBars += Drawings.stagedTitleBars(result, theme: theme).filter { bar in bar.above.map { staged[$0] == true } ?? false }
-                }
+                borders += Drawings.stagedBorders(result, theme: theme, radius: radius).filter { staged[$0.window] == true }
             }
             for index in borders.indices {
                 if let actual = ledger.settled(borders[index].window) { borders[index].frame = actual }
@@ -286,11 +272,6 @@ extension WindowManager {
             borders.removeAll { border in
                 guard let record = records[border.window] else { return false }
                 return record.isDragged || record.facts.isChangingFullscreen
-            }
-            for index in titleBars.indices where titleBars[index].isOnScreen {
-                guard let window = titleBars[index].window, let placement = result.placement(of: window), placement.isVisible,
-                      let actual = actualFrame(of: window) else { continue }
-                titleBars[index] = titleBars[index].fitted(to: actual, from: placement.frame)
             }
         }
         var restack = false
@@ -301,39 +282,19 @@ extension WindowManager {
         if drawnStacking.count > result.workspaceStacking.count + 32 {
             drawnStacking = drawnStacking.filter { tree.con(id: $0.key) != nil }
         }
-        overlays.show(borders: borders, titleBars: titleBars, font: theme.font, fontSize: theme.fontSize, restack: restack)
+        overlays.show(borders: borders, restack: restack)
         if usesStages { placeOverlays() }
     }
 
-    /// Where a window is when that may not be where the layout has it: where the user has dragged it so far,
-    /// or what its app made of the frame it was asked to take.
     func actualFrame(of window: UInt32) -> CGRect? {
         if modifierDrag?.window == window { return ledger.requested(window) }
         if let record = records[window], record.isDragged { return record.facts.frame }
         return ledger.settled(window)
     }
 
-    /// Takes a window's border and its own title bar along to where the window is while it is dragged or
-    /// resized, without waiting for a commit.
-    private func decorationsFollow(_ window: UInt32, to frame: CGRect) {
-        overlays.follow(window, to: frame)
-        guard let result = lastRender, let placement = result.placement(of: window), placement.isVisible,
-              let bar = Drawings.titleBars(result, theme: theme).first(where: { $0.window == window }) else { return }
-        overlays.follow(bar.fitted(to: frame, from: placement.frame))
-    }
-
-    /// How long after a border or title bar window came on screen, or was asked to change Space, its Space is
-    /// read. AppKit puts a window on the display's current Space a moment after it is ordered in (2 to 11 ms
-    /// later, measured on macOS 15.7.7), wherever it was sent in between; before that, where it is says nothing.
     static let overlaySettle: TimeInterval = 0.05
-    /// How many looks in a row follow borders that are not in place before the heartbeat takes over.
     static let overlayCheckLimit = 6
 
-    /// Keeps every border and title bar on the Space of the window it goes with. Where each one is, is read
-    /// from WindowServer with every sync, like the windows themselves, and one that is somewhere else is
-    /// moved: a request that did not arrive, a window AppKit put back on the current Space, and one that came
-    /// down with a Space that was removed are all put right by the next look. A border left on the Dock's
-    /// Space would show on every workspace that has no window to cover it.
     private func placeOverlays() {
         let windows = overlays.windows
         let up = Set(windows.map(\.id))
@@ -411,11 +372,10 @@ extension WindowManager {
         }
         checkHold()
         if held?.contains(id) == true {
-            // The user is dragging or resizing it. Leave it alone until the button is released.
             clearTrailingReassert(id)
             record.isDragged = true
             dragged.insert(id)
-            decorationsFollow(id, to: frame)
+            overlays.follow(id, to: frame)
         } else {
             movedByItself(record, to: frame)
         }
@@ -635,7 +595,7 @@ extension WindowManager {
             frame.size.height = max(frame.height + dy, CGFloat(config.floatingMinimumSize.height))
         }
         if ledger.want(drag.window, frame) { write(frame, to: record) }
-        decorationsFollow(drag.window, to: frame)
+        overlays.follow(drag.window, to: frame)
     }
 
     func modifierDragEnded(at point: CGPoint) {
@@ -666,18 +626,14 @@ extension WindowManager {
     func area(at point: CGPoint) -> PointerArea? {
         guard let result = lastRender, !isMissionControlActive else { return nil }
         switch result.target(at: point) {
-        case .tab:
-            return .titlebar
         case .window(_, let window):
             if let top = server.window(at: point), top != window { return nil }
             return result.placement(of: window)?.frame.contains(point) == true ? .content : .border
         case nil:
-            // Something that is not ring's may be there: the menu bar, the Dock, a panel.
             return server.window(at: point) == nil ? .root : nil
         }
     }
 
-    /// Focus follows the mouse: the window under the pointer gets focus, without being raised.
     func pointerMoved(to point: CGPoint) {
         guard config.focusFollowsMouse, !server.isLeftMouseDown, modifierDrag == nil,
               let placement = managedWindow(at: point), placement.window != lastRender?.focusedWindow,
@@ -686,44 +642,11 @@ extension WindowManager {
         treeActivate(con)
         scheduleCommit()
     }
-
-    // MARK: Title bars
-
-    func handle(_ event: TitleBarEvent) {
-        switch event {
-        case .clicked(let tab, let button):
-            guard button == 1, let con = tree.con(id: tab) else { return }
-            treeActivate(con.focusedLeaf)
-            scheduleCommit()
-        case .scrolled(let bar, let button):
-            // As in i3: the wheel over a title row goes to the previous or next child, without wrapping.
-            guard let con = tree.con(id: bar), let current = con.focusOrder.first(where: { con.nodes.contains($0) }),
-                  let index = con.nodes.firstIndex(where: { $0 === current }) else { return }
-            let next = button == 4 || button == 6 ? index - 1 : index + 1
-            guard con.nodes.indices.contains(next) else { return }
-            treeActivate(con.nodes[next].focusedLeaf)
-            scheduleCommit()
-        case .dropped(let tab, let point):
-            guard config.tilingDrag.contains(.titlebar), let con = tree.con(id: tab), !con.isInsideFloating else { return }
-            drop(con, at: point)
-            scheduleCommit()
-        }
-    }
 }
 
-/// A drag begun with the floating modifier held.
 struct ModifierDrag {
     var window: UInt32
     var kind: DragKind
     var start: CGPoint
     var original: CGRect
-}
-
-extension Con {
-    /// The container focus ends up on inside this one: its most recently focused child, and so on down.
-    var focusedLeaf: Con {
-        var con = self
-        while let next = con.focusOrder.first { con = next }
-        return con
-    }
 }
