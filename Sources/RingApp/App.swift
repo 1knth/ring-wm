@@ -260,6 +260,7 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
                 openBorders: { [unowned self] anchor in self.openBorderCustomizer(from: anchor) },
                 toggleRunning: { [unowned self] in self.toggleRunning() },
                 grantAccess: { [unowned self] in self.onboarding.showPermissionGuide() },
+                showShortcuts: { [unowned self] in self.onboarding.showKeybindsGuide() },
                 updateAction: { [unowned self] in self.performUpdateAction() },
                 quit: { [unowned self] in self.quit() }
             )
@@ -752,9 +753,9 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         if borderCustomizer == nil {
             borderCustomizer = BorderCustomizer(
                 onApply: { [weak self] updated, previous, updatedLoaded, restoreBorders in
-                    guard let self, self.wm != nil else { return }
+                    guard let self else { return }
                     self.loaded = updatedLoaded
-                    self.wm.applyBorders(updated, previous: previous, loaded: updatedLoaded, restoreBorders: restoreBorders)
+                    self.wm?.applyBorders(updated, previous: previous, loaded: updatedLoaded, restoreBorders: restoreBorders)
                 },
                 onWrite: { path, text in
                     do {
@@ -768,7 +769,7 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
             )
         }
         borderCustomizer?.present(
-            snapshot: BorderCustomizer.Snapshot(loaded: loaded, containerBorders: wm.captureContainerBorders()),
+            snapshot: BorderCustomizer.Snapshot(loaded: loaded, containerBorders: wm?.captureContainerBorders() ?? [:]),
             anchor: anchor
         )
     }

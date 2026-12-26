@@ -69,6 +69,7 @@ final class StatusItem: NSObject, NSMenuDelegate {
     private let openBorders: (NSStatusBarButton?) -> Void
     private let toggleRunning: () -> Void
     private let grantAccess: () -> Void
+    private let showShortcuts: () -> Void
     private let updateAction: () -> Void
     private let quit: () -> Void
     private let defaults: UserDefaults
@@ -82,6 +83,7 @@ final class StatusItem: NSObject, NSMenuDelegate {
         openBorders: @escaping (NSStatusBarButton?) -> Void,
         toggleRunning: @escaping () -> Void,
         grantAccess: @escaping () -> Void = {},
+        showShortcuts: @escaping () -> Void = {},
         updateAction: @escaping () -> Void = {},
         quit: @escaping () -> Void,
         defaults: UserDefaults = .standard,
@@ -92,6 +94,7 @@ final class StatusItem: NSObject, NSMenuDelegate {
         self.openBorders = openBorders
         self.toggleRunning = toggleRunning
         self.grantAccess = grantAccess
+        self.showShortcuts = showShortcuts
         self.updateAction = updateAction
         self.quit = quit
         self.defaults = defaults
@@ -291,12 +294,12 @@ final class StatusItem: NSObject, NSMenuDelegate {
         if state.runState != .running {
             menu.addItem(state.runState == .stopped ? action("Start ring", #selector(toggleRing)) : note("Stopping ring…"))
             menu.addItem(.separator())
-            menu.addItem(viewModeMenu())
-            menu.addItem(action("Open Config", #selector(openConfig)))
-            menu.addItem(action("Show Log", #selector(openLog)))
-            addUpdateItems(to: menu, state: state)
+            menu.addItem(preferencesMenu(isRunning: false))
+            menu.addItem(miscMenu(for: state))
+            if let updateItem = activeUpdateMenuItem(for: state.updateState) {
+                menu.addItem(updateItem)
+            }
             menu.addItem(.separator())
-            menu.addItem(note(state.runState == .stopped ? "ring \(state.version) (stopped)" : "ring \(state.version)"))
             menu.addItem(action("Quit ring", #selector(quitRing)))
             return
         }
@@ -356,32 +359,64 @@ final class StatusItem: NSObject, NSMenuDelegate {
         }
         menu.addItem(.separator())
 
-        menu.addItem(action("Customize Borders…", #selector(customizeBorders)))
-        menu.addItem(viewModeMenu())
-        menu.addItem(action("Open Config", #selector(openConfig)))
-        menu.addItem(command("Reload Config", "reload"))
-        menu.addItem(command("Restart ring", "restart"))
-        menu.addItem(action("Stop ring", #selector(toggleRing)))
-        menu.addItem(action("Show Log", #selector(openLog)))
-        addUpdateItems(to: menu, state: state)
+        menu.addItem(preferencesMenu(isRunning: true))
+        menu.addItem(miscMenu(for: state))
+        if let updateItem = activeUpdateMenuItem(for: state.updateState) {
+            menu.addItem(updateItem)
+        }
         menu.addItem(.separator())
-        menu.addItem(note("ring \(state.version)"))
+        menu.addItem(action("Pause Tiling", #selector(toggleRing)))
+        menu.addItem(command("Restart ring", "restart"))
         menu.addItem(action("Quit ring", #selector(quitRing)))
     }
 
-    private func addUpdateItems(to menu: NSMenu, state: StatusSnapshot) {
+    private func preferencesMenu(isRunning: Bool) -> NSMenuItem {
+        let menu = NSMenu()
+        menu.addItem(action("Customize Borders…", #selector(customizeBorders)))
+        menu.addItem(viewModeMenu())
         menu.addItem(.separator())
-        switch state.updateState {
+        menu.addItem(action("Open Config", #selector(openConfig)))
+        if isRunning {
+            menu.addItem(command("Reload Config", "reload"))
+        }
+        menu.addItem(action("Keyboard Shortcuts…", #selector(openShortcuts)))
+        let parent = NSMenuItem(title: "Preferences & Config", action: nil, keyEquivalent: "")
+        parent.submenu = menu
+        return parent
+    }
+
+    private func miscMenu(for state: StatusSnapshot) -> NSMenuItem {
+        let menu = NSMenu()
+        menu.addItem(updateMenuItem(for: state.updateState))
+        menu.addItem(action("Show Log", #selector(openLog)))
+        menu.addItem(.separator())
+        menu.addItem(note(state.runState == .stopped ? "ring \(state.version) (stopped)" : "ring \(state.version)"))
+        let parent = NSMenuItem(title: "Misc", action: nil, keyEquivalent: "")
+        parent.submenu = menu
+        return parent
+    }
+
+    private func updateMenuItem(for updateState: UpdateState) -> NSMenuItem {
+        switch updateState {
         case .checking:
-            menu.addItem(note("Checking for Updates…"))
+            return note("Checking for Updates…")
         case .available(let release):
-            menu.addItem(action("Update to \(release.tagName)…", #selector(performUpdate)))
+            return action("Update to \(release.tagName)…", #selector(performUpdate))
         case .downloading(let release):
-            menu.addItem(note("Downloading \(release.tagName)…"))
+            return note("Downloading \(release.tagName)…")
         case .installing(let release):
-            menu.addItem(note("Installing \(release.tagName)…"))
+            return note("Installing \(release.tagName)…")
         case .idle, .upToDate, .failed:
-            menu.addItem(action("Check for Updates…", #selector(performUpdate)))
+            return action("Check for Updates…", #selector(performUpdate))
+        }
+    }
+
+    private func activeUpdateMenuItem(for updateState: UpdateState) -> NSMenuItem? {
+        switch updateState {
+        case .available, .downloading, .installing:
+            return updateMenuItem(for: updateState)
+        case .idle, .checking, .upToDate, .failed:
+            return nil
         }
     }
 
@@ -480,6 +515,10 @@ final class StatusItem: NSObject, NSMenuDelegate {
 
     @objc private func openGrantAccess() {
         grantAccess()
+    }
+
+    @objc private func openShortcuts() {
+        showShortcuts()
     }
 
     @objc private func performUpdate() {

@@ -135,7 +135,8 @@ private func alpha(in bitmap: NSBitmapImageRep, at point: NSPoint) -> CGFloat {
 
     let menu = NSMenu()
     statusItem.menuNeedsUpdate(menu)
-    let viewMenu = try #require(menu.items.first { $0.title == "Menu Bar" }?.submenu)
+    let prefsMenu = try #require(menu.items.first { $0.title == "Preferences & Config" }?.submenu)
+    let viewMenu = try #require(prefsMenu.items.first { $0.title == "Menu Bar" }?.submenu)
     #expect(viewMenu.items.map(\.title) == StatusItem.ViewMode.allCases.map(\.title))
     #expect(viewMenu.items.first { $0.title == "All Workspaces" }?.state == .on)
 
@@ -146,7 +147,8 @@ private func alpha(in bitmap: NSBitmapImageRep, at point: NSPoint) -> CGFloat {
     #expect(statusItem.viewMode == .iconOnly)
 
     statusItem.menuNeedsUpdate(menu)
-    let refreshedViewMenu = try #require(menu.items.first { $0.title == "Menu Bar" }?.submenu)
+    let refreshedPrefsMenu = try #require(menu.items.first { $0.title == "Preferences & Config" }?.submenu)
+    let refreshedViewMenu = try #require(refreshedPrefsMenu.items.first { $0.title == "Menu Bar" }?.submenu)
     #expect(refreshedViewMenu.items.first { $0.title == "Icon Only" }?.state == .on)
     #expect(refreshedViewMenu.items.first { $0.title == "All Workspaces" }?.state == .off)
 
@@ -179,6 +181,7 @@ private func alpha(in bitmap: NSBitmapImageRep, at point: NSPoint) -> CGFloat {
     )
     var commands: [String] = []
     var toggleCalls = 0
+    var shortcutsCalls = 0
     var quitCalls = 0
 
     let statusItem = StatusItem(
@@ -186,6 +189,7 @@ private func alpha(in bitmap: NSBitmapImageRep, at point: NSPoint) -> CGFloat {
         run: { commands.append($0) },
         openBorders: { _ in },
         toggleRunning: { toggleCalls += 1 },
+        showShortcuts: { shortcutsCalls += 1 },
         quit: { quitCalls += 1 },
         defaults: defaults,
         attachToStatusBar: false
@@ -199,47 +203,100 @@ private func alpha(in bitmap: NSBitmapImageRep, at point: NSPoint) -> CGFloat {
 
     let menu = NSMenu()
     statusItem.menuNeedsUpdate(menu)
-    let runningTitles = menu.items.map(\.title)
-    #expect(runningTitles.contains("Stop ring"))
-    #expect(!runningTitles.contains("Start ring"))
-    #expect(runningTitles.contains("Menu Bar"))
-    #expect(runningTitles.contains("Workspace 1"))
-    #expect(runningTitles.contains("Layout"))
-    #expect(runningTitles.contains("Customize Borders…"))
-    #expect(runningTitles.contains("Restart ring"))
-    #expect(runningTitles.contains("ring 1.0"))
+    let runningTitles = menu.items.filter { !$0.isSeparatorItem }.map(\.title)
+    #expect(runningTitles == [
+        "Workspace 1",
+        "Layout",
+        "Window",
+        "Preferences & Config",
+        "Misc",
+        "Pause Tiling",
+        "Restart ring",
+        "Quit ring",
+    ])
 
-    let stopItem = try #require(menu.items.first { $0.title == "Stop ring" })
-    #expect(stopItem.isEnabled)
-    try trigger(stopItem)
+    let runningPrefs = try #require(menu.items.first { $0.title == "Preferences & Config" }?.submenu)
+    #expect(runningPrefs.items.filter { !$0.isSeparatorItem }.map(\.title) == [
+        "Customize Borders…",
+        "Menu Bar",
+        "Open Config",
+        "Reload Config",
+        "Keyboard Shortcuts…",
+    ])
+    let shortcutsItem = try #require(runningPrefs.items.first { $0.title == "Keyboard Shortcuts…" })
+    #expect(shortcutsItem.isEnabled)
+    try trigger(shortcutsItem)
+    #expect(shortcutsCalls == 1)
+
+    let runningMisc = try #require(menu.items.first { $0.title == "Misc" }?.submenu)
+    #expect(runningMisc.items.filter { !$0.isSeparatorItem }.map(\.title) == [
+        "Check for Updates…",
+        "Show Log",
+        "ring 1.0",
+    ])
+    #expect(runningMisc.items.first { $0.title == "ring 1.0" }?.isEnabled == false)
+
+    let pauseItem = try #require(menu.items.first { $0.title == "Pause Tiling" })
+    #expect(pauseItem.isEnabled)
+    try trigger(pauseItem)
     #expect(toggleCalls == 1)
     #expect(commands.isEmpty)
 
+    let restartItem = try #require(menu.items.first { $0.title == "Restart ring" })
+    #expect(restartItem.isEnabled)
+    try trigger(restartItem)
+    #expect(commands == ["restart"])
+    commands.removeAll()
+
     state.runState = .stopping
     statusItem.menuNeedsUpdate(menu)
-    let stoppingTitles = menu.items.map(\.title)
-    #expect(stoppingTitles.contains("Stopping ring…"))
-    #expect(!stoppingTitles.contains("Stop ring"))
-    #expect(!stoppingTitles.contains("Start ring"))
-    #expect(stoppingTitles.contains("Menu Bar"))
-    #expect(!stoppingTitles.contains("Layout"))
-    #expect(!stoppingTitles.contains("Workspace 1"))
+    let stoppingTitles = menu.items.filter { !$0.isSeparatorItem }.map(\.title)
+    #expect(stoppingTitles == [
+        "Stopping ring…",
+        "Preferences & Config",
+        "Misc",
+        "Quit ring",
+    ])
     let stoppingItem = try #require(menu.items.first { $0.title == "Stopping ring…" })
     #expect(!stoppingItem.isEnabled)
+    let stoppingPrefs = try #require(menu.items.first { $0.title == "Preferences & Config" }?.submenu)
+    #expect(stoppingPrefs.items.filter { !$0.isSeparatorItem }.map(\.title) == [
+        "Customize Borders…",
+        "Menu Bar",
+        "Open Config",
+        "Keyboard Shortcuts…",
+    ])
+    let stoppingMisc = try #require(menu.items.first { $0.title == "Misc" }?.submenu)
+    #expect(stoppingMisc.items.filter { !$0.isSeparatorItem }.map(\.title) == [
+        "Check for Updates…",
+        "Show Log",
+        "ring 1.0",
+    ])
 
     state.runState = .stopped
     state.warnings = ["Another ring is already running"]
     statusItem.menuNeedsUpdate(menu)
-    let stoppedTitles = menu.items.map(\.title)
-    #expect(stoppedTitles.contains("Another ring is already running"))
-    #expect(stoppedTitles.contains("Start ring"))
-    #expect(!stoppedTitles.contains("Stop ring"))
-    #expect(stoppedTitles.contains("Menu Bar"))
-    #expect(!stoppedTitles.contains("Layout"))
-    #expect(!stoppedTitles.contains("Workspace 1"))
-    #expect(stoppedTitles.contains("Open Config"))
-    #expect(stoppedTitles.contains("Show Log"))
-    #expect(stoppedTitles.contains("ring 1.0 (stopped)"))
+    let stoppedTitles = menu.items.filter { !$0.isSeparatorItem }.map(\.title)
+    #expect(stoppedTitles == [
+        "Another ring is already running",
+        "Start ring",
+        "Preferences & Config",
+        "Misc",
+        "Quit ring",
+    ])
+    let stoppedPrefs = try #require(menu.items.first { $0.title == "Preferences & Config" }?.submenu)
+    #expect(stoppedPrefs.items.filter { !$0.isSeparatorItem }.map(\.title) == [
+        "Customize Borders…",
+        "Menu Bar",
+        "Open Config",
+        "Keyboard Shortcuts…",
+    ])
+    let stoppedMisc = try #require(menu.items.first { $0.title == "Misc" }?.submenu)
+    #expect(stoppedMisc.items.filter { !$0.isSeparatorItem }.map(\.title) == [
+        "Check for Updates…",
+        "Show Log",
+        "ring 1.0 (stopped)",
+    ])
 
     let startItem = try #require(menu.items.first { $0.title == "Start ring" })
     #expect(startItem.isEnabled)
@@ -287,9 +344,11 @@ private func alpha(in bitmap: NSBitmapImageRep, at point: NSPoint) -> CGFloat {
     try trigger(grantItem)
     #expect(grantCalls == 1)
 
-    let checkItem = try #require(menu.items.first { $0.title == "Check for Updates…" })
-    #expect(checkItem.isEnabled)
+    #expect(!menu.items.contains { $0.title == "Check for Updates…" })
     #expect(!menu.items.contains { $0.title.hasPrefix("Download & Update") })
+    let idleMisc = try #require(menu.items.first { $0.title == "Misc" }?.submenu)
+    let checkItem = try #require(idleMisc.items.first { $0.title == "Check for Updates…" })
+    #expect(checkItem.isEnabled)
     try trigger(checkItem)
     #expect(updateCalls == 1)
 
@@ -307,33 +366,60 @@ private func alpha(in bitmap: NSBitmapImageRep, at point: NSPoint) -> CGFloat {
     state.updateState = .available(release)
     statusItem.menuNeedsUpdate(menu)
     #expect(!menu.items.contains { $0.title == "Grant Access…" })
-    let availableItem = try #require(menu.items.first { $0.title == "Update to v0.4…" })
-    #expect(availableItem.isEnabled)
-    #expect(!menu.items.contains { $0.title == "Check for Updates…" })
-    try trigger(availableItem)
+    let availableMain = try #require(menu.items.first { $0.title == "Update to v0.4…" })
+    #expect(availableMain.isEnabled)
+    let miscIndex = try #require(menu.items.firstIndex { $0.title == "Misc" })
+    #expect(menu.items[miscIndex + 1].title == "Update to v0.4…")
+    let availableMisc = try #require(menu.items[miscIndex].submenu)
+    let availableSubmenuItem = try #require(availableMisc.items.first { $0.title == "Update to v0.4…" })
+    #expect(availableSubmenuItem.isEnabled)
+    #expect(!availableMisc.items.contains { $0.title == "Check for Updates…" })
+    try trigger(availableMain)
     #expect(updateCalls == 2)
+    try trigger(availableSubmenuItem)
+    #expect(updateCalls == 3)
 
     state.updateState = .checking
     statusItem.menuNeedsUpdate(menu)
-    let checkingItem = try #require(menu.items.first { $0.title == "Checking for Updates…" })
+    #expect(!menu.items.contains { $0.title == "Checking for Updates…" })
+    let checkingMisc = try #require(menu.items.first { $0.title == "Misc" }?.submenu)
+    let checkingItem = try #require(checkingMisc.items.first { $0.title == "Checking for Updates…" })
     #expect(!checkingItem.isEnabled)
 
     state.updateState = .downloading(release)
     statusItem.menuNeedsUpdate(menu)
-    let downloadingItem = try #require(menu.items.first { $0.title == "Downloading v0.4…" })
-    #expect(!downloadingItem.isEnabled)
-    #expect(!menu.items.contains { $0.title == "Check for Updates…" })
+    let downloadingMain = try #require(menu.items.first { $0.title == "Downloading v0.4…" })
+    #expect(!downloadingMain.isEnabled)
+    let downloadingMisc = try #require(menu.items.first { $0.title == "Misc" }?.submenu)
+    let downloadingSubmenuItem = try #require(downloadingMisc.items.first { $0.title == "Downloading v0.4…" })
+    #expect(!downloadingSubmenuItem.isEnabled)
+    #expect(!downloadingMisc.items.contains { $0.title == "Check for Updates…" })
 
     state.updateState = .installing(release)
     statusItem.menuNeedsUpdate(menu)
-    let installingItem = try #require(menu.items.first { $0.title == "Installing v0.4…" })
-    #expect(!installingItem.isEnabled)
+    let installingMain = try #require(menu.items.first { $0.title == "Installing v0.4…" })
+    #expect(!installingMain.isEnabled)
+    let installingMisc = try #require(menu.items.first { $0.title == "Misc" }?.submenu)
+    let installingSubmenuItem = try #require(installingMisc.items.first { $0.title == "Installing v0.4…" })
+    #expect(!installingSubmenuItem.isEnabled)
 
+    state.runState = .stopped
+    state.updateState = .available(release)
+    statusItem.menuNeedsUpdate(menu)
+    let stoppedUpdateMain = try #require(menu.items.first { $0.title == "Update to v0.4…" })
+    #expect(stoppedUpdateMain.isEnabled)
+    let stoppedMisc = try #require(menu.items.first { $0.title == "Misc" }?.submenu)
+    #expect(stoppedMisc.items.contains { $0.title == "Update to v0.4…" })
+
+    state.runState = .running
     state.updateState = .upToDate("v0.3")
     statusItem.menuNeedsUpdate(menu)
-    let recheckItem = try #require(menu.items.first { $0.title == "Check for Updates…" })
-    #expect(recheckItem.isEnabled)
+    #expect(!menu.items.contains { $0.title == "Check for Updates…" })
     #expect(!menu.items.contains { $0.title.hasPrefix("Up to date") })
+    let upToDateMisc = try #require(menu.items.first { $0.title == "Misc" }?.submenu)
+    let recheckItem = try #require(upToDateMisc.items.first { $0.title == "Check for Updates…" })
+    #expect(recheckItem.isEnabled)
+    #expect(!upToDateMisc.items.contains { $0.title.hasPrefix("Up to date") })
 }
 
 @MainActor
@@ -380,7 +466,8 @@ private func alpha(in bitmap: NSBitmapImageRep, at point: NSPoint) -> CGFloat {
     #expect(errorView.frame.width <= 280)
     #expect(errorView.frame.height > shortView.frame.height)
 
-    let versionItem = try #require(menu.items.first { $0.title == "ring 1.0" })
+    let miscMenu = try #require(menu.items.first { $0.title == "Misc" }?.submenu)
+    let versionItem = try #require(miscMenu.items.first { $0.title == "ring 1.0" })
     #expect(!versionItem.isEnabled)
     #expect(versionItem.view == nil)
 }

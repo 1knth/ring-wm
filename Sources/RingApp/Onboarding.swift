@@ -108,6 +108,16 @@ final class Onboarding: NSObject, NSPopoverDelegate {
         beginPermissionFlow(level: level)
     }
 
+    func showKeybindsGuide() {
+        timer?.invalidate()
+        timer = nil
+        shownLevel = nil
+        isStartup = false
+        asksAutoSwoosh = false
+        onTrusted = nil
+        showKeybindsStep()
+    }
+
     static var autoSwooshEnabled: Bool {
         UserDefaults(suiteName: "com.apple.dock")?.object(forKey: "workspaces-auto-swoosh") as? Bool ?? true
     }
