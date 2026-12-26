@@ -102,7 +102,19 @@ enum BorderConfigPatcher {
         var indent: String
     }
 
-    static func patch(_ text: String, from original: BorderCustomization, to updated: BorderCustomization) -> String {
+    static func patch(
+        _ text: String,
+        path: String = "",
+        from original: BorderCustomization,
+        to updated: BorderCustomization
+    ) -> String {
+        if ConfigLoader.isTomlPath(path) {
+            return patchToml(text, from: original, to: updated)
+        }
+        return patchI3(text, from: original, to: updated)
+    }
+
+    private static func patchI3(_ text: String, from original: BorderCustomization, to updated: BorderCustomization) -> String {
         let changed = Directive.allCases.filter { $0.changed(from: original, to: updated) }
         guard !changed.isEmpty else { return text }
 
@@ -281,5 +293,210 @@ enum BorderConfigPatcher {
         [colors.border, colors.background, colors.text, colors.indicator, colors.childBorder]
             .map(\.description)
             .joined(separator: " ")
+    }
+
+    private static func formatBorderStyle(_ style: BorderStyle) -> String {
+        switch style {
+        case .none: "none"
+        case .pixel: "pixel"
+        case .normal: "normal"
+        }
+    }
+
+    private static func patchToml(_ text: String, from original: BorderCustomization, to updated: BorderCustomization) -> String {
+        struct TomlUpdate {
+            var key: String
+            var value: String
+            var insertIfMissing: Bool
+        }
+
+        var updates: [TomlUpdate] = []
+        if original.defaultBorder != updated.defaultBorder {
+            if original.defaultBorder.style != updated.defaultBorder.style {
+                updates.append(TomlUpdate(key: "style", value: "\"\(formatBorderStyle(updated.defaultBorder.style))\"", insertIfMissing: true))
+            }
+            if updated.defaultBorder.style != .none {
+                updates.append(TomlUpdate(key: "width", value: "\(max(0, updated.defaultBorder.width))", insertIfMissing: true))
+            } else {
+                updates.append(TomlUpdate(key: "width", value: "0", insertIfMissing: false))
+            }
+        }
+        if original.defaultFloatingBorder != updated.defaultFloatingBorder {
+            if original.defaultFloatingBorder.style != updated.defaultFloatingBorder.style {
+                updates.append(
+                    TomlUpdate(key: "floating_style", value: "\"\(formatBorderStyle(updated.defaultFloatingBorder.style))\"", insertIfMissing: true)
+                )
+            }
+            if updated.defaultFloatingBorder.style != .none {
+                updates.append(TomlUpdate(key: "floating_width", value: "\(max(0, updated.defaultFloatingBorder.width))", insertIfMissing: true))
+            } else {
+                updates.append(TomlUpdate(key: "floating_width", value: "0", insertIfMissing: false))
+            }
+        }
+        if original.smartBorders != updated.smartBorders {
+            updates.append(TomlUpdate(key: "smart", value: "\"\(formatSmartBorders(updated.smartBorders))\"", insertIfMissing: true))
+        }
+        if original.hideEdgeBorders != updated.hideEdgeBorders {
+            updates.append(TomlUpdate(key: "hide_edge", value: "\"\(updated.hideEdgeBorders.rawValue)\"", insertIfMissing: true))
+        }
+        if original.focused.childBorder != updated.focused.childBorder {
+            updates.append(TomlUpdate(key: "focused", value: "\"\(updated.focused.childBorder.description)\"", insertIfMissing: true))
+        }
+        if original.unfocused.childBorder != updated.unfocused.childBorder {
+            updates.append(TomlUpdate(key: "unfocused", value: "\"\(updated.unfocused.childBorder.description)\"", insertIfMissing: true))
+        }
+        if original.focusedInactive.childBorder != updated.focusedInactive.childBorder {
+            updates.append(TomlUpdate(key: "inactive", value: "\"\(updated.focusedInactive.childBorder.description)\"", insertIfMissing: true))
+        }
+        if original.focused.indicator != updated.focused.indicator {
+            updates.append(TomlUpdate(key: "indicator", value: "\"\(updated.focused.indicator.description)\"", insertIfMissing: true))
+        }
+        guard !updates.isEmpty else { return text }
+
+        let hasTrailingNewline = text.hasSuffix("\n")
+        var physical = text.components(separatedBy: "\n")
+        if hasTrailingNewline { physical.removeLast() }
+        let lineEnding = physical.first?.hasSuffix("\r") == true ? "\r\n" : "\n"
+        var output = physical.map { $0.hasSuffix("\r") ? String($0.dropLast()) : $0 }
+
+        var arrayDepth = 0
+        var inBorders = false
+        var bordersHeaderIndex: Int?
+        var bordersLastContentIndex: Int?
+        var sectionIndent: String?
+        var existingKeys: [String: (index: Int, indent: String)] = [:]
+
+        for (index, line) in output.enumerated() {
+            let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
+            if arrayDepth == 0 {
+                if trimmed.hasPrefix("[[") {
+                    inBorders = false
+                } else if let header = parseTomlTableHeader(trimmed) {
+                    if header == "borders" {
+                        inBorders = true
+                        bordersHeaderIndex = index
+                        bordersLastContentIndex = index
+                    } else {
+                        inBorders = false
+                    }
+                } else if inBorders, !trimmed.isEmpty, !trimmed.hasPrefix("#") {
+                    bordersLastContentIndex = index
+                    let indent = String(line.prefix(while: { $0 == " " || $0 == "\t" }))
+                    if sectionIndent == nil { sectionIndent = indent }
+                    if let key = parseTomlKey(trimmed) {
+                        existingKeys[key] = (index, indent)
+                    }
+                }
+            }
+            arrayDepth = max(0, arrayDepth + bracketDelta(in: line))
+        }
+
+        if let headerIndex = bordersHeaderIndex {
+            var insertions: [String] = []
+            let indent = sectionIndent ?? ""
+            for update in updates {
+                if let existing = existingKeys[update.key] {
+                    output[existing.index] = "\(existing.indent)\(update.key) = \(update.value)"
+                } else if update.insertIfMissing {
+                    insertions.append("\(indent)\(update.key) = \(update.value)")
+                }
+            }
+            if !insertions.isEmpty {
+                let insertAt = (bordersLastContentIndex ?? headerIndex) + 1
+                output.insert(contentsOf: insertions, at: min(insertAt, output.count))
+            }
+        } else {
+            let toAppend = updates.filter(\.insertIfMissing)
+            if !toAppend.isEmpty {
+                if let last = output.last, !last.trimmingCharacters(in: .whitespaces).isEmpty {
+                    output.append("")
+                }
+                output.append("[borders]")
+                for update in toAppend {
+                    output.append("\(update.key) = \(update.value)")
+                }
+            }
+        }
+
+        if output.isEmpty { return "" }
+        let joined = output.joined(separator: lineEnding)
+        return hasTrailingNewline || text.isEmpty ? joined + lineEnding : joined
+    }
+
+    private static func parseTomlTableHeader(_ trimmed: Substring) -> String? {
+        guard trimmed.hasPrefix("["), !trimmed.hasPrefix("[[") else { return nil }
+        let content = stripTomlComment(trimmed)
+        guard content.hasSuffix("]") else { return nil }
+        let inner = content.dropFirst().dropLast().trimmingCharacters(in: .whitespaces)
+        return unquoteTomlKey(inner)
+    }
+
+    private static func parseTomlKey(_ trimmed: Substring) -> String? {
+        var equalsIndex: Substring.Index?
+        scanUnquoted(trimmed) { index, ch in
+            if ch == "#" { return false }
+            if ch == "=" {
+                equalsIndex = index
+                return false
+            }
+            return true
+        }
+        guard let equalsIndex else { return nil }
+        let rawKey = trimmed[..<equalsIndex].trimmingCharacters(in: .whitespaces)
+        return rawKey.isEmpty ? nil : unquoteTomlKey(rawKey)
+    }
+
+    private static func unquoteTomlKey(_ raw: String) -> String {
+        if raw.count >= 2, (raw.hasPrefix("\"") && raw.hasSuffix("\"")) || (raw.hasPrefix("'") && raw.hasSuffix("'")) {
+            return String(raw.dropFirst().dropLast())
+        }
+        return raw
+    }
+
+    private static func stripTomlComment(_ text: Substring) -> Substring {
+        var end = text.endIndex
+        scanUnquoted(text) { index, ch in
+            if ch == "#" {
+                end = index
+                return false
+            }
+            return true
+        }
+        return Substring(text[..<end].trimmingCharacters(in: .whitespaces))
+    }
+
+    private static func bracketDelta(in line: String) -> Int {
+        var delta = 0
+        scanUnquoted(Substring(line)) { _, ch in
+            if ch == "#" { return false }
+            if ch == "[" { delta += 1 }
+            else if ch == "]" { delta -= 1 }
+            return true
+        }
+        return delta
+    }
+
+    private static func scanUnquoted(_ text: Substring, _ visit: (Substring.Index, Character) -> Bool) {
+        var inDouble = false
+        var inSingle = false
+        var escaped = false
+        for index in text.indices {
+            let ch = text[index]
+            if escaped {
+                escaped = false
+                continue
+            }
+            if ch == "\\" && inDouble {
+                escaped = true
+                continue
+            }
+            if ch == "\"" && !inSingle {
+                inDouble.toggle()
+            } else if ch == "'" && !inDouble {
+                inSingle.toggle()
+            } else if !inDouble && !inSingle, !visit(index, ch) {
+                return
+            }
+        }
     }
 }

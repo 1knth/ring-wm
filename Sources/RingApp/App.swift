@@ -172,6 +172,8 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         self.replace = replace
         self.noAutostart = noAutostart
         loaded = ConfigLoader.load(path: configPath)
+        super.init()
+        onboarding.configPath = { [weak self] in self?.loaded.path ?? "" }
     }
 
     /// Runs ring as an app. Does not return.

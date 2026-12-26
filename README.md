@@ -8,7 +8,7 @@ A fast, i3-compatible tiling window manager for macOS 15+ that works with System
 
 ## Highlights
 
-- **i3 config and IPC**: familiar `bindsym`, `mode`, `for_window`, `assign`, `scratchpad`, `gaps`, `smart_borders`, `i3-ipc` socket (`$RINGSOCK` / `$I3SOCK`), and event hooks.
+- **Native TOML & i3 config + IPC**: clean `~/.config/ring/ring.toml` config out of the box alongside full compatibility with existing `~/.config/ring/config` i3 files (`bindsym`, `mode`, `for_window`, `assign`, `scratchpad`, `gaps`, `smart_borders`), `i3-ipc` socket (`$RINGSOCK` / `$I3SOCK`), and event hooks.
 - **Fast workspace switching**: moves hidden workspaces to a native macOS Space by default (`hide_method auto` defaults to `space` to avoid menu bar tint/flicker), with opt-in `hide_method stage` for single-call per-workspace Space sliding regardless of window count, all with System Integrity Protection enabled. macOS 27.3 blocks private Space operations, so there `ring` [parks hidden windows at the screen corner](docs/usage.md#macos-273-and-later) instead.
 - **Fast scripting & bars**: `ring-msg` is written in plain C with no Swift or AppKit startup overhead (~2 ms end-to-end CLI round-trip).
 - **Live border customization**: adjust border style, width, floating rules, edge rules, and colors from the menu bar with instant preview and lossless config patching.
@@ -66,10 +66,10 @@ The rest are in the [usage guide](docs/usage.md#default-keybindings).
 
 ### Make it yours
 
-On first launch, `ring` writes a starter config to `~/.config/ring/config`, in i3's format. Edit it, then press `⌥ ⇧ C` to reload. To start ring at login, add:
+On first launch, `ring` writes a starter config to `~/.config/ring/ring.toml` (existing i3-format `~/.config/ring/config` files continue to work untouched). Edit it, then press `⌥ ⇧ C` to reload. To start ring at login, add:
 
-```conf
-start_at_login yes
+```toml
+start_at_login = true
 ```
 
 For the command line, link the bundled tools into a directory on your `PATH` and check your setup:

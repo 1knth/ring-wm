@@ -1,4 +1,157 @@
-/// The config ring writes to `~/.config/ring/config` on first launch: i3's stock config adapted for macOS.
+public let defaultTomlConfig = #"""
+# ring configuration (~/.config/ring/ring.toml)
+# Existing i3-style ~/.config/ring/config files continue to work untouched.
+# Modifiers: Alt (Option / Mod1), Cmd (Command / Mod4), Shift, Ctrl.
+
+mod = "Alt"
+floating_modifier = "$mod"
+focus_follows_mouse = false
+
+# Keep workspaces scoped per monitor (Monitor 1: 1..10, Monitor 2: 2:1..2:10, ...).
+workspace_scope = "output"
+
+[gaps]
+inner = 8
+
+# Window borders are experimental and off by default (e.g. style = "pixel", width = 2).
+[borders]
+style = "none"
+floating_style = "none"
+
+[keys]
+# Terminal & window lifecycle
+"$mod+Return" = "exec open -na Terminal"
+"$mod+Shift+q" = "kill"
+
+# Focus windows
+"$mod+h" = "focus left"
+"$mod+j" = "focus down"
+"$mod+k" = "focus up"
+"$mod+l" = "focus right"
+"$mod+Left" = "focus left"
+"$mod+Down" = "focus down"
+"$mod+Up" = "focus up"
+"$mod+Right" = "focus right"
+
+# Move windows
+"$mod+Shift+h" = "move left"
+"$mod+Shift+j" = "move down"
+"$mod+Shift+k" = "move up"
+"$mod+Shift+l" = "move right"
+"$mod+Shift+Left" = "move left"
+"$mod+Shift+Down" = "move down"
+"$mod+Shift+Up" = "move up"
+"$mod+Shift+Right" = "move right"
+
+# Splits & layouts
+"$mod+b" = "split h"
+"$mod+v" = "split v"
+"$mod+f" = "fullscreen toggle"
+"$mod+comma" = "layout tabbed"
+"$mod+slash" = "layout toggle split"
+"$mod+Shift+space" = "floating toggle"
+"$mod+space" = "focus mode_toggle"
+"$mod+a" = "focus parent"
+
+# Workspaces
+"$mod+1" = "workspace number 1"
+"$mod+2" = "workspace number 2"
+"$mod+3" = "workspace number 3"
+"$mod+4" = "workspace number 4"
+"$mod+5" = "workspace number 5"
+"$mod+6" = "workspace number 6"
+"$mod+7" = "workspace number 7"
+"$mod+8" = "workspace number 8"
+"$mod+9" = "workspace number 9"
+"$mod+0" = "workspace number 10"
+"$mod+Tab" = "workspace back_and_forth"
+
+# Move container to workspace
+"$mod+Shift+1" = "move container to workspace number 1"
+"$mod+Shift+2" = "move container to workspace number 2"
+"$mod+Shift+3" = "move container to workspace number 3"
+"$mod+Shift+4" = "move container to workspace number 4"
+"$mod+Shift+5" = "move container to workspace number 5"
+"$mod+Shift+6" = "move container to workspace number 6"
+"$mod+Shift+7" = "move container to workspace number 7"
+"$mod+Shift+8" = "move container to workspace number 8"
+"$mod+Shift+9" = "move container to workspace number 9"
+"$mod+Shift+0" = "move container to workspace number 10"
+
+# Scratchpad
+"$mod+Shift+minus" = "move scratchpad"
+"$mod+minus" = "scratchpad show"
+
+# Modes & ring lifecycle
+"$mod+r" = 'mode "resize"'
+"$mod+grave" = 'mode "monitor"'
+"$mod+Shift+c" = "reload"
+"$mod+Shift+r" = "restart"
+"$mod+Shift+e" = "exit"
+
+[mode.resize]
+"h" = "resize shrink width 10 px or 10 ppt"
+"j" = "resize grow height 10 px or 10 ppt"
+"k" = "resize shrink height 10 px or 10 ppt"
+"l" = "resize grow width 10 px or 10 ppt"
+"Left" = "resize shrink width 10 px or 10 ppt"
+"Down" = "resize grow height 10 px or 10 ppt"
+"Up" = "resize shrink height 10 px or 10 ppt"
+"Right" = "resize grow width 10 px or 10 ppt"
+"Return" = 'mode "default"'
+"Escape" = 'mode "default"'
+"$mod+r" = 'mode "default"'
+
+# One-handed monitor leader mode ($mod+grave)
+[mode.monitor]
+"1" = ["focus output 1", 'mode "default"']
+"2" = ["focus output 2", 'mode "default"']
+"3" = ["focus output 3", 'mode "default"']
+"4" = ["focus output 4", 'mode "default"']
+
+"Shift+1" = ["move container to output 1", 'mode "default"']
+"Shift+2" = ["move container to output 2", 'mode "default"']
+"Shift+3" = ["move container to output 3", 'mode "default"']
+"Shift+4" = ["move container to output 4", 'mode "default"']
+
+"Tab" = ["focus output next", 'mode "default"']
+"Shift+Tab" = ["move workspace to output next", 'mode "default"']
+
+"h" = ["focus output left", 'mode "default"']
+"j" = ["focus output down", 'mode "default"']
+"k" = ["focus output up", 'mode "default"']
+"l" = ["focus output right", 'mode "default"']
+"Left" = ["focus output left", 'mode "default"']
+"Down" = ["focus output down", 'mode "default"']
+"Up" = ["focus output up", 'mode "default"']
+"Right" = ["focus output right", 'mode "default"']
+
+"Shift+h" = ["move container to output left", 'mode "default"']
+"Shift+j" = ["move container to output down", 'mode "default"']
+"Shift+k" = ["move container to output up", 'mode "default"']
+"Shift+l" = ["move container to output right", 'mode "default"']
+"Shift+Left" = ["move container to output left", 'mode "default"']
+"Shift+Down" = ["move container to output down", 'mode "default"']
+"Shift+Up" = ["move container to output up", 'mode "default"']
+"Shift+Right" = ["move container to output right", 'mode "default"']
+
+"Return" = 'mode "default"'
+"Escape" = 'mode "default"'
+"$mod+grave" = 'mode "default"'
+
+# Float utility apps that do not resize well, by bundle identifier.
+[[rule]]
+app_id = [
+    "com.apple.systempreferences",
+    "com.apple.calculator",
+    "com.apple.archiveutility",
+    "com.apple.installer",
+    "com.apple.DigitalColorMeter",
+    "com.apple.print.PrinterProxy",
+]
+floating = true
+"""#
+
 public let defaultConfig = #"""
 # This is ring's config file. ring reads standard i3 configs as well, so the i3
 # User's Guide applies: https://i3wm.org/docs/userguide.html

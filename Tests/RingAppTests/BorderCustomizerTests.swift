@@ -168,6 +168,8 @@ import Testing
 @Test func borderCustomizationDefaultsMatchStarterConfig() {
     let loaded = ConfigLoader.parse(defaultConfig, path: "/config", fileSystem: .inMemory([:]))
     #expect(BorderCustomization.defaults == BorderCustomization(config: loaded.config))
+    let loadedToml = ConfigLoader.parse(defaultTomlConfig, path: "/ring.toml", fileSystem: .inMemory([:]))
+    #expect(BorderCustomization.defaults == BorderCustomization(config: loadedToml.config))
     #expect(BorderCustomization.defaults.defaultBorder == BorderSetting(style: .none, width: 0))
     #expect(BorderCustomization.defaults.defaultFloatingBorder == BorderSetting(style: .none, width: 0))
 }
@@ -219,4 +221,88 @@ import Testing
     #expect(stepper.maxValue == 16)
     #expect(stepper.doubleValue == 16)
     customizer.flushAndClose()
+}
+
+@Test func tomlPatcherUpdatesAndInsertsInsideBordersSectionAndPreservesRest() {
+    let source = """
+    # ring.toml header
+    mod = "Alt"
+
+    [gaps]
+    inner = 8
+
+    # border settings
+    [borders]
+    style = "none"
+    floating_style = "none"
+
+    [[rule]]
+    app_id = [
+        "com.apple.calculator",
+    ]
+    floating = true
+
+    [keys]
+    "$mod+1" = "workspace number 1"
+    """
+
+    let loaded = ConfigLoader.parse(source, path: "/Users/test/.config/ring/ring.toml")
+    #expect(loaded.errors.isEmpty)
+    let original = BorderCustomization(config: loaded.config)
+    #expect(BorderConfigPatcher.patch(source, path: loaded.path, from: original, to: original) == source)
+
+    var updated = original
+    updated.defaultBorder = BorderSetting(style: .pixel, width: 3)
+    updated.defaultFloatingBorder = BorderSetting(style: .pixel, width: 2)
+    updated.smartBorders = .on
+    updated.hideEdgeBorders = .both
+    updated.focused.childBorder = Color(red: 0x89, green: 0xb4, blue: 0xfa)
+    updated.focused.indicator = Color(red: 0xa6, green: 0xe3, blue: 0xa1, alpha: 0x80)
+    updated.unfocused.childBorder = Color(red: 0x31, green: 0x32, blue: 0x44)
+    updated.unfocused.indicator = Color(red: 0x31, green: 0x32, blue: 0x44)
+    updated.focusedInactive.childBorder = Color(red: 0x45, green: 0x47, blue: 0x5a)
+    updated.focusedInactive.indicator = Color(red: 0x45, green: 0x47, blue: 0x5a)
+
+    let patched = BorderConfigPatcher.patch(source, path: loaded.path, from: original, to: updated)
+    #expect(patched.contains("# ring.toml header\n"))
+    #expect(patched.contains("# border settings\n"))
+    #expect(patched.contains("style = \"pixel\"\n"))
+    #expect(patched.contains("width = 3\n"))
+    #expect(patched.contains("floating_style = \"pixel\"\n"))
+    #expect(patched.contains("floating_width = 2\n"))
+    #expect(patched.contains("smart = \"on\"\n"))
+    #expect(patched.contains("hide_edge = \"both\"\n"))
+    #expect(patched.contains("focused = \"#89b4fa\"\n"))
+    #expect(patched.contains("indicator = \"#a6e3a180\"\n"))
+    #expect(patched.contains("[[rule]]\n"))
+    #expect(patched.contains("\"$mod+1\" = \"workspace number 1\""))
+
+    let reparsed = ConfigLoader.parse(patched, path: loaded.path)
+    #expect(reparsed.errors.isEmpty)
+    #expect(BorderCustomization(config: reparsed.config) == updated)
+}
+
+@Test func tomlPatcherAppendsBordersSectionWhenMissing() {
+    let source = """
+    mod = "Alt"
+
+    [gaps]
+    inner = 8
+    """
+
+    let loaded = ConfigLoader.parse(source, path: "/tmp/ring.toml")
+    #expect(loaded.errors.isEmpty)
+    let original = BorderCustomization(config: loaded.config)
+    var updated = original
+    updated.defaultBorder = BorderSetting(style: .pixel, width: 4)
+    updated.smartBorders = .noGaps
+
+    let patched = BorderConfigPatcher.patch(source, path: loaded.path, from: original, to: updated)
+    #expect(patched.contains("\n\n[borders]\n"))
+    #expect(patched.contains("width = 4\n"))
+    #expect(patched.contains("smart = \"no_gaps\""))
+
+    let reparsed = ConfigLoader.parse(patched, path: loaded.path)
+    #expect(reparsed.errors.isEmpty)
+    #expect(BorderCustomization(config: reparsed.config) == updated)
 }

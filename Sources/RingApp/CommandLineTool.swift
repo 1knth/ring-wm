@@ -127,7 +127,12 @@ public enum CommandLineTool {
                 // The workspaces the config names, read from the file the running ring loaded.
                 let version = try json(.getVersion) as? [String: Any] ?? [:]
                 let configPath = version["loaded_config_file_name"] as? String ?? ""
-                let configured = configPath.isEmpty ? [] : ConfigLoader.mentionedWorkspaces(ConfigParser.parseFile(at: configPath).config)
+                let configured: [String]
+                if !configPath.isEmpty, let text = try? String(contentsOfFile: configPath, encoding: .utf8) {
+                    configured = ConfigLoader.mentionedWorkspaces(ConfigLoader.parse(text, path: configPath).config)
+                } else {
+                    configured = []
+                }
                 text = try Listing.workspaces(arguments: arguments, workspaces: workspaces, tree: tree, configured: configured)
             case "list-windows":
                 text = try Listing.windows(arguments: arguments, tree: try json(.getTree) as? [String: Any] ?? [:])

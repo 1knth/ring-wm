@@ -1,0 +1,269 @@
+import Foundation
+import RingLang
+import RingModel
+import Testing
+
+@Test func defaultTomlConfigParsesCleanlyAndMatchesExpectedDefaults() throws {
+    let result = TomlConfigParser.parse(defaultTomlConfig, path: "/Users/test/.config/ring/ring.toml")
+    #expect(result.errors.isEmpty)
+    #expect(result.warnings.isEmpty)
+
+    let config = result.config
+    #expect(config.files == ["/Users/test/.config/ring/ring.toml"])
+    #expect(config.floatingModifier == .option)
+    #expect(config.focusFollowsMouse == false)
+    #expect(config.workspaceScope == .output)
+    #expect(config.gaps == Gaps(inner: 8, top: 0, right: 0, bottom: 0, left: 0))
+    #expect(config.defaultBorder == BorderSetting(style: .none, width: 0))
+    #expect(config.defaultFloatingBorder == BorderSetting(style: .none, width: 0))
+
+    let defaultBindings = Dictionary(uniqueKeysWithValues: config.bindings.map { ($0.keyDescription, $0.commands.description) })
+    #expect(defaultBindings["Mod1+comma"] == "layout tabbed")
+    #expect(defaultBindings["Mod1+slash"] == "layout toggle split")
+    #expect(defaultBindings["Mod1+e"] == nil)
+    #expect(defaultBindings["Mod1+Tab"] == "workspace back_and_forth")
+    #expect(defaultBindings["Mod1+r"] == "mode resize")
+    #expect(defaultBindings["Mod1+grave"] == "mode monitor")
+    #expect(defaultBindings["Mod1+Shift+minus"] == "move scratchpad")
+    #expect(defaultBindings["Mod1+minus"] == "scratchpad show")
+
+    let resize = try #require(config.mode(named: "resize"))
+    #expect(resize.bindings.contains { $0.keyDescription == "h" && $0.commands.description == "resize shrink width 10 px or 10 ppt" })
+    #expect(resize.bindings.contains { $0.keyDescription == "Escape" && $0.commands.description == "mode default" })
+
+    let monitor = try #require(config.mode(named: "monitor"))
+    #expect(monitor.bindings.contains { $0.keyDescription == "1" && $0.commands.description == "focus output 1; mode default" })
+    #expect(monitor.bindings.contains { $0.keyDescription == "Shift+1" && $0.commands.description == "move container to output 1; mode default" })
+    #expect(monitor.bindings.contains { $0.keyDescription == "Tab" && $0.commands.description == "focus output next; mode default" })
+    #expect(monitor.bindings.contains { $0.keyDescription == "Shift+Tab" && $0.commands.description == "move workspace to output next; mode default" })
+
+    #expect(config.forWindow.count == 6)
+    let calculator = MatchCandidate(conID: 1, windowID: 10, appName: "Calculator", bundleID: "com.apple.calculator")
+    let fakeCalculator = MatchCandidate(conID: 2, windowID: 11, appName: "Other", bundleID: "com.apple.calculator.extra")
+    #expect(config.forWindow.contains { $0.criteria.matches(calculator, focused: nil) && $0.commands.description == "floating enable" })
+    #expect(!config.forWindow.contains { $0.criteria.matches(fakeCalculator, focused: nil) })
+}
+
+@Test func tomlConfigSupportsAllTopLevelSettingsGapsBordersOutputsAndModes() throws {
+    let source = #"""
+    # Top-level config
+    mod = "Cmd"
+    start_at_login = true
+    focus_follows_mouse = true
+    workspace_auto_back_and_forth = true
+    workspace_scope = "global"
+    hide_method = "stage"
+    floating_modifier = "$mod+Shift"
+    workspace_layout = "tabbed"
+    default_orientation = "vertical"
+    focus_wrapping = "workspace"
+    tiling_drag = ["modifier"]
+    exec = "open -a Raycast"
+    exec_always = [
+        "sketchybar --reload",
+        "echo ready",
+    ]
+    ipc_socket = "/tmp/ring-custom.sock"
+
+    [gaps]
+    inner = 10
+    outer = 6
+    top = 12
+    horizontal = 14
+    smart = "inverse_outer"
+
+    [borders]
+    style = "pixel"
+    width = 3
+    floating_style = "normal"
+    floating_width = 4
+    smart = "no_gaps"
+    hide_edge = "both"
+    focused = "#89b4fa"
+    unfocused = "#313244"
+    inactive = "#45475a"
+    urgent = "#f38ba8"
+    indicator = "#a6e3a180"
+
+    [output."DELL C2422HE".reserve]
+    top = 34
+    bottom = 10
+
+    [output.primary]
+    reserve = { left = 4, right = 8 }
+
+    [workspace_output]
+    "1" = "primary"
+    "2" = ["DELL C2422HE", "primary"]
+
+    [keys]
+    "$mod+h" = "focus left"
+    "Alt+Shift+1" = ["move container to workspace number 1", "workspace number 1"]
+
+    [mode.launch]
+    "t" = ['exec open -na Terminal', 'mode "default"']
+    "Escape" = 'mode "default"'
+    """#
+
+    let result = TomlConfigParser.parse(source, path: "/tmp/ring.toml")
+    #expect(result.errors.isEmpty)
+    #expect(result.warnings.isEmpty)
+
+    let config = result.config
+    #expect(config.startAtLogin == true)
+    #expect(config.focusFollowsMouse == true)
+    #expect(config.workspaceAutoBackAndForth == true)
+    #expect(config.workspaceScope == .global)
+    #expect(config.hideMethod == .stage)
+    #expect(config.floatingModifier == [.command, .shift])
+    #expect(config.workspaceLayout == .tabbed)
+    #expect(config.defaultOrientation == .vertical)
+    #expect(config.focusWrapping == .workspace)
+    #expect(config.tilingDrag == [.modifier])
+    #expect(config.exec.map(\.command) == ["open -a Raycast", "sketchybar --reload", "echo ready"])
+    #expect(config.exec.map(\.always) == [false, true, true])
+    #expect(config.ipcSocket == "/tmp/ring-custom.sock")
+
+    #expect(config.gaps == Gaps(inner: 10, top: 12, right: 14, bottom: 6, left: 14))
+    #expect(config.smartGaps == .inverseOuter)
+
+    #expect(config.defaultBorder == BorderSetting(style: .pixel, width: 3))
+    #expect(config.defaultFloatingBorder == BorderSetting(style: .normal, width: 4))
+    #expect(config.smartBorders == .noGaps)
+    #expect(config.hideEdgeBorders == .both)
+    #expect(config.colors.focused.childBorder == Color(hex: "#89b4fa"))
+    #expect(config.colors.focused.indicator == Color(hex: "#a6e3a180"))
+    #expect(config.colors.unfocused.childBorder == Color(hex: "#313244"))
+    #expect(config.colors.focusedInactive.childBorder == Color(hex: "#45475a"))
+    #expect(config.colors.urgent.childBorder == Color(hex: "#f38ba8"))
+
+    #expect(config.reserved["DELL C2422HE"] == Gaps(inner: 0, top: 34, right: 0, bottom: 10, left: 0))
+    #expect(config.reserved["primary"] == Gaps(inner: 0, top: 0, right: 8, bottom: 0, left: 4))
+
+    #expect(config.workspaceOutputs == [
+        TreeSettings.WorkspaceAssignment(workspace: "1", outputs: ["primary"]),
+        TreeSettings.WorkspaceAssignment(workspace: "2", outputs: ["DELL C2422HE", "primary"]),
+    ])
+
+    #expect(config.bindings.count == 2)
+    #expect(config.bindings[0].keyDescription == "Mod4+h")
+    #expect(config.bindings[0].commands.description == "focus left")
+    #expect(config.bindings[1].keyDescription == "Mod1+Shift+1")
+    #expect(config.bindings[1].commands.description == "move container to workspace number 1; workspace number 1")
+
+    let launch = try #require(config.mode(named: "launch"))
+    #expect(launch.bindings.count == 2)
+    #expect(launch.bindings[0].keyDescription == "t")
+    #expect(launch.bindings[0].commands.description == "exec open -na Terminal; mode default")
+}
+
+@Test func tomlConfigSupportsRulesWithExactAndRegexCriteriaAndAllActions() {
+    let source = #"""
+    tiling_drag = false
+
+    [borders]
+    style = "pixel"
+
+    [[rule]]
+    app_id = "com.apple.calculator"
+    floating = true
+
+    [[rule]]
+    app_id = ["com.mitchellh.ghostty", "^com\\.apple\\.Text.*$"]
+    title = "Scratch"
+    window_role = "AXWindow"
+    window_type = "normal"
+    border = "pixel 1"
+    command = ["sticky enable", "move scratchpad"]
+
+    [[rule]]
+    app_id = "com.tinyspeck.slackmacgap"
+    workspace = "3"
+
+    [[rule]]
+    app_id = "com.apple.Music"
+    workspace = "media"
+    output = "DELL"
+    """#
+
+    let result = TomlConfigParser.parse(source, path: "/tmp/rules.toml")
+    #expect(result.errors.isEmpty)
+
+    let config = result.config
+    #expect(config.tilingDrag.isEmpty)
+    #expect(config.defaultBorder == BorderSetting(style: .pixel, width: 2))
+
+    let calc = MatchCandidate(conID: 1, windowID: 1, bundleID: "com.apple.calculator")
+    let calcPrefix = MatchCandidate(conID: 2, windowID: 2, bundleID: "com.apple.calculator2")
+    let calcRules = config.forWindow.filter { $0.criteria.matches(calc, focused: nil) }
+    #expect(calcRules.map(\.commands.description) == ["floating enable"])
+    #expect(config.forWindow.filter { $0.criteria.matches(calcPrefix, focused: nil) }.isEmpty)
+
+    let ghostty = MatchCandidate(conID: 3, windowID: 3, bundleID: "com.mitchellh.ghostty", title: "Scratch", role: "AXWindow", windowType: .normal)
+    let textEdit = MatchCandidate(conID: 4, windowID: 4, bundleID: "com.apple.TextEdit", title: "Scratch", role: "AXWindow", windowType: .normal)
+    #expect(config.forWindow.filter { $0.criteria.matches(ghostty, focused: nil) }.map(\.commands.description)
+            == ["border pixel 1", "sticky enable; move scratchpad"])
+    #expect(config.forWindow.filter { $0.criteria.matches(textEdit, focused: nil) }.map(\.commands.description)
+            == ["border pixel 1", "sticky enable; move scratchpad"])
+
+    let slack = MatchCandidate(conID: 5, windowID: 5, bundleID: "com.tinyspeck.slackmacgap")
+    #expect(config.assignments.first { $0.criteria.matches(slack, focused: nil) }?.target == .workspaceNumber("3"))
+
+    let music = MatchCandidate(conID: 6, windowID: 6, bundleID: "com.apple.Music")
+    let musicAssignments = config.assignments.filter { $0.criteria.matches(music, focused: nil) }.map(\.target)
+    #expect(musicAssignments == [.workspace("media"), .output("DELL")])
+}
+
+@Test func tomlConfigReportsDiagnosticsWithAccurateLineNumbers() {
+    let source = """
+    unknown_key = true
+    workspace_scope = "invalid"
+
+    [gaps]
+    inner = "not-a-number"
+
+    [borders]
+    focused = "not-a-color"
+
+    [keys]
+    "Bogus+h" = "focus left"
+    "Alt+h" = "not a real command"
+    "Alt+j" = "focus down"
+    "Alt+J" = "focus up"
+
+    [mode.default]
+    "x" = "kill"
+    """
+
+    let result = TomlConfigParser.parse(source, path: "/tmp/bad.toml")
+    let byLine = Dictionary(grouping: result.errors, by: \.line)
+
+    #expect(byLine[1]?.first?.message.contains("unknown_key") == true)
+    #expect(byLine[2]?.first?.message.contains("workspace_scope") == true)
+    #expect(byLine[5]?.first?.message.contains("integer") == true)
+    #expect(byLine[8]?.first?.message.contains("color") == true)
+    #expect(byLine[11]?.first?.message.contains("Bogus") == true)
+    #expect(byLine[12]?.first?.message.contains("Invalid command") == true)
+    #expect(byLine[14]?.first?.message.contains("Duplicate keybinding") == true)
+    #expect(byLine[16]?.first?.message.contains("default") == true)
+    #expect(result.errors.allSatisfy { $0.file == "/tmp/bad.toml" && !$0.lineText.isEmpty })
+}
+
+@Test func tomlParserHandlesDirectKeysWithoutModAndStringEscapes() {
+    let source = #"""
+    # Comments and multi-line arrays with trailing commas
+    exec = [
+        "echo \"hello\\nworld\"",
+        'literal \path\ stays raw',
+    ]
+
+    [keys]
+    "Alt+h" = "focus left"
+    "Return" = "nop ok"
+    """#
+
+    let result = TomlConfigParser.parse(source, path: "/tmp/direct.toml")
+    #expect(result.errors.isEmpty)
+    #expect(result.config.exec.map(\.command) == ["echo \"hello\\nworld\"", #"literal \path\ stays raw"#])
+    #expect(result.config.bindings.map(\.keyDescription) == ["Mod1+h", "Return"])
+}

@@ -69,6 +69,99 @@ public enum ConfigParser {
         }
         return parse(text, path: absolute, fileSystem: fileSystem)
     }
+
+    struct ChordError: Error {
+        var message: String
+    }
+
+    static func parseModifiers(_ names: [String]) throws(ChordError) -> ModifierSet {
+        var set: ModifierSet = []
+        for name in names {
+            do {
+                set.insert(try ModifierSet.named(name))
+            } catch {
+                throw ChordError(message: error.message)
+            }
+        }
+        return set
+    }
+
+    static func parseChord(
+        _ key: String,
+        isKeycode: Bool = false
+    ) throws(ChordError) -> (modifiers: ModifierSet, trigger: Binding.Trigger) {
+        var parts = key.split(separator: "+", omittingEmptySubsequences: false).map(String.init)
+        let keyName = parts.removeLast()
+        let modifiers = try parseModifiers(parts)
+        guard !keyName.isEmpty else {
+            throw ChordError(message: "Missing key name in \"\(key)\"")
+        }
+        let trigger: Binding.Trigger
+        if keyName.lowercased().hasPrefix("button") {
+            guard let number = Int(keyName.dropFirst(6)), number > 0 else {
+                throw ChordError(message: "Could not parse \"\(keyName)\" as a mouse button")
+            }
+            trigger = .button(number)
+        } else if !isKeycode {
+            trigger = .keysym(keyName)
+        } else {
+            guard let code = Lex.wholeNumber(keyName), code >= 0 else {
+                throw ChordError(message: "Could not parse \"\(keyName)\" as an input code")
+            }
+            trigger = .keycode(code)
+        }
+        return (modifiers, trigger)
+    }
+
+    static func applyGap(_ scope: GapsType, value: Int, to gaps: inout Gaps) {
+        switch scope {
+        case .inner: gaps.inner = value
+        case .outer: (gaps.top, gaps.right, gaps.bottom, gaps.left) = (value, value, value, value)
+        case .horizontal: (gaps.right, gaps.left) = (value, value)
+        case .vertical: (gaps.top, gaps.bottom) = (value, value)
+        case .top: gaps.top = value
+        case .right: gaps.right = value
+        case .bottom: gaps.bottom = value
+        case .left: gaps.left = value
+        }
+    }
+
+    static func checkDuplicateBindings(
+        in config: inout Config,
+        lineText: (SourceLocation) -> String,
+        errors: inout [ConfigDiagnostic]
+    ) {
+        for modeIndex in config.modes.indices {
+            var kept: [Binding] = []
+            for binding in config.modes[modeIndex].bindings {
+                let duplicate = kept.first { earlier in
+                    earlier.modifiers == binding.modifiers
+                        && earlier.options.contains(.release) == binding.options.contains(.release)
+                        && sameTrigger(earlier.trigger, binding.trigger)
+                }
+                guard let duplicate else {
+                    kept.append(binding)
+                    continue
+                }
+                let mode = config.modes[modeIndex].name
+                errors.append(ConfigDiagnostic(
+                    severity: .error, file: binding.location.file, line: binding.location.line, column: 1,
+                    lineText: lineText(binding.location),
+                    message: "Duplicate keybinding \(binding.keyDescription) in mode \"\(mode)\" (first bound at "
+                        + "\(duplicate.location))"))
+            }
+            config.modes[modeIndex].bindings = kept
+        }
+    }
+
+    private static func sameTrigger(_ a: Binding.Trigger, _ b: Binding.Trigger) -> Bool {
+        switch (a, b) {
+        case (.keysym(let x), .keysym(let y)): x.lowercased() == y.lowercased()
+        case (.keycode(let x), .keycode(let y)): x == y
+        case (.button(let x), .button(let y)): x == y
+        default: false
+        }
+    }
 }
 
 /// The parser's state across the main file and everything it includes.
@@ -498,16 +591,12 @@ struct ConfigReader {
     }
 
     private mutating func modifiers(_ names: [String], _ line: LineContext, column: Int) -> ModifierSet? {
-        var set: ModifierSet = []
-        for name in names {
-            do {
-                set.insert(try ModifierSet.named(name))
-            } catch {
-                report(line, column: column, error.message)
-                return nil
-            }
+        do {
+            return try ConfigParser.parseModifiers(names)
+        } catch {
+            report(line, column: column, error.message)
+            return nil
         }
-        return set
     }
 
     // MARK: - Directives
@@ -599,33 +688,18 @@ struct ConfigReader {
         }
 
         let keyColumn = column(s, keyStart)
-        var parts = key.split(separator: "+", omittingEmptySubsequences: false).map(String.init)
-        let keyName = parts.removeLast()
-        guard let modifiers = modifiers(parts, line, column: keyColumn) else { return }
-        guard !keyName.isEmpty else {
-            report(line, column: keyColumn, "Missing key name in \"\(key)\"")
+        let parsedChord: (modifiers: ModifierSet, trigger: Binding.Trigger)
+        do {
+            parsedChord = try ConfigParser.parseChord(key, isKeycode: keyword != "bindsym")
+        } catch {
+            report(line, column: keyColumn, error.message)
             return
-        }
-        let trigger: Binding.Trigger
-        if keyName.lowercased().hasPrefix("button") {
-            guard let number = Int(keyName.dropFirst(6)), number > 0 else {
-                report(line, column: keyColumn, "Could not parse \"\(keyName)\" as a mouse button")
-                return
-            }
-            trigger = .button(number)
-        } else if keyword == "bindsym" {
-            trigger = .keysym(keyName)
-        } else {
-            guard let code = Lex.wholeNumber(keyName), code >= 0 else {
-                report(line, column: keyColumn, "Could not parse \"\(keyName)\" as an input code")
-                return
-            }
-            trigger = .keycode(code)
         }
         guard let commands = parseCommand(command, line, column: column(s, commandStart)) else { return }
         guard let mode else { return }
-        config.modes[mode].bindings.append(Binding(trigger: trigger, modifiers: modifiers, options: options,
-                                                   command: command, commands: commands, location: line.location))
+        config.modes[mode].bindings.append(Binding(trigger: parsedChord.trigger, modifiers: parsedChord.modifiers,
+                                                   options: options, command: command, commands: commands,
+                                                   location: line.location))
     }
 
     /// Parses a command from the config, reporting a failure on the config line. `column` is where the
@@ -762,16 +836,7 @@ struct ConfigReader {
             }
             return
         }
-        switch scope {
-        case .inner: config.gaps.inner = value
-        case .outer: (config.gaps.top, config.gaps.right, config.gaps.bottom, config.gaps.left) = (value, value, value, value)
-        case .horizontal: (config.gaps.right, config.gaps.left) = (value, value)
-        case .vertical: (config.gaps.top, config.gaps.bottom) = (value, value)
-        case .top: config.gaps.top = value
-        case .right: config.gaps.right = value
-        case .bottom: config.gaps.bottom = value
-        case .left: config.gaps.left = value
-        }
+        ConfigParser.applyGap(scope, value: value, to: &config.gaps)
     }
 
     /// `workspace <name> output <outputs...>` or `workspace <name> gaps ...`.
@@ -1026,35 +1091,7 @@ struct ConfigReader {
     /// i3's `check_for_duplicate_bindings`: within a mode, two bindings of the same key (keysyms compared
     /// without case), modifiers and `--release` are an error. The later one is dropped.
     private mutating func checkDuplicateBindings() {
-        for modeIndex in config.modes.indices {
-            var kept: [Binding] = []
-            for binding in config.modes[modeIndex].bindings {
-                let duplicate = kept.first { earlier in
-                    earlier.modifiers == binding.modifiers
-                        && earlier.options.contains(.release) == binding.options.contains(.release)
-                        && Self.sameTrigger(earlier.trigger, binding.trigger)
-                }
-                guard let duplicate else {
-                    kept.append(binding)
-                    continue
-                }
-                let mode = config.modes[modeIndex].name
-                errors.append(ConfigDiagnostic(
-                    severity: .error, file: binding.location.file, line: binding.location.line, column: 1,
-                    lineText: lineTexts[binding.location] ?? "",
-                    message: "Duplicate keybinding \(binding.keyDescription) in mode \"\(mode)\" (first bound at "
-                        + "\(duplicate.location))"))
-            }
-            config.modes[modeIndex].bindings = kept
-        }
-    }
-
-    private static func sameTrigger(_ a: Binding.Trigger, _ b: Binding.Trigger) -> Bool {
-        switch (a, b) {
-        case (.keysym(let x), .keysym(let y)): x.lowercased() == y.lowercased()
-        case (.keycode(let x), .keycode(let y)): x == y
-        case (.button(let x), .button(let y)): x == y
-        default: false
-        }
+        let texts = lineTexts
+        ConfigParser.checkDuplicateBindings(in: &config, lineText: { texts[$0] ?? "" }, errors: &errors)
     }
 }

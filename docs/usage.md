@@ -22,20 +22,65 @@
 
 ## Configuration
 
-`ring` reads `$XDG_CONFIG_HOME/ring/config`, falling back to `~/.config/ring/config`. If no config exists on first launch, `ring` writes a macOS-adapted i3 starter config automatically.
+`ring` looks for `$XDG_CONFIG_HOME/ring/ring.toml` (default `~/.config/ring/ring.toml`) first, then falls back to an existing `$XDG_CONFIG_HOME/ring/config` (`~/.config/ring/config`, i3 format). If neither exists on first launch, `ring` writes a starter `ring.toml` automatically. Existing i3 configs continue to work untouched.
 
 Check your config at any time without reloading:
 
 ```sh
 ring -C
-ring -C -c /path/to/config
+ring -C -c /path/to/ring.toml
 ```
 
 Apply edits live:
 
 - **Reload config:** `ring reload` (default `$mod+Shift+c`)
 - **Restart in place (preserves layout):** `ring restart` (default `$mod+Shift+r`)
-- **Menu bar panel:** Window borders are experimental and off by default in the starter config (`default_border none`, `default_floating_border none`). Click the `ring` menu bar icon → **Appearance** → **Borders (Experimental)…** (or set `default_border pixel 2` in your config) to enable and live-edit border styles, widths, floating rules, edge/smart border rules, and colors; changes patch `~/.config/ring/config` in place without disturbing comments or bindings.
+- **Menu bar panel:** Window borders are experimental and off by default in the starter config (`style = "none"`, `floating_style = "none"`). Click the `ring` menu bar icon → **Appearance** → **Borders (Experimental)…** (or set `style = "pixel"` and `width = 2` under `[borders]` in `ring.toml`) to enable and live-edit border styles, widths, floating rules, edge/smart border rules, and colors; changes patch your active config (`ring.toml` or `config`) in place without disturbing comments or bindings.
+
+### Example `ring.toml`
+
+```toml
+mod = "Alt"
+floating_modifier = "$mod"
+focus_follows_mouse = false
+workspace_scope = "output"
+start_at_login = true
+hide_method = "auto"
+
+[gaps]
+inner = 8
+
+[borders]
+style = "none"
+floating_style = "none"
+
+[output."DELL C2422HE".reserve]
+top = 34
+
+[workspace_output]
+"1" = "primary"
+
+[keys]
+"$mod+Return" = "exec open -na Terminal"
+"$mod+h" = "focus left"
+"$mod+comma" = "layout tabbed"
+"$mod+slash" = "layout toggle split"
+"$mod+r" = 'mode "resize"'
+
+[mode.resize]
+"h" = "resize shrink width 10 px or 10 ppt"
+"Escape" = 'mode "default"'
+
+[[rule]]
+app_id = ["com.apple.systempreferences", "com.apple.calculator"]
+floating = true
+
+[[rule]]
+app_id = "com.mitchellh.ghostty"
+workspace = "1"
+```
+
+Plain bundle identifiers in `[[rule]]` `app_id` (such as `"com.apple.calculator"`) are automatically dot-escaped and anchored as exact matches; values containing regex operators or `^`/`$` are treated as raw regular expressions.
 
 ### Modifiers
 
@@ -48,7 +93,7 @@ macOS modifiers map onto i3 names as follows:
 | `Shift` | — | Shift (`⇧`) |
 | `Control` | `Ctrl` | Control (`⌃`) |
 
-The default config sets `set $mod Alt` (Option / `Mod1`).
+The default config sets `mod = "Alt"` (or `set $mod Alt` in i3 `config`).
 
 ### Default keybindings
 

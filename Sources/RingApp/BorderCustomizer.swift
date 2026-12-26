@@ -468,7 +468,7 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         }
         syncControls()
 
-        let patchedText = BorderConfigPatcher.patch(baselineLoaded.text, from: baseline, to: current)
+        let patchedText = BorderConfigPatcher.patch(baselineLoaded.text, path: baselineLoaded.path, from: baseline, to: current)
         var updatedLoaded = baselineLoaded
         updatedLoaded.text = patchedText
         updatedLoaded.config = current.applied(to: baselineLoaded.config)

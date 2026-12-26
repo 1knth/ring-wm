@@ -12,9 +12,11 @@ private func output(_ name: String, primary: Bool = false) -> OutputInfo {
 private func gaps(top: Int) -> Gaps { Gaps(inner: 0, top: top, right: 0, bottom: 0, left: 0) }
 
 @Test func defaultPathFollowsXDG() {
-    #expect(ConfigLoader.defaultPath(environment: [:], home: "/Users/a") == "/Users/a/.config/ring/config")
-    #expect(ConfigLoader.defaultPath(environment: ["XDG_CONFIG_HOME": "/x"], home: "/Users/a") == "/x/ring/config")
-    #expect(ConfigLoader.defaultPath(environment: ["XDG_CONFIG_HOME": ""], home: "/Users/a") == "/Users/a/.config/ring/config")
+    #expect(ConfigLoader.defaultTomlPath(environment: [:], home: "/Users/a") == "/Users/a/.config/ring/ring.toml")
+    #expect(ConfigLoader.legacyConfigPath(environment: [:], home: "/Users/a") == "/Users/a/.config/ring/config")
+    #expect(ConfigLoader.defaultPath(environment: [:], home: "/Users/a") == "/Users/a/.config/ring/ring.toml")
+    #expect(ConfigLoader.defaultPath(environment: ["XDG_CONFIG_HOME": "/x"], home: "/Users/a") == "/x/ring/ring.toml")
+    #expect(ConfigLoader.defaultPath(environment: ["XDG_CONFIG_HOME": ""], home: "/Users/a") == "/Users/a/.config/ring/ring.toml")
 }
 
 @Test func pathsAreMadeAbsolute() {
@@ -78,6 +80,12 @@ private func gaps(top: Int) -> Gaps { Gaps(inner: 0, top: top, right: 0, bottom:
     #expect(loaded.warnings.isEmpty)
     #expect(loaded.problems.isEmpty)
     #expect(ConfigLoader.mentionedWorkspaces(loaded.config).prefix(3) == ["1", "2", "3"])
+
+    let loadedToml = ConfigLoader.parse(defaultTomlConfig, path: "/ring.toml", fileSystem: .inMemory([:]))
+    #expect(loadedToml.errors.isEmpty)
+    #expect(loadedToml.warnings.isEmpty)
+    #expect(loadedToml.problems.isEmpty)
+    #expect(ConfigLoader.mentionedWorkspaces(loadedToml.config).prefix(3) == ["1", "2", "3"])
 }
 
 @Test func rulesMatchNewWindows() throws {
@@ -103,29 +111,89 @@ private func gaps(top: Int) -> Gaps { Gaps(inner: 0, top: top, right: 0, bottom:
     #expect(!config.deniesFocus(to: other, focused: nil))
 }
 
-@Test func loadPreservesExistingConfigAndWritesDefaultOnlyWhenMissing() throws {
+@Test func loadCreatesRingTomlWhenDirectoryIsEmptyAndPreservesEdits() throws {
     let root = NSTemporaryDirectory() + "ring-config-loader-\(UUID().uuidString)"
-    let configPath = root + "/ring/config"
+    let tomlPath = root + "/ring/ring.toml"
+    let legacyPath = root + "/ring/config"
     defer { try? FileManager.default.removeItem(atPath: root) }
 
     let environment = ["XDG_CONFIG_HOME": root]
     let created = ConfigLoader.load(path: nil, environment: environment)
     #expect(created.errors.isEmpty)
-    #expect(created.path == configPath)
-    #expect(try String(contentsOfFile: configPath, encoding: .utf8) == defaultConfig)
+    #expect(created.path == tomlPath)
+    #expect(FileManager.default.fileExists(atPath: tomlPath))
+    #expect(!FileManager.default.fileExists(atPath: legacyPath))
+    #expect(try String(contentsOfFile: tomlPath, encoding: .utf8) == defaultTomlConfig)
 
     let custom = """
-        set $mod Mod4
-        gaps inner 17
-        bindsym $mod+w layout tabbed
+        mod = "Cmd"
+
+        [gaps]
+        inner = 17
+
+        [keys]
+        "$mod+w" = "layout tabbed"
         """
-    try custom.write(toFile: configPath, atomically: true, encoding: .utf8)
+    try custom.write(toFile: tomlPath, atomically: true, encoding: .utf8)
 
     let preserved = ConfigLoader.load(path: nil, environment: environment)
     #expect(preserved.errors.isEmpty)
-    #expect(preserved.path == configPath)
+    #expect(preserved.path == tomlPath)
     #expect(preserved.text == custom)
     #expect(preserved.config.gaps.inner == 17)
     #expect(preserved.config.bindings.map(\.keyDescription) == ["Mod4+w"])
-    #expect(try String(contentsOfFile: configPath, encoding: .utf8) == custom)
+    #expect(try String(contentsOfFile: tomlPath, encoding: .utf8) == custom)
+}
+
+@Test func loadPreservesExistingLegacyI3ConfigWithoutCreatingRingToml() throws {
+    let root = NSTemporaryDirectory() + "ring-config-legacy-\(UUID().uuidString)"
+    let dir = root + "/ring"
+    let legacyPath = dir + "/config"
+    let tomlPath = dir + "/ring.toml"
+    defer { try? FileManager.default.removeItem(atPath: root) }
+
+    try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    let legacyContent = """
+        set $mod Mod4
+        gaps inner 13
+        bindsym $mod+w layout tabbed
+        """
+    try legacyContent.write(toFile: legacyPath, atomically: true, encoding: .utf8)
+
+    let loaded = ConfigLoader.load(path: nil, environment: ["XDG_CONFIG_HOME": root])
+    #expect(loaded.errors.isEmpty)
+    #expect(loaded.path == legacyPath)
+    #expect(loaded.config.gaps.inner == 13)
+    #expect(loaded.config.bindings.map(\.keyDescription) == ["Mod4+w"])
+    #expect(!FileManager.default.fileExists(atPath: tomlPath))
+    #expect(try String(contentsOfFile: legacyPath, encoding: .utf8) == legacyContent)
+}
+
+@Test func loadPrefersRingTomlWhenBothExistAndDispatchesExplicitPaths() throws {
+    let root = NSTemporaryDirectory() + "ring-config-both-\(UUID().uuidString)"
+    let dir = root + "/ring"
+    let legacyPath = dir + "/config"
+    let tomlPath = dir + "/ring.toml"
+    let customToml = root + "/custom.TOML"
+    let customConf = root + "/custom.conf"
+    defer { try? FileManager.default.removeItem(atPath: root) }
+
+    try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    try "gaps inner 5\n".write(toFile: legacyPath, atomically: true, encoding: .utf8)
+    try "[gaps]\ninner = 21\n".write(toFile: tomlPath, atomically: true, encoding: .utf8)
+    try "[gaps]\ninner = 33\n".write(toFile: customToml, atomically: true, encoding: .utf8)
+    try "gaps inner 44\n".write(toFile: customConf, atomically: true, encoding: .utf8)
+
+    let preferred = ConfigLoader.load(path: nil, environment: ["XDG_CONFIG_HOME": root])
+    #expect(preferred.errors.isEmpty)
+    #expect(preferred.path == tomlPath)
+    #expect(preferred.config.gaps.inner == 21)
+
+    let explicitToml = ConfigLoader.load(path: customToml)
+    #expect(explicitToml.errors.isEmpty)
+    #expect(explicitToml.config.gaps.inner == 33)
+
+    let explicitConf = ConfigLoader.load(path: customConf)
+    #expect(explicitConf.errors.isEmpty)
+    #expect(explicitConf.config.gaps.inner == 44)
 }

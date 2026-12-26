@@ -77,6 +77,7 @@ final class Onboarding: NSObject, NSPopoverDelegate {
     private var shownLevel: AXAccessLevel?
     private var onTrusted: (() -> Void)?
     private weak var primaryActionButton: NSButton?
+    var configPath: (() -> String)?
 
     var isVisible: Bool { window?.isVisible ?? false }
 
@@ -271,8 +272,8 @@ final class Onboarding: NSObject, NSPopoverDelegate {
             infoTitle: "Customizing shortcuts",
             permissions: [
                 PermissionNote(
-                    name: "Edit ~/.config/ring/config",
-                    description: "Customize shortcuts, gaps, borders, and window rules. Standard i3 configs work too."
+                    name: "Edit ~/.config/ring/ring.toml",
+                    description: "Customize shortcuts, gaps, borders, and window rules. Existing ~/.config/ring/config (i3) files work too."
                 ),
                 PermissionNote(
                     name: "Reload with Alt + Shift + c",
@@ -374,7 +375,9 @@ final class Onboarding: NSObject, NSPopoverDelegate {
     }
 
     @objc private func openConfig() {
-        NSWorkspace.shared.open(URL(fileURLWithPath: ConfigLoader.defaultPath()))
+        let configured = configPath?() ?? ""
+        let path = configured.isEmpty ? ConfigLoader.defaultPath() : configured
+        NSWorkspace.shared.open(URL(fileURLWithPath: path))
     }
 
     @objc private func quitApp() {
