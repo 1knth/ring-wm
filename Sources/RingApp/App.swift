@@ -42,9 +42,10 @@ struct SavedState: Codable {
     var hints: [UInt32: PlacementHint]
     var agents: [Int32: TimeInterval]
     var mode: String
+    var hiddenPIDs: [Int32]?
 
     init(session: String, tree: TreeSnapshot, stages: Stages, parked: [UInt32: SavedParked], hints: [UInt32: PlacementHint],
-         agents: [Int32: TimeInterval], mode: String) {
+         agents: [Int32: TimeInterval], mode: String, hiddenPIDs: [Int32]? = nil) {
         self.session = session
         self.tree = tree
         self.stages = stages
@@ -52,16 +53,18 @@ struct SavedState: Codable {
         self.hints = hints
         self.agents = agents
         self.mode = mode
+        self.hiddenPIDs = hiddenPIDs
     }
 
     private enum CodingKeys: String, CodingKey {
-        case session, tree, stages, roles, parked, hints, agents, mode
+        case session, tree, stages, roles, parked, hints, agents, mode, hiddenPIDs
     }
 
     /// The saved desktop for a window manager to start from. A kept container that cannot go back into the
     /// tree (it does not hold a window, or one of its ids is in use) leaves its place.
     func desktop(settings: TreeSettings) throws -> RestoredDesktop {
-        var desktop = RestoredDesktop(tree: try restore(tree, settings: settings), stages: stages, hints: hints, agents: agents)
+        var desktop = RestoredDesktop(tree: try restore(tree, settings: settings), stages: stages, hints: hints,
+                                      agents: agents, hiddenPIDs: Set(hiddenPIDs ?? []))
         for (window, saved) in parked {
             guard let rebuilt = try? saved.restored(),
                   [rebuilt.kept.con, rebuilt.kept.top].allSatisfy({ desktop.tree.con(id: $0.id) == nil }),
@@ -90,6 +93,7 @@ struct SavedState: Codable {
         hints = try container.decodeIfPresent([UInt32: PlacementHint].self, forKey: .hints) ?? [:]
         agents = try container.decodeIfPresent([Int32: TimeInterval].self, forKey: .agents) ?? [:]
         mode = try container.decode(String.self, forKey: .mode)
+        hiddenPIDs = try container.decodeIfPresent([Int32].self, forKey: .hiddenPIDs)
         if let stages = try container.decodeIfPresent(Stages.self, forKey: .stages) {
             self.stages = stages
         } else {
@@ -109,6 +113,7 @@ struct SavedState: Codable {
         try container.encode(hints, forKey: .hints)
         try container.encode(agents, forKey: .agents)
         try container.encode(mode, forKey: .mode)
+        try container.encodeIfPresent(hiddenPIDs, forKey: .hiddenPIDs)
     }
 }
 
@@ -524,7 +529,8 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         guard let session = Session.identity(), wm != nil else { return }
         let state = SavedState(session: session, tree: RingRender.snapshot(of: wm.tree), stages: wm.stages,
                                parked: wm.parked.mapValues(SavedParked.init), hints: wm.suspendHints,
-                               agents: wm.agents.mapValues(\.startedAt), mode: input.mode)
+                               agents: wm.agents.mapValues(\.startedAt), mode: input.mode,
+                               hiddenPIDs: wm.ringHiddenPIDs.sorted())
         if synchronous {
             saveQueue.sync { _ = self.stateFile.save(state) }
         } else {
@@ -700,7 +706,7 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         verbose: Bool
     ) -> [String] {
         var forward: [String] = []
-        if let configPath { forward += ["-c", configPath] }
+        if let configPath { forward += ["-c", ConfigLoader.absolute(configPath)] }
         if verbose { forward.append("-V") }
         forward.append("-a")
 

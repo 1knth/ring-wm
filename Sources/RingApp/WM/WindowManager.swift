@@ -23,6 +23,7 @@ struct RestoredDesktop {
     var parked: [UInt32: Parked] = [:]
     var hints: [UInt32: PlacementHint] = [:]
     var agents: [Int32: TimeInterval] = [:]
+    var hiddenPIDs: Set<Int32> = []
 }
 
 /// What the window manager asks WindowServer for.
@@ -87,8 +88,10 @@ final class WindowManager {
     var dockStages: Set<String> = []
     /// The Space every managed window belongs on, as of the last commit.
     var wantedSpaces: [UInt32: UInt64] = [:]
+    static let unhideGrace: TimeInterval = 1.0
     var cornerParked: Set<UInt32> = []
     var ringHiddenPIDs: Set<Int32> = []
+    var unhidingPIDs: [Int32: TimeInterval] = [:]
     var overlayPlaces: [UInt32: OverlayPlace] = [:]
     var overlayCheck: ScheduledWork?
     var overlayChecks = 0
@@ -242,6 +245,8 @@ final class WindowManager {
             parked = restored.parked
             suspendHints = restored.hints
             agents = restored.agents.mapValues { AgentApp(startedAt: $0) }
+            let treePIDs = Set(tree.allCons.compactMap { $0.window?.pid })
+            ringHiddenPIDs = restored.hiddenPIDs.filter { treePIDs.contains($0) && processStart($0) != nil }
         }
         server.onEvent = { [weak self] event in self?.handle(event) }
         apps.onEvent = { [weak self] event in self?.handle(event) }
@@ -284,6 +289,7 @@ final class WindowManager {
         guard isRunning else { return }
         isRunning = false
         unhideRingHiddenPIDs()
+        unhidingPIDs.removeAll()
         cornerParked.removeAll()
         startupDeadline?.cancel()
         tabDeadline?.cancel()
@@ -461,13 +467,16 @@ final class WindowManager {
     func unhideRingHiddenPIDs() {
         let hidden = ringHiddenPIDs.sorted()
         ringHiddenPIDs.removeAll()
+        let deadline = scheduler.now + Self.unhideGrace
         for pid in hidden {
+            unhidingPIDs[pid] = deadline
             apps.setHidden(false, for: pid)
         }
     }
 
     func appActivated(_ pid: Int32) {
         if server.frontPID() == pid, ringHiddenPIDs.remove(pid) != nil {
+            unhidingPIDs[pid] = scheduler.now + Self.unhideGrace
             apps.setHidden(false, for: pid)
             scheduleFocusCheck()
         } else {
@@ -477,12 +486,19 @@ final class WindowManager {
 
     func appUnhidden(_ pid: Int32) {
         if ringHiddenPIDs.remove(pid) != nil {
+            unhidingPIDs[pid] = scheduler.now + Self.unhideGrace
             apps.setHidden(false, for: pid)
             if server.frontPID() == pid {
                 scheduleFocusCheck()
             } else {
                 scheduleCommit()
             }
+        } else {
+            unhidingPIDs[pid] = nil
+        }
+        if let focused = lastRender?.focusedWindow, records[focused]?.pid == pid {
+            mustApplyFocus = true
+            scheduleCommit()
         }
         scheduleSync()
     }
@@ -491,6 +507,7 @@ final class WindowManager {
         switch event {
         case .focusChanged(let pid, let window, let appLevel):
             if server.frontPID() == pid, ringHiddenPIDs.remove(pid) != nil {
+                unhidingPIDs[pid] = scheduler.now + Self.unhideGrace
                 apps.setHidden(false, for: pid)
             }
             if let window, window != 0, isRunning, !isPausedForPermission, !isStartingUp, !isMissionControlActive,

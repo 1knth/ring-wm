@@ -138,6 +138,8 @@ final class FakeDesktop {
     /// This macOS has no way to tell an app that: every window opens on the Space its display shows.
     var ignoresAssignments = false
     var announcesNewWindows = true
+    var refuseHidePIDs: Set<Int32> = []
+    var unhideDelay: TimeInterval = 0
 
     func clearLog() { log.removeAll() }
     fileprivate func record(_ entry: String) { log.append(entry) }
@@ -326,10 +328,20 @@ final class FakeDesktop {
         focusChanged(pid)
     }
 
-    fileprivate func setAppHidden(_ hidden: Bool, pid: Int32) {
-        guard apps[pid] != nil else { return }
+    fileprivate func setAppHidden(_ hidden: Bool, pid: Int32) -> Bool {
+        guard apps[pid] != nil else { return false }
         record(hidden ? "hide app \(pid)" : "unhide app \(pid)")
-        guard apps[pid]?.hidden != hidden else { return }
+        if hidden, refuseHidePIDs.contains(pid) { return false }
+        guard apps[pid]?.hidden != hidden else { return true }
+        if !hidden, unhideDelay > 0 {
+            scheduler.after(unhideDelay) { [weak self] in
+                guard let self, self.apps[pid] != nil else { return }
+                self.apps[pid]?.hidden = false
+                self.emit(.windowsChanged)
+                self.emit(.appUnhidden(pid: pid))
+            }
+            return true
+        }
         apps[pid]?.hidden = hidden
         if hidden, frontPID == pid {
             activation.removeAll { $0 == pid }
@@ -338,6 +350,7 @@ final class FakeDesktop {
             focusChanged(frontPID)
         }
         windowsChanged(pid)
+        return true
     }
 
     // MARK: Windows
@@ -965,7 +978,8 @@ final class FakeAccessibility: Accessibility {
         if fullscreen { desktop.enterNativeFullscreen(window) }
     }
 
-    func setHidden(_ hidden: Bool, for pid: Int32) {
+    @discardableResult
+    func setHidden(_ hidden: Bool, for pid: Int32) -> Bool {
         desktop.setAppHidden(hidden, pid: pid)
     }
 

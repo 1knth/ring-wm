@@ -304,8 +304,10 @@ final class StatusItem: NSObject, NSMenuDelegate {
             return
         }
 
-        func addWorkspace(_ workspace: StatusSnapshot.Workspace, title: String) {
-            let entry = command("Workspace \(title)", "workspace \(quoted(workspace.name))")
+        func addWorkspace(_ workspace: StatusSnapshot.Workspace, title: String, outputIndex: Int? = nil) {
+            let switchCommand = "workspace --no-auto-back-and-forth \(quoted(workspace.name))"
+            let fullCommand = outputIndex.map { "focus output \($0), \(switchCommand)" } ?? switchCommand
+            let entry = command("Workspace \(title)", fullCommand)
             entry.state = workspace.isFocused ? .on : workspace.isVisible ? .mixed : .off
             menu.addItem(entry)
         }
@@ -315,7 +317,7 @@ final class StatusItem: NSObject, NSMenuDelegate {
                 if offset > 0 { menu.addItem(.separator()) }
                 menu.addItem(note("Monitor \(output.index) — \(output.name)"))
                 for workspace in state.workspaces where workspace.output == output.name {
-                    addWorkspace(workspace, title: workspace.name)
+                    addWorkspace(workspace, title: workspace.name, outputIndex: output.index)
                 }
             }
             menu.addItem(.separator())

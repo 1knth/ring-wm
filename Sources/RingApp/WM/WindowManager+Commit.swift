@@ -60,13 +60,17 @@ extension WindowManager {
             assignSpaces(result)
         } else {
             let (toHide, deferred) = ringHiddenCandidates(in: result)
+            let unhideDeadline = scheduler.now + Self.unhideGrace
             for pid in ringHiddenPIDs.subtracting(toHide).sorted() {
                 ringHiddenPIDs.remove(pid)
+                unhidingPIDs[pid] = unhideDeadline
                 apps.setHidden(false, for: pid)
             }
             for pid in toHide.subtracting(ringHiddenPIDs).sorted() {
-                ringHiddenPIDs.insert(pid)
-                apps.setHidden(true, for: pid)
+                unhidingPIDs[pid] = nil
+                if apps.setHidden(true, for: pid) {
+                    ringHiddenPIDs.insert(pid)
+                }
             }
             skipParkingPIDs = ringHiddenPIDs.union(deferred)
         }
@@ -178,12 +182,14 @@ extension WindowManager {
     }
 
     private func hasVisibleUnmanagedWindow(pid: Int32) -> Bool {
+        let maxLevel = Int(CGWindowLevelForKey(.popUpMenuWindow))
         for (id, facts) in server.windows(of: pid) {
             guard records[id]?.stage != .managed else { continue }
             guard facts.exists, facts.isVisible, !facts.isMinimized, !facts.isAppHidden,
-                  facts.parentID == 0, WindowClassifier.managedLevels.contains(facts.level),
-                  facts.frame.width >= 2, facts.frame.height >= 2 else { continue }
-            if facts.isDocument || facts.level != 0 { return true }
+                  facts.parentID == 0,
+                  facts.level >= 0, facts.level <= maxLevel,
+                  facts.frame.width >= 40, facts.frame.height >= 40 else { continue }
+            return true
         }
         return false
     }
@@ -199,8 +205,11 @@ extension WindowManager {
                 } else {
                     actual
                 }
+                let isCurrent = self.ledger.requested(id).map { FrameLedger.same($0, frame) } ?? false
                 self.ledger.wrote(id, requested: frame, actual: settled)
-                self.records[id]?.facts.frame = settled
+                if isCurrent {
+                    self.records[id]?.facts.frame = settled
+                }
                 if self.isRunning, !self.isPausedForPermission,
                    let current = self.records[id], current.stage == .managed,
                    !current.isDragged, !current.facts.isChangingFullscreen,
@@ -216,7 +225,7 @@ extension WindowManager {
                         return
                     }
                 }
-                if settled != frame {
+                if isCurrent, settled != frame {
                     Log.debug("window \(id): asked for \(frame), its app made it \(settled)")
                     self.scheduleCommit()
                 }
@@ -370,13 +379,14 @@ extension WindowManager {
         case .foreign:
             break
         }
+        let wasDragging = dragged.contains(id) || held?.contains(id) == true
         checkHold()
         if held?.contains(id) == true {
             clearTrailingReassert(id)
             record.isDragged = true
             dragged.insert(id)
             overlays.follow(id, to: frame)
-        } else {
+        } else if !wasDragging {
             movedByItself(record, to: frame)
         }
     }
@@ -403,7 +413,13 @@ extension WindowManager {
     }
 
     func checkHold(pressedAt press: CGPoint? = nil, releasedAt release: CGPoint? = nil) {
-        if let release {
+        if let press {
+            if !dragged.isEmpty { finishDrags(at: nil) }
+            held = grabbable(at: press)
+            return
+        }
+        let releasePoint: CGPoint? = release ?? (server.isLeftMouseDown ? nil : server.cursor)
+        if let releasePoint {
             for id in held ?? [] where !dragged.contains(id) {
                 guard let record = records[id], record.stage == .managed,
                       let live = server.facts(id)?.frame,
@@ -414,18 +430,7 @@ extension WindowManager {
             }
             let wasHeld = held != nil
             held = nil
-            if wasHeld || !dragged.isEmpty { finishDrags(at: release) }
-            return
-        }
-        if let press {
-            if !dragged.isEmpty { finishDrags(at: nil) }
-            held = grabbable(at: press)
-            return
-        }
-        guard server.isLeftMouseDown else {
-            let wasHeld = held != nil
-            held = nil
-            if wasHeld || !dragged.isEmpty { finishDrags(at: nil) }
+            if wasHeld || !dragged.isEmpty { finishDrags(at: releasePoint) }
             return
         }
         if held == nil {

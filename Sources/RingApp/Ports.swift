@@ -169,7 +169,7 @@ protocol Accessibility: AnyObject {
     func close(_ window: UInt32, pid: Int32, completion: @escaping (Bool) -> Void)
     func setMinimized(_ window: UInt32, pid: Int32, _ minimized: Bool)
     func setNativeFullscreen(_ window: UInt32, pid: Int32, _ fullscreen: Bool)
-    func setHidden(_ hidden: Bool, for pid: Int32)
+    @discardableResult func setHidden(_ hidden: Bool, for pid: Int32) -> Bool
     /// A window is gone: drop what is cached about it.
     func forget(_ window: UInt32, pid: Int32)
 }
@@ -199,8 +199,6 @@ extension Accessibility {
 
 struct RGBA: Equatable {
     var red: Double, green: Double, blue: Double, alpha: Double
-
-    static let clear = RGBA(red: 0, green: 0, blue: 0, alpha: 0)
 }
 
 struct BorderDrawing: Equatable {

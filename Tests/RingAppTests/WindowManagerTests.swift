@@ -1204,25 +1204,22 @@ func aTabGoesIntoMacOSFullScreenAndBackToItsPlace(border: String) {
     h.expectSound()
 }
 
-@Test func aReleaseThatWasNotSeenEndsTheDragWithoutDroppingTheWindowAnywhere() {
+@Test func aReleaseThatWasNotSeenFinishesTheDragAtCursor() {
     let h = Harness(config: plain)
     let app = h.desktop.launch("Ghostty")
     let a = h.desktop.open(app, "a")
     h.desktop.open(app, "b")
     h.start()
-    let before = h.dump
     h.pressMouse(at: CGPoint(x: 400, y: 10))
     h.desktop.setFrame(a, rect(800, 60, 720, 900))
     h.desktop.cursor = CGPoint(x: 1200, y: 70)
     h.settle()
     #expect(h.wm.dragged == [a])
-    // The button comes up while the event tap is off. The next look at the windows finds it up.
     h.desktop.isLeftMouseDown = false
     h.wait(WindowManager.heartbeatInterval + 1)
     #expect(h.wm.dragged.isEmpty && h.wm.held == nil)
-    // Nobody saw where it was let go: it goes back to its place rather than onto whatever the pointer is over.
-    #expect(h.dump == before)
-    #expect(h.desktop.frame(of: a) == rect(0, 0, 720, 900))
+    #expect(h.dump == "A{>1:V[a* b]}")
+    #expect(h.desktop.frame(of: a) == rect(0, 0, 1440, 450))
     h.expectSound()
 }
 
@@ -1383,6 +1380,43 @@ func draggingATiledWindowAcrossMonitorsDropsItEvenWhenResized(extraConfig: Strin
     #expect(h.wm.held == nil && h.wm.dragged.isEmpty)
     #expect(h.con(a).workspace?.outputCon?.name == "B")
     #expect(h.desktop.frame(of: a) == rect(1512, 0, 1920, 1080))
+    h.expectSound()
+}
+
+@Test func frameChangedAndSyncAfterMouseReleaseBeforeLeftMouseUpStillDropAcrossMonitors() {
+    let h = Harness(config: plain, displays: dualMonitorDisplays())
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a", display: 0)
+    h.start()
+
+    h.pressMouse(at: CGPoint(x: 400, y: 10))
+    h.desktop.setFrame(a, rect(1700, 100, 1200, 800))
+    h.desktop.cursor = CGPoint(x: 2000, y: 120)
+    h.settle()
+    #expect(h.wm.dragged == [a])
+
+    h.desktop.isLeftMouseDown = false
+    h.desktop.setFrame(a, rect(1702, 100, 1200, 800))
+    h.settle()
+    #expect(h.wm.held == nil && h.wm.dragged.isEmpty)
+    #expect(h.con(a).workspace?.outputCon?.name == "B")
+    #expect(h.desktop.frame(of: a) == rect(1512, 0, 1920, 1080))
+
+    h.input.onAction?(.leftMouseUp(at: CGPoint(x: 2000, y: 120)))
+    h.settle()
+    #expect(h.con(a).workspace?.outputCon?.name == "B")
+
+    h.pressMouse(at: CGPoint(x: 2000, y: 10))
+    h.desktop.setFrame(a, rect(100, 100, 1000, 700))
+    h.desktop.cursor = CGPoint(x: 400, y: 120)
+    h.settle()
+    #expect(h.wm.dragged == [a])
+
+    h.desktop.isLeftMouseDown = false
+    h.wm.sync()
+    h.settle()
+    #expect(h.con(a).workspace?.outputCon?.name == "A")
+    #expect(h.desktop.frame(of: a) == rect(0, 0, 1512, 982))
     h.expectSound()
 }
 

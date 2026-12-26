@@ -519,3 +519,39 @@ private func outputScopedSettings() -> TreeSettings {
     #expect(tree.focusedOutput === m1)
     expectSound(tree)
 }
+
+@Test func backAndForthAndAssignedWorkspacesTargetMonitorOneUnderOutputScope() throws {
+    let tree = Tree(settings: outputScopedSettings())
+    let m1 = tree.addOutput(display("Built-in", x: 0, primary: true))
+    let m2 = tree.addOutput(display("DELL", x: 1000))
+    let m2Workspace = try #require(tree.existingWorkspace(named: "2:1"))
+    let b1 = open(tree, "b1", focus: false, on: m2Workspace)
+
+    try tree.show(.number("2"))
+    open(tree, "a2")
+    #expect(tree.existingWorkspace(named: "1") == nil)
+    #expect(tree.previousWorkspaceName == "1")
+
+    tree.activate(b1)
+    #expect(tree.focusedOutput === m2)
+    #expect(tree.focusedWorkspace?.name == "2:1")
+
+    try tree.show(.backAndForth)
+    #expect(tree.focusedWorkspace?.name == "1")
+    #expect(tree.focusedOutput === m1)
+    #expect(m2.nodes.map(\.name) == ["2:1"])
+
+    tree.focusOutput(m2)
+    let assigned = try #require(tree.workspace(named: "3"))
+    open(tree, "a3", focus: false, on: assigned)
+    #expect(assigned.name == "3")
+    #expect(assigned.parent === m1)
+    #expect(m2.nodes.map(\.name) == ["2:1"])
+
+    tree.focusOutput(m1)
+    let monitorTwoAssigned = try #require(tree.workspace(named: "2:4"))
+    open(tree, "b4", focus: false, on: monitorTwoAssigned)
+    #expect(monitorTwoAssigned.name == "2:4")
+    #expect(monitorTwoAssigned.parent === m2)
+    expectSound(tree)
+}

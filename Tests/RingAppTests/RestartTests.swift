@@ -31,6 +31,15 @@ import Testing
             verbose: false
         )
         #expect(Array(minimal.dropFirst(5)) == ["-a"])
+
+        let relative = Ring.relaunchArguments(
+            oldPID: 99,
+            bundleURL: app,
+            executablePath: "/Applications/ring.app/Contents/MacOS/ring",
+            configPath: "custom/ring.conf",
+            verbose: false
+        )
+        #expect(Array(relative.dropFirst(5)) == ["-c", ConfigLoader.absolute("custom/ring.conf"), "-a"])
     }
 
     @Test func bareExecutableRelaunchUsesExecWithRestartMarkerAndPositionalArguments() {

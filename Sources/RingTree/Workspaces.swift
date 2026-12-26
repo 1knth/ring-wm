@@ -86,9 +86,6 @@ public extension Tree {
         return byNumber
     }
 
-    /// The workspace with this name, made if it does not exist: on the output it is assigned to, else on
-    /// `output`, else on the focused output. i3's `workspace_get`. Nil for a name that is kept for the
-    /// internal workspaces: one of those on a display would count as internal and never be closed or shown.
     @discardableResult
     func workspace(named name: String, on output: Con? = nil) -> Con? {
         if let existing = existingWorkspace(named: name) { return existing }
@@ -96,8 +93,15 @@ public extension Tree {
         let number = effectiveWorkspaceNumber(ofName: name)
         let prefixed = settings.workspaceScope == .output && Self.hasMonitorPrefix(name)
         let assignmentNumber = prefixed ? -1 : number
-        let prefixedOutput = prefixed ? ownerOutput(forPrefixedName: name) : nil
-        guard let home = assignedOutput(forWorkspace: name, number: assignmentNumber) ?? output ?? prefixedOutput ?? focusedOutput ?? outputs.first,
+        var scopedOutput: Con?
+        if settings.workspaceScope == .output, output == nil {
+            if prefixed {
+                scopedOutput = ownerOutput(forPrefixedName: name)
+            } else if number != -1 {
+                scopedOutput = orderedOutputs.first
+            }
+        }
+        guard let home = assignedOutput(forWorkspace: name, number: assignmentNumber) ?? output ?? scopedOutput ?? focusedOutput ?? outputs.first,
               !home.isInternal else { return nil }
         let workspace = makeCon(.workspace, layout: .splith)
         workspace.name = name

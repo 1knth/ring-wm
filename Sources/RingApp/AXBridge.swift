@@ -169,9 +169,10 @@ final class AXBridge: Accessibility {
         app(pid).setNativeFullscreen(fullscreen, of: window)
     }
 
-    func setHidden(_ hidden: Bool, for pid: Int32) {
-        if !hidden { NSRunningApplication(processIdentifier: pid)?.unhide() }
-        app(pid).setHidden(hidden)
+    @discardableResult
+    func setHidden(_ hidden: Bool, for pid: Int32) -> Bool {
+        guard let running = NSRunningApplication(processIdentifier: pid) else { return false }
+        return hidden ? running.hide() : running.unhide()
     }
 
     func forget(_ window: UInt32, pid: Int32) {

@@ -520,14 +520,20 @@ private func alpha(in bitmap: NSBitmapImageRep, at point: NSPoint) -> CGFloat {
     #expect(menu.items.first { $0.title == "Monitor" } == nil)
     let singleWindowMenu = try #require(menu.items.first { $0.title == "Window" }?.submenu)
     #expect(!singleWindowMenu.items.contains { $0.title.hasPrefix("Move to Monitor") })
+    let singleWs2 = try #require(menu.items.first { $0.title == "Workspace 2" })
+    try trigger(singleWs2)
+    #expect(commands == ["workspace --no-auto-back-and-forth \"2\""])
+    commands.removeAll()
 
     state.outputs = [
-        .init(index: 1, name: "Built-in Retina Display", isFocused: true),
-        .init(index: 2, name: "DELL S3422DWG", isFocused: false),
+        .init(index: 1, name: "Built-in Retina Display", isFocused: false),
+        .init(index: 2, name: "DELL S3422DWG", isFocused: true),
     ]
+    state.focusedOutput = "DELL S3422DWG"
     state.workspaces = [
-        .init(name: "1", output: "Built-in Retina Display", isVisible: true, isFocused: true, isUrgent: false),
-        .init(name: "2:1", output: "DELL S3422DWG", isVisible: true, isFocused: false, isUrgent: false),
+        .init(name: "1", output: "Built-in Retina Display", isVisible: true, isFocused: false, isUrgent: false),
+        .init(name: "2", output: "Built-in Retina Display", isVisible: false, isFocused: false, isUrgent: false),
+        .init(name: "2:1", output: "DELL S3422DWG", isVisible: true, isFocused: true, isUrgent: false),
         .init(name: "2:3", output: "DELL S3422DWG", isVisible: false, isFocused: false, isUrgent: false),
     ]
     statusItem.menuNeedsUpdate(menu)
@@ -536,11 +542,14 @@ private func alpha(in bitmap: NSBitmapImageRep, at point: NSPoint) -> CGFloat {
     let header2 = try #require(menu.items.first { $0.title == "Monitor 2 — DELL S3422DWG" })
     #expect(!header1.isEnabled && !header2.isEnabled)
     let ws1 = try #require(menu.items.first { $0.title == "Workspace 1" })
+    let ws2 = try #require(menu.items.first { $0.title == "Workspace 2" })
     let ws21 = try #require(menu.items.first { $0.title == "Workspace 2:1" })
     let ws23 = try #require(menu.items.first { $0.title == "Workspace 2:3" })
-    #expect(ws1.state == .on)
-    #expect(ws21.state == .mixed)
+    #expect(ws1.state == .mixed)
+    #expect(ws2.state == .off)
+    #expect(ws21.state == .on)
     #expect(ws23.state == .off)
+    try trigger(ws2)
     try trigger(ws21)
 
     let multiWindowMenu = try #require(menu.items.first { $0.title == "Window" }?.submenu)
@@ -554,7 +563,8 @@ private func alpha(in bitmap: NSBitmapImageRep, at point: NSPoint) -> CGFloat {
     try trigger(moveWsToM1)
 
     #expect(commands == [
-        "workspace \"2:1\"",
+        "focus output 1, workspace --no-auto-back-and-forth \"2\"",
+        "focus output 2, workspace --no-auto-back-and-forth \"2:1\"",
         "move container to output 2",
         "focus output 2",
         "move workspace to output 1",

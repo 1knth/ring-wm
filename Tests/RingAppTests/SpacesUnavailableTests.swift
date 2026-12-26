@@ -494,3 +494,114 @@ func workspacesHideAppsOrParkFallbackWindowsWhereMacOSRefusesSpaceCalls(hideMeth
     #expect(h.desktop.log.contains("raise \(right)"))
     h.expectSound()
 }
+
+@Test func syncDuringUnhideGraceDoesNotSuspendWindowAndReappliesFocusOnUnhide() {
+    let h = Harness(config: "default_border none\n")
+    h.desktop.capabilities = refusesSpaceCalls
+    let spotify = h.desktop.launch("Spotify")
+    let terminal = h.desktop.launch("Ghostty")
+    let s = h.desktop.open(spotify, "Spotify")
+    h.start()
+
+    h.show("2")
+    _ = h.desktop.open(terminal, "term")
+    h.wait(1)
+    #expect(h.wm.ringHiddenPIDs.contains(spotify))
+    #expect(h.desktop.apps[spotify]?.hidden == true)
+
+    h.desktop.unhideDelay = 0.2
+    h.show("1")
+    #expect(!h.wm.ringHiddenPIDs.contains(spotify))
+    #expect(h.wm.unhidingPIDs[spotify] != nil)
+    #expect(h.desktop.apps[spotify]?.hidden == true)
+
+    h.wm.sync()
+    #expect(h.wm.parked.isEmpty)
+    #expect(h.wm.records[s]?.stage == .managed)
+    #expect(h.dump == "A{>1:H[Spotify*] 2:H[term]}")
+
+    h.wait(0.3)
+    #expect(h.wm.unhidingPIDs[spotify] == nil)
+    #expect(h.desktop.apps[spotify]?.hidden == false)
+    #expect(h.desktop.keyWindow == s)
+    h.expectSound()
+}
+
+@Test func failedSetHiddenFallsBackToCornerParking() {
+    let h = Harness(config: "default_border none\n")
+    h.desktop.capabilities = refusesSpaceCalls
+    let spotify = h.desktop.launch("Spotify")
+    let s = h.desktop.open(spotify, "Spotify")
+    h.start()
+    let shown = h.desktop.frame(of: s)
+
+    h.desktop.refuseHidePIDs.insert(spotify)
+    h.show("2")
+    h.wait(0.5)
+    #expect(!h.wm.ringHiddenPIDs.contains(spotify))
+    #expect(h.desktop.apps[spotify]?.hidden == false)
+    #expect(h.wm.cornerParked == [s])
+    #expect(h.desktop.frame(of: s).origin == CGPoint(x: 1439, y: 899))
+
+    h.show("1")
+    h.wait(0.5)
+    #expect(h.desktop.frame(of: s) == shown)
+    h.expectSound()
+}
+
+@Test func reopeningAfterCrashWithSavedHiddenPIDsKeepsRingHiddenAppInTree() throws {
+    let crashed = Harness(config: "default_border none\n")
+    crashed.desktop.capabilities = refusesSpaceCalls
+    let spotify = crashed.desktop.launch("Spotify")
+    let terminal = crashed.desktop.launch("Ghostty")
+    let s = crashed.desktop.open(spotify, "Spotify")
+    crashed.start()
+    let shown = crashed.desktop.frame(of: s)
+
+    crashed.show("2")
+    _ = crashed.desktop.open(terminal, "term")
+    crashed.wait(1)
+    #expect(crashed.wm.ringHiddenPIDs.contains(spotify))
+    let saved = try crashed.saved()
+    crashed.wm.stop()
+    crashed.desktop.hide(spotify)
+    crashed.wait(0.1)
+
+    let reopened = Harness(continuing: crashed, config: "default_border none\n")
+    reopened.wm.start(restored: try reopened.restored(saved))
+    reopened.wait(1)
+    #expect(reopened.wm.parked.isEmpty)
+    #expect(reopened.wm.ringHiddenPIDs.contains(spotify))
+    #expect(reopened.wm.tree.con(window: s) != nil)
+
+    reopened.show("1")
+    reopened.wait(0.5)
+    #expect(!reopened.wm.ringHiddenPIDs.contains(spotify))
+    #expect(reopened.desktop.apps[spotify]?.hidden == false)
+    #expect(reopened.desktop.frame(of: s) == shown)
+
+    var object = try #require(try JSONSerialization.jsonObject(with: saved) as? [String: Any])
+    object.removeValue(forKey: "hiddenPIDs")
+    let legacyData = try JSONSerialization.data(withJSONObject: object)
+    let legacyRestored = try reopened.restored(legacyData)
+    #expect(legacyRestored.hiddenPIDs.isEmpty)
+}
+
+@Test func appWithVisiblePiPWindowAtFloatingUtilityLevelIsNotAppHidden() {
+    let h = Harness(config: "default_border none\n")
+    h.desktop.capabilities = refusesSpaceCalls
+    let browser = h.desktop.launch("Zen")
+    let main = h.desktop.open(browser, "main")
+    _ = h.desktop.open(browser, "pip", frame: CGRect(x: 900, y: 500, width: 320, height: 180)) {
+        $0.level = 20
+        $0.isDocument = false
+    }
+    h.start()
+
+    h.show("2")
+    h.wait(1)
+    #expect(!h.wm.ringHiddenPIDs.contains(browser))
+    #expect(h.desktop.apps[browser]?.hidden == false)
+    #expect(h.wm.cornerParked == [main])
+    h.expectSound()
+}
