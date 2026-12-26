@@ -19,15 +19,27 @@ final class Onboarding: NSObject, NSPopoverDelegate {
         var body: String
     }
 
+    struct ShortcutItem: Equatable {
+        var keys: String
+        var description: String
+    }
+
+    struct ShortcutGroup: Equatable {
+        var title: String
+        var items: [ShortcutItem]
+    }
+
     struct Page: Equatable {
         enum Body: Equatable {
             case steps([Step])
             case prose(primary: String, secondary: String)
+            case shortcuts([ShortcutGroup])
         }
 
         enum Status: Equatable {
             case waiting(String)
             case warning(String)
+            case ready(String)
         }
 
         var title: String
@@ -38,9 +50,11 @@ final class Onboarding: NSObject, NSPopoverDelegate {
         var pathHighlight: String
         var body: Body
         var callout: Callout?
+        var acknowledgmentTitle: String? = nil
         var secondaryTitle: String
         var secondaryEscapes: Bool
         var primaryTitle: String
+        var primaryEscapes: Bool = false
         var infoTitle: String
         var permissions: [PermissionNote]
     }
@@ -58,8 +72,11 @@ final class Onboarding: NSObject, NSPopoverDelegate {
     private var isPopoverPinned = false
     private var asksAutoSwoosh = true
     private var isStartup = true
+    private var hasAcknowledgedOnboarding = false
+    private var showedPermissionFlow = false
     private var shownLevel: AXAccessLevel?
     private var onTrusted: (() -> Void)?
+    private weak var primaryActionButton: NSButton?
 
     var isVisible: Bool { window?.isVisible ?? false }
 
@@ -75,6 +92,7 @@ final class Onboarding: NSObject, NSPopoverDelegate {
         self.onTrusted = onTrusted
         let level = AXRegistry.accessLevel()
         if level == .allApps {
+            showedPermissionFlow = false
             trusted()
         } else {
             beginPermissionFlow(level: level)
@@ -170,6 +188,7 @@ final class Onboarding: NSObject, NSPopoverDelegate {
             pathHighlight: settingName,
             body: .steps(steps),
             callout: Callout(title: "ring is a local app", body: calloutBody),
+            acknowledgmentTitle: "I've read how ring works and why macOS asks for this permission",
             secondaryTitle: "Reveal App",
             secondaryEscapes: false,
             primaryTitle: "Open System Settings",
@@ -204,7 +223,60 @@ final class Onboarding: NSObject, NSPopoverDelegate {
         )
     }
 
+    static func keybindsPage() -> Page {
+        Page(
+            title: "You're all set",
+            railNote: "ring is running. Alt is the Option key.",
+            status: .ready("Permission granted"),
+            railActionTitle: nil,
+            pathPrefix: "Quick start > ",
+            pathHighlight: "Default Shortcuts",
+            body: .shortcuts([
+                ShortcutGroup(title: "Windows", items: [
+                    ShortcutItem(keys: "Alt + h / j / k / l", description: "Focus window"),
+                    ShortcutItem(keys: "Alt + Shift + h / j / k / l", description: "Move window"),
+                    ShortcutItem(keys: "Alt + f", description: "Fullscreen"),
+                    ShortcutItem(keys: "Alt + Shift + q", description: "Close"),
+                ]),
+                ShortcutGroup(title: "Layouts", items: [
+                    ShortcutItem(keys: "Alt + ,", description: "Tabbed"),
+                    ShortcutItem(keys: "Alt + /", description: "Stacking"),
+                    ShortcutItem(keys: "Alt + e", description: "Toggle split"),
+                    ShortcutItem(keys: "Alt + Shift + Space", description: "Float"),
+                ]),
+                ShortcutGroup(title: "Workspaces (per monitor)", items: [
+                    ShortcutItem(keys: "Alt + 1..9", description: "Switch"),
+                    ShortcutItem(keys: "Alt + Shift + 1..9", description: "Move window"),
+                    ShortcutItem(keys: "Alt + Tab", description: "Previous workspace"),
+                ]),
+                ShortcutGroup(title: "Monitors (one-handed)", items: [
+                    ShortcutItem(keys: "Alt + ` → 1..4", description: "Focus monitor"),
+                    ShortcutItem(keys: "Alt + ` → Shift + 1..4", description: "Send window to monitor"),
+                    ShortcutItem(keys: "Alt + ` → Tab / Shift + Tab", description: "Next monitor / move workspace"),
+                ]),
+            ]),
+            callout: nil,
+            secondaryTitle: "Open Config",
+            secondaryEscapes: false,
+            primaryTitle: "Done",
+            primaryEscapes: true,
+            infoTitle: "Customizing shortcuts",
+            permissions: [
+                PermissionNote(
+                    name: "Edit ~/.config/ring/config",
+                    description: "Customize shortcuts, gaps, borders, and window rules. Standard i3 configs work too."
+                ),
+                PermissionNote(
+                    name: "Reload with Alt + Shift + c",
+                    description: "Applies changes immediately without closing your windows."
+                ),
+            ]
+        )
+    }
+
     private func beginPermissionFlow(level: AXAccessLevel) {
+        showedPermissionFlow = true
+        hasAcknowledgedOnboarding = false
         shownLevel = level
         showAccessibilityPage(level, focus: true)
         timer?.invalidate()
@@ -231,6 +303,8 @@ final class Onboarding: NSObject, NSPopoverDelegate {
         if isStartup, asksAutoSwoosh, rn_capabilities().bridgedMove, Self.autoSwooshEnabled,
            !UserDefaults.standard.bool(forKey: Self.swooshAskedKey) {
             showSwooshStep()
+        } else if showedPermissionFlow {
+            showKeybindsStep()
         } else {
             close()
         }
@@ -264,12 +338,35 @@ final class Onboarding: NSObject, NSPopoverDelegate {
         )
     }
 
+    private func showKeybindsStep() {
+        showedPermissionFlow = false
+        show(
+            page: Self.keybindsPage(),
+            railAction: nil,
+            secondaryAction: #selector(openConfig),
+            primaryAction: #selector(dismissWindow),
+            focus: true,
+            recenter: true
+        )
+    }
+
     @objc private func openAccessibility() {
+        guard hasAcknowledgedOnboarding else { return }
         _ = AXRegistry.isTrusted(prompt: true)
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
             NSWorkspace.shared.open(url)
         }
         moveWindowToTopRight()
+    }
+
+    @objc private func toggleAcknowledgment(_ sender: NSButton) {
+        hasAcknowledgedOnboarding = sender.state == .on
+        primaryActionButton?.isEnabled = hasAcknowledgedOnboarding
+        primaryActionButton?.keyEquivalent = hasAcknowledgedOnboarding ? "\r" : ""
+    }
+
+    @objc private func openConfig() {
+        NSWorkspace.shared.open(URL(fileURLWithPath: ConfigLoader.defaultPath()))
     }
 
     @objc private func revealApp() {
@@ -291,7 +388,11 @@ final class Onboarding: NSObject, NSPopoverDelegate {
 
     @objc private func leaveSwoosh() {
         UserDefaults.standard.set(true, forKey: Self.swooshAskedKey)
-        close()
+        if showedPermissionFlow {
+            showKeybindsStep()
+        } else {
+            close()
+        }
     }
 
     private func run(_ path: String, _ arguments: String...) {
@@ -369,6 +470,12 @@ final class Onboarding: NSObject, NSPopoverDelegate {
     ) -> NSView {
         let root = SurfaceBackgroundView(style: .window)
         root.translatesAutoresizingMaskIntoConstraints = false
+        if page.primaryEscapes {
+            root.onCancel = { [weak self] in
+                guard let self else { return }
+                NSApp.sendAction(primaryAction, to: self, from: nil)
+            }
+        }
         let rail = makeRailView(page: page, railAction: railAction)
         let divider = separatorBox()
         let main = makeMainView(page: page, secondaryAction: secondaryAction, primaryAction: primaryAction)
@@ -482,6 +589,23 @@ final class Onboarding: NSObject, NSPopoverDelegate {
             label.font = .systemFont(ofSize: 12, weight: .medium)
             label.textColor = .systemOrange
             row.addArrangedSubview(label)
+        case .ready(let text):
+            let config = NSImage.SymbolConfiguration(pointSize: 8, weight: .bold)
+            if let symbol = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: nil)?
+                .withSymbolConfiguration(config) {
+                let imageView = NSImageView(image: symbol)
+                imageView.contentTintColor = .systemGreen
+                imageView.translatesAutoresizingMaskIntoConstraints = false
+                NSLayoutConstraint.activate([
+                    imageView.widthAnchor.constraint(equalToConstant: 9),
+                    imageView.heightAnchor.constraint(equalToConstant: 9),
+                ])
+                row.addArrangedSubview(imageView)
+            }
+            let label = NSTextField(labelWithString: text)
+            label.font = .systemFont(ofSize: 12, weight: .medium)
+            label.textColor = .secondaryLabelColor
+            row.addArrangedSubview(label)
         }
         return row
     }
@@ -551,6 +675,11 @@ final class Onboarding: NSObject, NSPopoverDelegate {
         case .prose(let primary, let secondary):
             bodyStack.addArrangedSubview(wrappingLabel(primary, font: .systemFont(ofSize: 13), color: .labelColor, maxWidth: mainTextWidth))
             bodyStack.addArrangedSubview(wrappingLabel(secondary, font: .systemFont(ofSize: 12), color: .secondaryLabelColor, maxWidth: mainTextWidth))
+        case .shortcuts(let groups):
+            bodyStack.spacing = 9
+            for group in groups {
+                bodyStack.addArrangedSubview(makeShortcutGroupView(group, width: mainTextWidth))
+            }
         }
         if let callout = page.callout {
             bodyStack.addArrangedSubview(makeCalloutView(callout, width: mainTextWidth))
@@ -561,9 +690,12 @@ final class Onboarding: NSObject, NSPopoverDelegate {
         secondaryButton.bezelStyle = .rounded
         if page.secondaryEscapes { secondaryButton.keyEquivalent = "\u{1b}" }
 
+        let primaryEnabled = page.acknowledgmentTitle == nil || hasAcknowledgedOnboarding
         let primaryButton = NSButton(title: page.primaryTitle, target: self, action: primaryAction)
         primaryButton.bezelStyle = .rounded
-        primaryButton.keyEquivalent = "\r"
+        primaryButton.isEnabled = primaryEnabled
+        primaryButton.keyEquivalent = primaryEnabled ? "\r" : ""
+        primaryActionButton = primaryButton
 
         let actions = NSStackView(views: [secondaryButton, primaryButton])
         actions.orientation = .horizontal
@@ -571,21 +703,81 @@ final class Onboarding: NSObject, NSPopoverDelegate {
         actions.translatesAutoresizingMaskIntoConstraints = false
 
         for subview in [pathRow, bodyStack, separator, actions] { main.addSubview(subview) }
-        NSLayoutConstraint.activate([
+        var constraints = [
             pathRow.topAnchor.constraint(equalTo: main.topAnchor, constant: 24),
             pathRow.leadingAnchor.constraint(equalTo: main.leadingAnchor, constant: 20),
             pathRow.trailingAnchor.constraint(equalTo: main.trailingAnchor, constant: -20),
             bodyStack.topAnchor.constraint(equalTo: pathRow.bottomAnchor, constant: 14),
             bodyStack.leadingAnchor.constraint(equalTo: main.leadingAnchor, constant: 20),
             bodyStack.trailingAnchor.constraint(equalTo: main.trailingAnchor, constant: -20),
-            separator.topAnchor.constraint(greaterThanOrEqualTo: bodyStack.bottomAnchor, constant: 18),
             separator.leadingAnchor.constraint(equalTo: main.leadingAnchor, constant: 20),
             separator.trailingAnchor.constraint(equalTo: main.trailingAnchor, constant: -20),
             actions.topAnchor.constraint(equalTo: separator.bottomAnchor, constant: 14),
             actions.trailingAnchor.constraint(equalTo: main.trailingAnchor, constant: -20),
             actions.bottomAnchor.constraint(equalTo: main.bottomAnchor, constant: -18),
-        ])
+        ]
+        if let acknowledgmentTitle = page.acknowledgmentTitle {
+            let checkbox = NSButton(checkboxWithTitle: acknowledgmentTitle, target: self, action: #selector(toggleAcknowledgment(_:)))
+            checkbox.font = .systemFont(ofSize: 12)
+            checkbox.lineBreakMode = .byWordWrapping
+            checkbox.state = hasAcknowledgedOnboarding ? .on : .off
+            checkbox.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            checkbox.translatesAutoresizingMaskIntoConstraints = false
+            let checkboxHeight = ceil(checkbox.sizeThatFits(NSSize(width: mainTextWidth, height: 1000)).height)
+            main.addSubview(checkbox)
+            constraints += [
+                checkbox.topAnchor.constraint(greaterThanOrEqualTo: bodyStack.bottomAnchor, constant: 12),
+                checkbox.leadingAnchor.constraint(equalTo: main.leadingAnchor, constant: 20),
+                checkbox.trailingAnchor.constraint(equalTo: main.trailingAnchor, constant: -20),
+                checkbox.heightAnchor.constraint(greaterThanOrEqualToConstant: checkboxHeight),
+                separator.topAnchor.constraint(equalTo: checkbox.bottomAnchor, constant: 12),
+            ]
+        } else {
+            constraints.append(separator.topAnchor.constraint(greaterThanOrEqualTo: bodyStack.bottomAnchor, constant: 18))
+        }
+        NSLayoutConstraint.activate(constraints)
         return main
+    }
+
+    private func makeShortcutGroupView(_ group: ShortcutGroup, width: CGFloat) -> NSView {
+        let titleLabel = NSTextField(labelWithString: group.title)
+        titleLabel.font = .systemFont(ofSize: 11.5, weight: .semibold)
+        titleLabel.textColor = .labelColor
+
+        let stack = verticalStack(spacing: 2.5, views: [titleLabel])
+        for item in group.items {
+            let keysLabel = NSTextField(labelWithString: item.keys)
+            keysLabel.font = .monospacedSystemFont(ofSize: 10.5, weight: .semibold)
+            keysLabel.textColor = .labelColor
+            keysLabel.setContentHuggingPriority(.required, for: .horizontal)
+            keysLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+            keysLabel.translatesAutoresizingMaskIntoConstraints = false
+
+            let descriptionLabel = NSTextField(wrappingLabelWithString: item.description)
+            descriptionLabel.font = .systemFont(ofSize: 11)
+            descriptionLabel.textColor = .secondaryLabelColor
+            descriptionLabel.alignment = .right
+            descriptionLabel.preferredMaxLayoutWidth = max(60, width - ceil(keysLabel.fittingSize.width) - 8)
+            descriptionLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            descriptionLabel.translatesAutoresizingMaskIntoConstraints = false
+
+            let row = NSView()
+            row.translatesAutoresizingMaskIntoConstraints = false
+            row.addSubview(keysLabel)
+            row.addSubview(descriptionLabel)
+            NSLayoutConstraint.activate([
+                row.widthAnchor.constraint(equalToConstant: width),
+                keysLabel.leadingAnchor.constraint(equalTo: row.leadingAnchor),
+                keysLabel.topAnchor.constraint(equalTo: row.topAnchor),
+                keysLabel.bottomAnchor.constraint(lessThanOrEqualTo: row.bottomAnchor),
+                descriptionLabel.leadingAnchor.constraint(greaterThanOrEqualTo: keysLabel.trailingAnchor, constant: 8),
+                descriptionLabel.trailingAnchor.constraint(equalTo: row.trailingAnchor),
+                descriptionLabel.topAnchor.constraint(equalTo: row.topAnchor),
+                descriptionLabel.bottomAnchor.constraint(equalTo: row.bottomAnchor),
+            ])
+            stack.addArrangedSubview(row)
+        }
+        return stack
     }
 
     private func makeStepView(index: Int, step: Step, width: CGFloat) -> NSView {
@@ -751,6 +943,8 @@ final class Onboarding: NSObject, NSPopoverDelegate {
         timer?.invalidate()
         timer = nil
         shownLevel = nil
+        showedPermissionFlow = false
+        primaryActionButton = nil
         closePopover()
         window?.close()
         window = nil
@@ -764,6 +958,7 @@ private final class SurfaceBackgroundView: NSView {
         case callout
     }
 
+    var onCancel: (() -> Void)?
     private let style: Style
 
     init(style: Style) {
@@ -778,6 +973,18 @@ private final class SurfaceBackgroundView: NSView {
     }
 
     override var wantsUpdateLayer: Bool { true }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if let onCancel, event.charactersIgnoringModifiers == "\u{1b}" {
+            onCancel()
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        onCancel?()
+    }
 
     override func updateLayer() {
         let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
