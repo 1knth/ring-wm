@@ -73,8 +73,7 @@ top = 34
 [keys]
 "$mod+Return" = "exec open -na Terminal"
 "$mod+h" = "focus left"
-"$mod+comma" = "layout tabbed"
-"$mod+period" = "layout toggle accordion split"
+"$mod+comma" = "layout toggle accordion tabbed"
 "$mod+slash" = "layout toggle split"
 "$mod+r" = 'mode "resize"'
 
@@ -116,7 +115,7 @@ The default config sets `mod = "Alt"` (or `set $mod Alt` in i3 `config`).
 | `$mod+Shift+h / j / k / l` (or arrows) | Move window left / down / up / right |
 | `$mod+b` / `$mod+v` | Split horizontal / vertical |
 | `$mod+f` | Toggle fullscreen |
-| `$mod+comma` / `$mod+period` / `$mod+slash` | Tabbed / toggle accordion–split / tiled (toggle split) layout |
+| `$mod+comma` / `$mod+slash` | Toggle accordion / tabbed, or tiled / toggle split layout |
 | `$mod+Shift+space` | Toggle floating |
 | `$mod+space` | Toggle focus between tiling and floating |
 | `$mod+a` | Focus parent container |

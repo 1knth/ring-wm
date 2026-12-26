@@ -249,8 +249,7 @@ final class Onboarding: NSObject, NSPopoverDelegate {
                     ShortcutItem(keys: "Alt + Shift + q", description: "Close"),
                 ]),
                 ShortcutGroup(title: "Layouts", items: [
-                    ShortcutItem(keys: "Alt + ,", description: "Tabbed"),
-                    ShortcutItem(keys: "Alt + .", description: "Toggle accordion / split"),
+                    ShortcutItem(keys: "Alt + ,", description: "Accordion / tabbed"),
                     ShortcutItem(keys: "Alt + /", description: "Tiled / toggle split"),
                     ShortcutItem(keys: "Alt + Shift + Space", description: "Float"),
                 ]),

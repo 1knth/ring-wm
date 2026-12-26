@@ -20,8 +20,8 @@ import Testing
     #expect(config.defaultFloatingBorder == BorderSetting(style: .none, width: 0))
 
     let defaultBindings = Dictionary(uniqueKeysWithValues: config.bindings.map { ($0.keyDescription, $0.commands.description) })
-    #expect(defaultBindings["Mod1+comma"] == "layout tabbed")
-    #expect(defaultBindings["Mod1+period"] == "layout toggle accordion split")
+    #expect(defaultBindings["Mod1+comma"] == "layout toggle accordion tabbed")
+    #expect(defaultBindings["Mod1+period"] == nil)
     #expect(defaultBindings["Mod1+slash"] == "layout toggle split")
     #expect(defaultBindings["Mod1+e"] == nil)
     #expect(defaultBindings["Mod1+Tab"] == "workspace back_and_forth")

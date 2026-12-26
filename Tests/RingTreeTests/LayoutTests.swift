@@ -244,3 +244,41 @@ import Testing
     expectSound(tree)
     expectSound(wsTree)
 }
+
+@Test func accordionTabbedAndSplitToggleCycle() {
+    let tree = oneOutput()
+    open(tree, "a")
+    let b = open(tree, "b")
+    #expect(tree.dump() == "A{>1:H[a b*]}")
+
+    tree.toggleLayout(b, .cycle([.accordion, .tabbed]))
+    #expect(b.parent?.layout == .accordion)
+    tree.toggleLayout(b, .cycle([.accordion, .tabbed]))
+    #expect(b.parent?.layout == .tabbed)
+    tree.toggleLayout(b, .cycle([.accordion, .tabbed]))
+    #expect(b.parent?.layout == .accordion)
+
+    tree.toggleLayout(b, .split)
+    #expect(b.parent?.layout == .splith)
+    tree.toggleLayout(b, .split)
+    #expect(b.parent?.layout == .splitv)
+
+    tree.toggleLayout(b, .cycle([.accordion, .tabbed]))
+    #expect(b.parent?.layout == .accordion)
+    tree.toggleLayout(b, .cycle([.accordion, .tabbed]))
+    #expect(b.parent?.layout == .tabbed)
+    tree.toggleLayout(b, .split)
+    #expect(b.parent?.layout == .splitv)
+    tree.toggleLayout(b, .split)
+    #expect(b.parent?.layout == .splith)
+
+    tree.toggleLayout(b, .cycle([.accordion, .tabbed]))
+    tree.toggleLayout(b, .cycle([.accordion, .tabbed]))
+    #expect(b.parent?.layout == .tabbed)
+    tree.toggleLayout(b, .split)
+    #expect(b.parent?.layout == .splith)
+    tree.toggleLayout(b, .split)
+    #expect(b.parent?.layout == .splitv)
+
+    expectSound(tree)
+}

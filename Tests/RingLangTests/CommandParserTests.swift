@@ -40,6 +40,7 @@ let acceptedCommands: [(String, Command)] = [
     ("layout toggle splitv tabbed stacking", .layoutToggle(.cycle([.splitv, .tabbed, .stacked]))),
     ("layout toggle tabbed split", .layoutToggle(.cycle([.tabbed, .split]))),
     ("layout toggle accordion split", .layoutToggle(.cycle([.accordion, .split]))),
+    ("layout toggle accordion tabbed", .layoutToggle(.cycle([.accordion, .tabbed]))),
     ("layout toggle splith", .layoutToggle(.cycle([.splith]))),
     // focus
     ("focus left", .focus(.direction(.left))), ("focus right", .focus(.direction(.right))),
