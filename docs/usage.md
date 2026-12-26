@@ -60,7 +60,7 @@ The default config sets `set $mod Alt` (Option / `Mod1`).
 | `$mod+Shift+h / j / k / l` (or arrows) | Move window left / down / up / right |
 | `$mod+b` / `$mod+v` | Split horizontal / vertical |
 | `$mod+f` | Toggle fullscreen |
-| `$mod+comma` / `$mod+slash` / `$mod+e` | Tabbed / stacking / toggle split layout |
+| `$mod+comma` / `$mod+slash` | Tabbed / tiled (toggle split) layout |
 | `$mod+Shift+space` | Toggle floating |
 | `$mod+space` | Toggle focus between tiling and floating |
 | `$mod+a` | Focus parent container |

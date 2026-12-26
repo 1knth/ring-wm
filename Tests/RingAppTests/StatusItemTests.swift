@@ -216,6 +216,13 @@ private func alpha(in bitmap: NSBitmapImageRep, at point: NSPoint) -> CGFloat {
     ])
 
     let runningPrefs = try #require(menu.items.first { $0.title == "Preferences & Config" }?.submenu)
+    let layoutMenu = try #require(menu.items.first { $0.title == "Layout" }?.submenu)
+    #expect(layoutMenu.items.filter { !$0.isSeparatorItem }.map(\.title) == [
+        "Split Horizontally",
+        "Split Vertically",
+        "Tabbed",
+        "Toggle Split",
+    ])
     #expect(runningPrefs.items.filter { !$0.isSeparatorItem }.map(\.title) == [
         "Borders (Experimental)…",
         "Menu Bar",

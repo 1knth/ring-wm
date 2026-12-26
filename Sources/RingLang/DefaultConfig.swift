@@ -7,9 +7,6 @@ public let defaultConfig = #"""
 
 set $mod Alt
 
-# Font for window titles. Without a font line, the system font is used.
-# font pango:Menlo 10
-
 # Use Mouse+$mod to drag floating windows to their wanted position.
 floating_modifier $mod
 
@@ -63,10 +60,9 @@ bindsym $mod+v split v
 # enter fullscreen mode for the focused container
 bindsym $mod+f fullscreen toggle
 
-# change container layout (tabbed, stacked, toggle split)
+# change container layout (tabbed or tiled splits)
 bindsym $mod+comma layout tabbed
-bindsym $mod+slash layout stacking
-bindsym $mod+e layout toggle split
+bindsym $mod+slash layout toggle split
 
 # toggle tiling / floating
 bindsym $mod+Shift+space floating toggle
