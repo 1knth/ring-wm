@@ -20,6 +20,7 @@ extension WindowManager {
             return read(.windows, answered: false)
         }
         read(.windows, answered: true)
+        var needsCommit = lastRender == nil
         if !unhidingPIDs.isEmpty {
             let now = scheduler.now
             unhidingPIDs = unhidingPIDs.filter { $0.value.deadline > now }
@@ -28,11 +29,21 @@ extension WindowManager {
                 guard !managed.isEmpty else { continue }
                 if managed.allSatisfy({ seen[$0.id].map { !$0.isAppHidden && $0.isVisible } ?? false }) {
                     unhidingPIDs[pid] = nil
+                    needsCommit = true
+                    if let render = lastRender {
+                        if let focused = render.focusedWindow, records[focused]?.pid == pid,
+                           observedFocus != .visible(focused) || pendingFocus?.window == focused {
+                            mustApplyFocus = true
+                        }
+                        for placement in render.windows where placement.isVisible {
+                            guard records[placement.window]?.pid == pid, let workspace = placement.workspace else { continue }
+                            drawnStacking[workspace] = nil
+                        }
+                    }
                 }
             }
         }
         checkHold()
-        var needsCommit = lastRender == nil
         if noteOverlaySpaces(decorations, in: seen) { needsCommit = true }
         leavingHints = [:]
         for record in records.values where record.stage == .managed {
@@ -189,6 +200,10 @@ extension WindowManager {
                 } else {
                     return true
                 }
+            }
+            if !usesSpaces, lastRender?.placement(of: id)?.isVisible == true,
+               facts.isAppHidden != previous.isAppHidden || facts.isVisible != previous.isVisible {
+                return true
             }
             if relaxedMinSize { return true }
             if !record.isDragged, !facts.isChangingFullscreen, modifierDrag?.window != id,

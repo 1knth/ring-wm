@@ -13,7 +13,7 @@ extension WindowManager {
         // While Mission Control is up, windows are not where they seem to be; the commit runs when it closes.
         guard isRunning, !isPausedForPermission, !isMissionControlActive else { return }
         Trace.mark("queue")
-        let result = render(tree, minSizes: windowMinSizes)
+        let result = render(tree)
         lastRender = result
         Trace.mark("render")
         noteKeyWindowHidden(result)
@@ -311,7 +311,10 @@ extension WindowManager {
             }
             borders.removeAll { border in
                 guard let record = records[border.window] else { return false }
-                return record.isDragged || record.facts.isChangingFullscreen
+                if record.isDragged || record.facts.isChangingFullscreen { return true }
+                guard !usesSpaces else { return false }
+                let facts = server.facts(border.window) ?? record.facts
+                return facts.isAppHidden || !facts.isVisible
             }
         }
         var restack = false

@@ -194,6 +194,24 @@ extension WindowManager {
             return
         }
 
+        if let wanted, focus != .visible(wanted),
+           let pid = records[wanted]?.pid, let grace = unhidingPIDs[pid], scheduler.now < grace.deadline {
+            let stillHidden = server.facts(wanted).map { $0.isAppHidden || !$0.isVisible } ?? true
+            if stillHidden {
+                recheckFocus(after: FocusPolicy.grace)
+                return
+            }
+            if pendingFocus?.window == wanted {
+                if scheduler.now >= grace.earliestClear {
+                    scheduleSync()
+                    recheckFocus(after: FocusPolicy.grace)
+                } else {
+                    recheckFocus(after: FocusPolicy.grace - pendingAge)
+                }
+                return
+            }
+        }
+
         if case .hidden(let window) = focus, window == keyWhenHidden {
             // Still the window ring hid, not an activation. The request made for its successor gets its time,
             // then focus is put where the tree wants it.

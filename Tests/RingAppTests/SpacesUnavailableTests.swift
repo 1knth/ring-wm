@@ -825,7 +825,7 @@ func workspacesHideAppsOrParkFallbackWindowsWhereMacOSRefusesSpaceCalls(hideMeth
     h.expectSound()
 }
 
-@Test func minimumWidthWindowRebalancesAndDoesNotFlickerOnWorkspaceSwitch() {
+@Test func minimumWidthWindowKeepsStrictSplitClampsOriginAndRaisesOnFocus() {
     let displays = [
         FakeDesktop.Display(key: "A", frame: CGRect(x: 0, y: 0, width: 1512, height: 982), spaces: [SpaceEntry(id: 1)], shown: 1),
     ]
@@ -840,11 +840,11 @@ func workspacesHideAppsOrParkFallbackWindowsWhereMacOSRefusesSpaceCalls(hideMeth
 
     let chromeFrame = h.desktop.frame(of: chromeWin)
     let robloxFrame = h.desktop.frame(of: robloxWin)
-    #expect(chromeFrame.width == 672)
+    #expect(chromeFrame.width == 736)
     #expect(robloxFrame.width == 800)
-    #expect(chromeFrame.maxX < robloxFrame.minX)
-    #expect(robloxFrame.maxX <= 1512)
-    #expect(robloxFrame.minX == 700)
+    #expect(robloxFrame.minX == 712)
+    #expect(robloxFrame.maxX == 1512)
+    #expect(h.wm.ledger.requested(robloxWin)?.minX == 712)
 
     h.show("2")
     _ = h.desktop.open(spotify, "Spotify")
@@ -859,6 +859,17 @@ func workspacesHideAppsOrParkFallbackWindowsWhereMacOSRefusesSpaceCalls(hideMeth
     #expect(h.desktop.frame(of: robloxWin) == robloxFrame)
     #expect(!h.desktop.log.contains { $0.hasPrefix("frame \(robloxWin)") })
     #expect(!h.desktop.log.contains { $0.hasPrefix("frame \(chromeWin)") })
+
+    h.desktop.clearLog()
+    h.run("focus left")
+    h.wait(0.5)
+    #expect(h.desktop.keyWindow == chromeWin)
+    #expect(h.desktop.log.contains("raise \(chromeWin)"))
+    h.desktop.clearLog()
+    h.run("focus right")
+    h.wait(0.5)
+    #expect(h.desktop.keyWindow == robloxWin)
+    #expect(h.desktop.log.contains("raise \(robloxWin)"))
     h.expectSound()
 }
 
@@ -906,5 +917,87 @@ func workspacesHideAppsOrParkFallbackWindowsWhereMacOSRefusesSpaceCalls(hideMeth
     h.wait(0.5)
     #expect(h.desktop.keyWindow == robloxWin)
     #expect(h.desktop.log.contains("raise \(robloxWin)"))
+    h.expectSound()
+}
+
+@Test func unhidingWindowDoesNotDrawBorderUntilVisible() {
+    let h = Harness(config: "default_border pixel 4\n")
+    h.desktop.capabilities = refusesSpaceCalls
+    let roblox = h.desktop.launch("Roblox")
+    let discord = h.desktop.launch("Discord")
+    let robloxWin = h.desktop.open(roblox, "Roblox")
+    h.start()
+    #expect(h.overlays.borders.contains { $0.window == robloxWin })
+
+    h.show("2")
+    _ = h.desktop.open(discord, "Discord")
+    h.wait(0.5)
+    #expect(h.wm.ringHiddenPIDs.contains(roblox))
+    #expect(!h.overlays.borders.contains { $0.window == robloxWin })
+
+    h.desktop.unhideDelay = 0.8
+    h.show("1")
+    #expect(h.wm.unhidingPIDs[roblox] != nil)
+    #expect(h.desktop.facts(robloxWin)?.isAppHidden == true)
+    #expect(h.desktop.facts(robloxWin)?.isVisible == false)
+    #expect(!h.overlays.borders.contains { $0.window == robloxWin })
+
+    h.wait(0.3)
+    h.wm.sync()
+    #expect(!h.overlays.borders.contains { $0.window == robloxWin })
+
+    h.wait(0.6)
+    #expect(h.wm.unhidingPIDs[roblox] == nil)
+    #expect(h.desktop.facts(robloxWin)?.isAppHidden == false)
+    #expect(h.desktop.facts(robloxWin)?.isVisible == true)
+    #expect(h.overlays.borders.contains { $0.window == robloxWin })
+    h.expectSound()
+}
+
+@Test func hideServiceFallbackDuringUnhideDoesNotBounceWorkspaceBack() {
+    let h = Harness(config: "default_border pixel 4\n")
+    h.desktop.capabilities = refusesSpaceCalls
+    let roblox = h.desktop.launch("Roblox")
+    let spotify = h.desktop.launch("Spotify")
+    let discord = h.desktop.launch("Discord")
+    let chrome = h.desktop.launch("Chrome")
+    h.desktop.refuseHidePIDs.insert(chrome)
+
+    _ = h.desktop.open(spotify, "Spotify")
+    let robloxWin = h.desktop.open(roblox, "Roblox")
+    h.start()
+    h.desktop.click(robloxWin)
+    h.wait(0.5)
+    #expect(h.wm.tree.focused.window?.id == robloxWin)
+
+    h.show("3")
+    let chromeWin = h.desktop.open(chrome, "Chrome")
+    h.wait(0.5)
+
+    h.show("2")
+    _ = h.desktop.open(discord, "Discord")
+    h.wait(0.5)
+    #expect(h.wm.ringHiddenPIDs.contains(roblox))
+    #expect(h.wm.ringHiddenPIDs.contains(spotify))
+    #expect(h.wm.cornerParked.contains(chromeWin))
+
+    h.desktop.unhideDelay = 0.8
+    h.input.userActedRecently = true
+    h.show("1")
+    #expect(h.wm.unhidingPIDs[roblox] != nil)
+
+    h.wait(0.3)
+    #expect(h.desktop.facts(robloxWin)?.isAppHidden == true)
+    h.input.userActedRecently = true
+    h.desktop.activatesItself(chrome)
+    h.wait(0.1)
+    #expect(h.wm.tree.focusedWorkspace?.name == "1")
+    #expect(h.wm.tree.focused.window?.id == robloxWin)
+
+    h.wait(0.6)
+    #expect(h.wm.unhidingPIDs[roblox] == nil)
+    #expect(h.wm.tree.focusedWorkspace?.name == "1")
+    #expect(h.desktop.apps[roblox]?.hidden == false)
+    #expect(h.desktop.keyWindow == robloxWin)
     h.expectSound()
 }

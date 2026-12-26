@@ -2263,7 +2263,7 @@ private let bordered = "default_border pixel 2\nhide_method stage\n"
     let wideApp = overlapping.desktop.launch("Discord")
     let narrowApp = overlapping.desktop.launch("Chrome")
     let wide = overlapping.desktop.open(wideApp, "wide") { $0.minSize = CGSize(width: 900, height: 300) }
-    let covered = overlapping.desktop.open(narrowApp, "covered") { $0.minSize = CGSize(width: 900, height: 300) }
+    let covered = overlapping.desktop.open(narrowApp, "covered")
     overlapping.start()
     #expect(overlapping.desktop.frame(of: wide).width == 900)
     overlapping.run("focus left")
@@ -2377,7 +2377,8 @@ private let bordered = "default_border pixel 2\nhide_method stage\n"
 
     #expect(h.wm.windowMinSizes[robloxWin]?.width == 800)
     #expect(h.desktop.frame(of: robloxWin).width == 800)
-    #expect(h.desktop.frame(of: chromeWin).width == 672)
+    #expect(h.desktop.frame(of: robloxWin).minX == 712)
+    #expect(h.desktop.frame(of: chromeWin).width == 736)
 
     h.desktop.accessibility.setFrameOverride = { id, frame in
         h.desktop.setFrame(id, frame)
@@ -2389,5 +2390,6 @@ private let bordered = "default_border pixel 2\nhide_method stage\n"
     #expect(h.wm.windowMinSizes[robloxWin] == nil)
     #expect(h.desktop.frame(of: chromeWin).width == 736)
     #expect(h.desktop.frame(of: robloxWin).width == 736)
+    #expect(h.desktop.frame(of: robloxWin).minX == 764)
     h.expectSound()
 }

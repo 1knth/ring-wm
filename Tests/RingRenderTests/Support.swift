@@ -171,8 +171,8 @@ extension Fixture {
 
     /// Renders the tree.
     @discardableResult
-    func render(minSizes: [WindowID: CGSize] = [:]) -> RenderResult {
-        RingRender.render(tree, minSizes: minSizes)
+    func render() -> RenderResult {
+        RingRender.render(tree)
     }
 }
 
