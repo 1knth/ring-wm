@@ -136,11 +136,11 @@ workspace_scope output
 start_at_login yes
 
 # How hidden workspaces are taken off screen:
-#   auto   - `space` on macOS 15–27.2 (avoids menu bar tint/flicker), falling back to `corner` on macOS 27.3+
+#   auto   - `space` on macOS 15–27.2 (avoids menu bar tint/flicker), falling back to app hiding + `corner` on macOS 27.3+
 #   stage  - opt-in per-workspace native Spaces ("stages") for faster multi-window switches (may tint/flicker the menu bar)
 #   space  - one hidden Space for all inactive workspaces
 #   corner - park hidden windows at a screen corner (no private Space APIs)
-# On macOS 27.3 and later every method parks at the corner; see "macOS 27.3 and later" below.
+# On macOS 27.3 and later every method hides fully off-workspace apps and parks remaining hidden windows at the corner; see "macOS 27.3 and later" below.
 hide_method auto
 
 # Reserve screen edges for custom status bars (e.g. SketchyBar).
@@ -182,6 +182,7 @@ ring [-c <config>] [-V]      # Start the window manager
 ring --replace               # Replace a running ring, preserving layout
 ring <command>               # Send an i3 command to the running ring (e.g. `ring workspace 3`)
 ring doctor [-c <config>]    # Check config, Accessibility, and macOS Space support
+ring update [--check]        # Check for a newer GitHub release, or download and install it
 ring skill [show|install|uninstall] [--dir <path>]  # Show, install, or remove the Ring agent skill
 ring -C [-c <config>]        # Validate config syntax and keybindings
 ring --get-socketpath        # Print the active IPC socket path
@@ -247,10 +248,10 @@ ring-msg 'agent release'
 
 ## macOS 27.3 and later
 
-macOS 27.3 blocks the private calls that move windows between Spaces, so `ring` keeps every workspace on one desktop and parks hidden windows at the screen corner, with one point showing.
+macOS 27.3 blocks the private calls that move windows between Spaces, so `ring` keeps every workspace on one desktop, hides apps whose windows are all on hidden workspaces, and parks any remaining hidden windows (such as multi-window apps spanning visible and hidden workspaces) at the screen corner with one point showing.
 
-- **Keep one desktop per display.** `ring` cannot show windows on other desktops. Move them onto one desktop and remove the rest in Mission Control, including any an older `ring` left behind. `ring doctor` and the menu bar panel warn you while there are more.
-- **After a crash or force quit,** hidden windows stay at the corner. Open `ring` again and switch back to their workspace (or quit `ring`) to bring them back.
+- **Keep one desktop per display.** `ring` cannot show windows on other desktops. Move them onto one desktop and remove the rest in Mission Control, including any an older `ring` left behind. `ring doctor` notes extra desktops, while the menu bar warns only when managed windows are stranded on another desktop.
+- **After a crash or force quit,** hidden apps stay hidden and corner-parked windows stay at the corner. Open `ring` again and switch back to their workspace (or quit `ring`) to bring them back.
 - **Agent windows** show for a moment before they are parked, and menus or popups that are windows of their own stay in front of you.
 
 ## Troubleshooting

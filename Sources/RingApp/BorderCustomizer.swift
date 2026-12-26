@@ -133,6 +133,7 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        panel?.makeFirstResponder(nil)
         deactivateColorWells()
         flushPendingSave()
     }
@@ -522,14 +523,18 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         panel.setFrameOrigin(NSPoint(x: x.rounded(), y: y.rounded()))
     }
 
+    private var isBordersEnabled: Bool {
+        current.defaultBorder.style != .none || current.defaultFloatingBorder.style != .none
+    }
+
     private func syncControls() {
         isSyncingControls = true
         defer { isSyncingControls = false }
 
-        let isEnabled = current.defaultBorder.style != .none
+        let isEnabled = isBordersEnabled
         enableSwitch.state = isEnabled ? .on : .off
 
-        let displayedWidth = isEnabled ? max(1, current.defaultBorder.width) : lastTiledWidth
+        let displayedWidth = current.defaultBorder.style != .none ? max(1, current.defaultBorder.width) : lastTiledWidth
         if (1...4).contains(displayedWidth) {
             thicknessControl.selectedSegment = displayedWidth - 1
             thicknessReadout.isHidden = true
@@ -704,13 +709,18 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         } else {
             return
         }
-        applyChange(next)
+        if next == current {
+            syncControls()
+        } else {
+            applyChange(next)
+        }
     }
 
     private func setTiledWidth(_ width: Int) {
-        guard width != current.defaultBorder.width else { return }
+        guard width != current.defaultBorder.width || current.defaultBorder.style == .none else { return }
         var next = current
         let floatingMatched = current.defaultFloatingBorder == current.defaultBorder
+        if next.defaultBorder.style == .none { next.defaultBorder.style = .pixel }
         next.defaultBorder.width = width
         if floatingMatched { next.defaultFloatingBorder = next.defaultBorder }
         applyChange(next)
@@ -719,15 +729,17 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     @objc private func enableSwitchChanged() {
         guard !isSyncingControls else { return }
         var next = current
-        let floatingMatched = current.defaultFloatingBorder == current.defaultBorder
         if enableSwitch.state == .on {
             let width = current.defaultBorder.width > 0 ? current.defaultBorder.width : lastTiledWidth
             next.defaultBorder = BorderSetting(style: .pixel, width: max(1, width))
+            if current.defaultFloatingBorder == current.defaultBorder {
+                next.defaultFloatingBorder = next.defaultBorder
+            }
         } else {
             deactivateColorWells()
             next.defaultBorder = BorderSetting(style: .none, width: 0)
+            next.defaultFloatingBorder = BorderSetting(style: .none, width: 0)
         }
-        if floatingMatched { next.defaultFloatingBorder = next.defaultBorder }
         applyChange(next)
     }
 
@@ -736,20 +748,20 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     }
 
     @objc private func thicknessSegmentChanged() {
-        guard !isSyncingControls, current.defaultBorder.style != .none else { return }
+        guard !isSyncingControls, isBordersEnabled else { return }
         let selected = thicknessControl.selectedSegment
         guard (0..<4).contains(selected) else { return }
         setTiledWidth(selected + 1)
     }
 
     @objc private func thicknessStepperChanged() {
-        guard !isSyncingControls, current.defaultBorder.style != .none else { return }
+        guard !isSyncingControls, isBordersEnabled else { return }
         setTiledWidth(max(1, Int(thicknessStepper.doubleValue.rounded())))
     }
 
     @objc private func presetClicked(_ sender: NSButton) {
         guard !isSyncingControls,
-              current.defaultBorder.style != .none,
+              isBordersEnabled,
               Self.presets.indices.contains(sender.tag)
         else { return }
         let preset = Self.presets[sender.tag]
@@ -766,7 +778,7 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     }
 
     @objc private func floatingStyleChanged() {
-        guard !isSyncingControls, current.defaultBorder.style != .none else { return }
+        guard !isSyncingControls, isBordersEnabled else { return }
         var next = current
         switch floatingPopup.indexOfSelectedItem {
         case 0:
@@ -782,7 +794,6 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
 
     @objc private func floatingWidthChanged() {
         guard !isSyncingControls,
-              current.defaultBorder.style != .none,
               current.defaultFloatingBorder.style != .none
         else { return }
         var next = current
@@ -791,14 +802,14 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     }
 
     @objc private func focusedColorChanged() {
-        guard !isSyncingControls, current.defaultBorder.style != .none else { return }
+        guard !isSyncingControls, isBordersEnabled else { return }
         var next = current
         next.focused.childBorder = ringColor(focusedWell.color)
         applyChange(next)
     }
 
     @objc private func unfocusedColorChanged() {
-        guard !isSyncingControls, current.defaultBorder.style != .none else { return }
+        guard !isSyncingControls, isBordersEnabled else { return }
         let color = ringColor(unfocusedWell.color)
         var next = current
         next.unfocused.childBorder = color
@@ -807,7 +818,7 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     }
 
     @objc private func inactiveColorChanged() {
-        guard !isSyncingControls, current.defaultBorder.style != .none else { return }
+        guard !isSyncingControls, isBordersEnabled else { return }
         let color = ringColor(inactiveWell.color)
         var next = current
         next.focusedInactive.childBorder = color
@@ -816,14 +827,14 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     }
 
     @objc private func indicatorColorChanged() {
-        guard !isSyncingControls, current.defaultBorder.style != .none else { return }
+        guard !isSyncingControls, isBordersEnabled else { return }
         var next = current
         next.focused.indicator = ringColor(indicatorWell.color)
         applyChange(next)
     }
 
     @objc private func smartBordersChanged() {
-        guard !isSyncingControls, current.defaultBorder.style != .none else { return }
+        guard !isSyncingControls, isBordersEnabled else { return }
         var next = current
         switch smartBordersPopup.indexOfSelectedItem {
         case 1: next.smartBorders = .on
@@ -837,7 +848,7 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     }
 
     @objc private func edgeBordersChanged() {
-        guard !isSyncingControls, current.defaultBorder.style != .none else { return }
+        guard !isSyncingControls, isBordersEnabled else { return }
         var next = current
         switch edgeBordersPopup.indexOfSelectedItem {
         case 1: next.hideEdgeBorders = .vertical
@@ -1117,7 +1128,7 @@ private final class BorderPreviewView: NSView {
             outerRight: true
         )
 
-        if customization.defaultBorder.style == .none {
+        if customization.defaultBorder.style == .none && customization.defaultFloatingBorder.style == .none {
             context.setFillColor(NSColor.black.withAlphaComponent(0.42).cgColor)
             context.fill(bounds)
 

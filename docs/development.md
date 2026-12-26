@@ -15,7 +15,7 @@ Pure Swift Core (headless, deterministic)
 ├── RingModel     Container tree types, geometry, settings, border/gap models
 ├── RingTree      Tree mutations (manage, split, focus, move, resize, float, scratchpad, workspaces)
 ├── RingRender    Single-pass layout engine, border geometry, hit targets, I3JSON streaming
-├── RingLang      i3 config parser, command parser, criteria matcher, default config
+├── RingLang      TOML (`TomlParser`/`TomlConfigParser`) & i3 config parsers, command parser, criteria matcher, default config
 ├── RingPolicy    Pure decision logic: Stages (Spaces), Placement, FocusPolicy, FrameLedger, WindowClassifier
 ├── RingIPC       i3-ipc binary framing, Unix domain socket server/client, socket resolution
 └── RingTrace     Lightweight latency instrumentation
@@ -35,7 +35,7 @@ Application & Binaries
 
 ### Key runtime concepts
 
-- **Stages (`Sources/RingPolicy/Stages.swift`):** Each workspace gets its own native macOS Space (`stage`). Switching workspaces slides the outgoing stage off-screen and the incoming stage on-screen in a single WindowServer operation. Each display also has a `home` Space (the Dock's user Space), a `backstage` Space (hidden tabs/scratchpad), a pre-warmed `spare` Space, and an `anchor` Space drawn last so sticky/all-Spaces panels (like Spotlight or launchers) stay visible.
+- **Stages (`Sources/RingPolicy/Stages.swift`):** With opt-in `hide_method stage` (`auto` defaults to `space` on macOS 15–27.2 and `corner` on 27.3+), each workspace gets its own native macOS Space (`stage`). Switching workspaces slides the outgoing stage off-screen and the incoming stage on-screen in a single WindowServer operation. Each display also has a `home` Space (the Dock's user Space), a `backstage` Space (hidden tabs/scratchpad), a pre-warmed `spare` Space, and an `anchor` Space drawn last so sticky/all-Spaces panels (like Spotlight or launchers) stay visible.
 - **Commit cycle (`Sources/RingApp/WM/WindowManager+Commit.swift`):** Mutations update `Tree` and schedule one coalesced `commit()`: render layout → assign/direct Spaces → move windows & write changed frames via `FrameLedger` → apply focus → update overlays → emit IPC events.
 - **FrameLedger (`Sources/RingPolicy/FrameLedger.swift`):** Tracks requested vs. settled frames per window so `ring` distinguishes its own async AX writes from apps clamping sizes or users dragging windows.
 - **FakeDesktop (`Tests/RingAppTests/Support/FakeDesktop.swift`):** Simulates WindowServer Spaces, async AX delays, hung apps, overlays, and mouse drags so `WindowManagerTests` exercises full end-to-end scenarios headlessly in milliseconds.

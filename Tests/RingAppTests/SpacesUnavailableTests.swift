@@ -1001,3 +1001,53 @@ func workspacesHideAppsOrParkFallbackWindowsWhereMacOSRefusesSpaceCalls(hideMeth
     #expect(h.desktop.keyWindow == robloxWin)
     h.expectSound()
 }
+
+@Test func frameWriteCompletingWhileAppIsHiddenOrUnhidingDoesNotPoisonWindowMinSizes() {
+    let h = Harness(config: "default_border none\n")
+    h.desktop.capabilities = refusesSpaceCalls
+    let chrome = h.desktop.launch("Chrome")
+    let discord = h.desktop.launch("Discord")
+    let ghostty = h.desktop.launch("Ghostty")
+    let chromeWin = h.desktop.open(chrome, "Chrome")
+    h.start()
+    let fullFrame = h.desktop.frame(of: chromeWin)
+    #expect(fullFrame.width == 1440)
+
+    h.show("2")
+    _ = h.desktop.open(discord, "Discord")
+    h.wait(0.5)
+    #expect(h.wm.ringHiddenPIDs.contains(chrome))
+
+    h.desktop.unhideDelay = 0.4
+    h.desktop.accessibility.setFrameOverride = { id, _ in
+        id == chromeWin ? h.desktop.frame(of: chromeWin) : nil
+    }
+    h.show("1")
+    #expect(h.wm.unhidingPIDs[chrome] != nil)
+    #expect(h.desktop.facts(chromeWin)?.isAppHidden == true)
+
+    let termWin = h.desktop.open(ghostty, "Ghostty")
+    h.wait(0.1)
+    #expect(h.wm.unhidingPIDs[chrome] != nil)
+    #expect(h.wm.windowMinSizes[chromeWin] == nil)
+
+    h.desktop.setWindowAppHidden(chromeWin, false)
+    h.wm.ledger.invalidate(chromeWin)
+    h.wm.scheduleCommit()
+    h.wait(0.05)
+    #expect(h.wm.unhidingPIDs[chrome] != nil)
+    #expect(h.desktop.facts(chromeWin)?.isVisible == true)
+    #expect(h.wm.windowMinSizes[chromeWin] == nil)
+
+    h.desktop.setWindowAppHidden(chromeWin, nil)
+    h.desktop.accessibility.setFrameOverride = nil
+    h.wait(0.4)
+    #expect(h.wm.unhidingPIDs[chrome] == nil)
+    h.wm.ledger.invalidate(chromeWin)
+    h.wm.scheduleCommit()
+    h.wait(0.1)
+    #expect(h.wm.windowMinSizes[chromeWin] == nil)
+    #expect(h.desktop.frame(of: chromeWin).width == 720)
+    #expect(h.desktop.frame(of: termWin).width == 720)
+    h.expectSound()
+}

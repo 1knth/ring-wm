@@ -218,7 +218,8 @@ extension WindowManager {
         apps.setFrame(id, pid: record.pid, to: frame, current: record.facts.frame) { [weak self] actual in
             guard let self else { return }
             if let actual {
-                let live = self.server.facts(id)?.frame
+                let liveFacts = self.server.facts(id)
+                let live = liveFacts?.frame
                 let settled = if let live, !FrameLedger.same(actual, frame), FrameLedger.same(live, frame) {
                     live
                 } else {
@@ -234,6 +235,10 @@ extension WindowManager {
                    !current.isDragged, !current.facts.isChangingFullscreen,
                    self.modifierDrag?.window != id {
                     if isCurrent, self.held?.contains(id) != true, !self.cornerParked.contains(id),
+                       liveFacts?.isVisible == true, liveFacts?.isMinimized == false,
+                       liveFacts?.isAppHidden == false,
+                       !self.ringHiddenPIDs.contains(current.pid),
+                       !self.isUnhiding(current.pid, at: self.scheduler.now),
                        let placement = self.lastRender?.placement(of: id),
                        placement.isVisible, !placement.isFloating, !placement.isFullscreen {
                         let observed = CGSize(

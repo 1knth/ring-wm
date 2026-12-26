@@ -79,7 +79,7 @@ Key `ring.toml` options and sections:
 - `[gaps]` — `inner`, `outer`, `top`, `right`, `bottom`, `left`
 - `[borders]` — experimental, off by default (`style = "none"`, `floating_style = "none"`; enable with `style = "pixel"` and `width = 2`)
 - `[output.<name>.reserve]` — reserve `top`/`right`/`bottom`/`left` pixels for status bars (`"*"`, `"primary"`, or a display name substring)
-- `[[rule]]` — match windows by `app_id`, `title`, `window_role`, or `window_type` to set `floating`, `workspace`, `output`, `border`, or `command`
+- `[[rule]]` — match windows by `app_id`, `class`, `title`, `window_role`, or `window_type` to set `floating`, `workspace`, `output`, `border`, or `command`
 - `[keys]` — default mode keybindings (e.g. `"$mod+h" = "focus left"`)
 - `[mode.<name>]` — modal bindings (e.g. `[mode.resize]`, `[mode.monitor]`)
 

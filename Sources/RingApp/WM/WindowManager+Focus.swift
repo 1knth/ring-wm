@@ -206,7 +206,7 @@ extension WindowManager {
                     scheduleSync()
                     recheckFocus(after: FocusPolicy.grace)
                 } else {
-                    recheckFocus(after: FocusPolicy.grace - pendingAge)
+                    recheckFocus(after: max(grace.earliestClear - scheduler.now, FocusPolicy.grace - pendingAge))
                 }
                 return
             }
@@ -317,6 +317,10 @@ extension WindowManager {
         guard reassertions < 3 else {
             pendingFocus = nil
             focusedWindowWentAway = false
+            if !deferredHidePIDs.isEmpty {
+                deferredHidePIDs.removeAll()
+                scheduleCommit()
+            }
             return
         }
         reassertions += 1

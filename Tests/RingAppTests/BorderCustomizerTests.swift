@@ -667,3 +667,112 @@ private func assertNoClippedControls(in root: NSView) {
     #expect(reparsed.config.smartBorders == .on)
     #expect(reparsed.config.colors.focused.childBorder == Color(hex: "#89b4fa"))
 }
+
+@MainActor
+@Test func borderCustomizerWindowWillCloseCommitsPendingHexEdit() throws {
+    var writes: [(path: String, text: String)] = []
+    var applied: [BorderCustomization] = []
+    let customizer = BorderCustomizer(
+        onApply: { updated, _, _, _ in applied.append(updated) },
+        onWrite: { path, text in
+            writes.append((path, text))
+            return true
+        }
+    )
+    let loaded = ConfigLoader.parse(
+        "[borders]\nstyle = \"pixel\"\nwidth = 2\nfocused = \"#008cb4\"\n",
+        path: "/Users/test/.config/ring/ring.toml",
+        fileSystem: .inMemory([:])
+    )
+    let panel = customizer.ensurePanel()
+    let contentView = try #require(panel.contentView)
+    customizer.present(snapshot: .init(loaded: loaded, containerBorders: [:]), anchor: nil)
+
+    let focusedField = try #require(allViews(of: NSTextField.self, in: contentView).first {
+        $0.isEditable && $0.stringValue == "#008cb4"
+    })
+    #expect(panel.makeFirstResponder(focusedField))
+    let editor = try #require(focusedField.currentEditor())
+    editor.string = "ff5500"
+
+    panel.close()
+
+    #expect(applied.last?.focused.childBorder == Color(red: 0xff, green: 0x55, blue: 0x00))
+    #expect(writes.count == 1)
+    #expect(writes.first?.text.contains("focused = \"#ff5500\"") == true)
+    #expect(focusedField.stringValue == "#ff5500")
+}
+
+@MainActor
+@Test func borderCustomizerDisablingBordersClearsCustomFloatingBorders() throws {
+    var applied: [BorderCustomization] = []
+    let customizer = BorderCustomizer(
+        onApply: { updated, _, _, _ in applied.append(updated) },
+        onWrite: { _, _ in true }
+    )
+    let panel = customizer.ensurePanel()
+    let contentView = try #require(panel.contentView)
+    let enableSwitch = try #require(allViews(of: NSSwitch.self, in: contentView).first)
+
+    let loaded = ConfigLoader.parse(
+        "[borders]\nstyle = \"pixel\"\nwidth = 3\nfloating_style = \"pixel\"\nfloating_width = 8\n",
+        path: "/tmp/ring.toml",
+        fileSystem: .inMemory([:])
+    )
+    customizer.present(snapshot: .init(loaded: loaded, containerBorders: [:]), anchor: nil)
+    #expect(enableSwitch.state == .on)
+
+    enableSwitch.state = .off
+    _ = enableSwitch.sendAction(enableSwitch.action, to: enableSwitch.target)
+    #expect(applied.last?.defaultBorder == BorderSetting(style: .none, width: 0))
+    #expect(applied.last?.defaultFloatingBorder == BorderSetting(style: .none, width: 0))
+    #expect(enableSwitch.state == .off)
+    customizer.flushAndClose()
+
+    let floatingOnly = ConfigLoader.parse(
+        "[borders]\nstyle = \"none\"\nfloating_style = \"pixel\"\nfloating_width = 5\n",
+        path: "/tmp/ring.toml",
+        fileSystem: .inMemory([:])
+    )
+    customizer.present(snapshot: .init(loaded: floatingOnly, containerBorders: [:]), anchor: nil)
+    #expect(enableSwitch.state == .on)
+
+    enableSwitch.state = .off
+    _ = enableSwitch.sendAction(enableSwitch.action, to: enableSwitch.target)
+    #expect(applied.last?.defaultBorder == BorderSetting(style: .none, width: 0))
+    #expect(applied.last?.defaultFloatingBorder == BorderSetting(style: .none, width: 0))
+    #expect(enableSwitch.state == .off)
+    customizer.flushAndClose()
+}
+
+@MainActor
+@Test func borderCustomizerNormalizesUnchangedValidHexInput() throws {
+    var applyCount = 0
+    let customizer = BorderCustomizer(
+        onApply: { _, _, _, _ in applyCount += 1 },
+        onWrite: { _, _ in true }
+    )
+    let loaded = ConfigLoader.parse(
+        "[borders]\nstyle = \"pixel\"\nwidth = 2\nfocused = \"#008cb4\"\n",
+        path: "/tmp/ring.toml",
+        fileSystem: .inMemory([:])
+    )
+    let panel = customizer.ensurePanel()
+    let contentView = try #require(panel.contentView)
+    customizer.present(snapshot: .init(loaded: loaded, containerBorders: [:]), anchor: nil)
+
+    let focusedField = try #require(allViews(of: NSTextField.self, in: contentView).first {
+        $0.isEditable && $0.stringValue == "#008cb4"
+    })
+    focusedField.stringValue = "008cb4"
+    _ = focusedField.sendAction(focusedField.action, to: focusedField.target)
+    #expect(focusedField.stringValue == "#008cb4")
+    #expect(applyCount == 0)
+
+    focusedField.stringValue = " 008CB4 "
+    customizer.controlTextDidEndEditing(Notification(name: NSControl.textDidEndEditingNotification, object: focusedField))
+    #expect(focusedField.stringValue == "#008cb4")
+    #expect(applyCount == 0)
+
+    customizer.flushAndClose()
+}
