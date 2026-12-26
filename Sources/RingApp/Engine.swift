@@ -63,9 +63,11 @@ final class Engine {
     private var late: LateOutcomes?
     /// The window the running command's criteria name by number, which need not be one in the tree. See `agent`.
     var named: UInt32?
+    let pointerAnimator: AgentPointerAnimator
 
     init(wm: WindowManager) {
         self.wm = wm
+        self.pointerAnimator = AgentPointerAnimator(server: wm.server, scheduler: wm.scheduler)
     }
 
     var tree: Tree { wm.tree }

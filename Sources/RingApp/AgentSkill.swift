@@ -282,6 +282,7 @@ $M '[id=1234] agent scroll 300 400 down 5'
 $M '[id=1234] agent drag 30 96 200 96'
 $M '[id=1234] agent shot native /tmp/agent-final.png'
 $M '[id=1234] agent record /tmp/agent.mov'
+$M '[id=1234] agent record raw /tmp/agent-raw.mov'
 $M '[id=1234] agent record stop'
 $M 'agent release'
 ```
@@ -299,6 +300,9 @@ $M 'agent release'
   - `agent shot /tmp/out.png` renders at 1 pixel per point — use these exact pixel coordinates for `click`, `scroll`, and `drag` without rescaling.
   - `agent shot native /tmp/out@2x.png` captures full display resolution — use it for visual inspection and evidence, never for click coordinates.
   - `shot` and `record` also work on windows you did not launch (`$M "agent windows <pid>"` then `[id=<w>] agent shot native /tmp/out.png`). If `shot` fails with a Screen Recording error, ask the user to grant Screen Recording to Ring in System Settings.
+- **Two recording modes:**
+  - `agent record /tmp/out.mov` records at constant 60 FPS with a smooth virtual cursor synchronized to `click`, `move`, `drag`, and `scroll` (clicks wait for the cursor to arrive and land before firing).
+  - `agent record raw /tmp/out.mov` records at constant 60 FPS with no virtual cursor and instant pointer actions.
 - **Save files under `/tmp`** with absolute paths so macOS does not prompt for Desktop/Documents/Downloads access on Ring's behalf.
 - **Clean up when done:** run `$M 'agent release'`, terminate the PIDs you launched (unless asked to leave them open), and delete temporary profiles, screenshots, and recordings in `/tmp`.
 

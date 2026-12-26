@@ -525,3 +525,203 @@ private func listed(_ h: Harness, _ window: UInt32) -> (workspace: String?, visi
     expectUndisturbed(h, t)
     h.expectSound()
 }
+
+@Test func agentClickGlidesAndLandsBeforeMouseDownWhileRecordingWithCursor() throws {
+    let (h, _, pid) = agentDesktop()
+    let w = h.desktop.open(pid, "calc", inBackground: true)
+    h.wait(0.5)
+
+    #expect(h.run("[id=\(w)] agent record /tmp/demo.mov"))
+    #expect(h.desktop.recordingCursor.contains(w))
+
+    let target = CGPoint(x: 200, y: 150)
+    let startTime = h.scheduler.now
+    var reply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent click 200 150") { reply = $0 }
+    h.settle()
+
+    #expect(reply == nil)
+    #expect(!h.desktop.posted.contains { if case .mouseDown = $0.input { true } else { false } })
+    #expect(!h.desktop.posted.contains { if case .click = $0.input { true } else { false } })
+
+    h.wait(0.05)
+    #expect(reply == nil)
+    #expect(!h.desktop.posted.contains { if case .mouseDown = $0.input { true } else { false } })
+
+    h.wait(0.5)
+    #expect(reply?.first?["success"] as? Bool == true)
+
+    let downIndex = try #require(h.desktop.posted.firstIndex { $0.input == .mouseDown(target, right: false, count: 1) })
+    let upIndex = try #require(h.desktop.posted.firstIndex { $0.input == .mouseUp(target, right: false, count: 1) })
+    let downTime = h.desktop.postedTimes[downIndex]
+    let upTime = h.desktop.postedTimes[upIndex]
+
+    let moveUpdates = h.desktop.cursorUpdates.compactMap { entry -> (TimeInterval, CGPoint)? in
+        guard entry.window == w, case .move(let point) = entry.update else { return nil }
+        return (entry.time, point)
+    }
+    let firstMove = try #require(moveUpdates.first)
+    let arrival = try #require(moveUpdates.last { $0.0 <= downTime })
+
+    #expect(hypot(firstMove.1.x - target.x, firstMove.1.y - target.y) > 60)
+    #expect(moveUpdates.count >= 8)
+    #expect(arrival.1 == target)
+    #expect(downTime - arrival.0 >= AgentPointerAnimator.landPause - 0.002)
+    #expect(downTime > startTime + 0.14)
+    #expect(upTime - downTime >= AgentPointerAnimator.clickHold - 0.002)
+
+    let pressUpdate = try #require(h.desktop.cursorUpdates.first { $0.update == .press(target, ripple: true) })
+    let releaseUpdate = try #require(h.desktop.cursorUpdates.first { $0.update == .release(target) })
+    #expect(abs(pressUpdate.time - downTime) < 1e-6)
+    #expect(abs(releaseUpdate.time - upTime) < 1e-6)
+
+    let beforeType = h.desktop.posted.count
+    var typeReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent type hi") { typeReply = $0 }
+    h.settle()
+    #expect(typeReply?.first?["success"] as? Bool == true)
+    #expect(h.desktop.posted.count == beforeType + 1)
+    #expect(h.desktop.posted.last?.input == .text("hi"))
+    h.expectSound()
+}
+
+@Test func agentRecordRawKeepsPointerActionsInstantWithoutCursor() {
+    let (h, _, pid) = agentDesktop()
+    let w = h.desktop.open(pid, "calc", inBackground: true)
+    h.wait(0.5)
+
+    #expect(h.run("[id=\(w)] agent record raw /tmp/raw.mov"))
+    #expect(h.desktop.recording[w] == "/tmp/raw.mov")
+    #expect(!h.desktop.recordingCursor.contains(w))
+
+    var reply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent click 200 150") { reply = $0 }
+    h.settle()
+
+    #expect(reply?.first?["success"] as? Bool == true)
+    #expect(h.desktop.posted.last?.input == .click(CGPoint(x: 200, y: 150), right: false, count: 1))
+    #expect(h.desktop.cursorUpdates.isEmpty)
+    h.expectSound()
+}
+
+@Test func agentDragAndScrollSynchronizeWithVirtualCursorDuringRecording() throws {
+    let (h, _, pid) = agentDesktop()
+    let w = h.desktop.open(pid, "calc", inBackground: true)
+    h.wait(0.5)
+
+    #expect(h.run("[id=\(w)] agent record /tmp/drag.mov"))
+
+    let dragStart = CGPoint(x: 100, y: 120)
+    let dragEnd = CGPoint(x: 340, y: 120)
+    var dragReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent drag 100 120 340 120") { dragReply = $0 }
+    h.settle()
+    #expect(dragReply == nil)
+
+    h.wait(1.0)
+    #expect(dragReply?.first?["success"] as? Bool == true)
+
+    let downIdx = try #require(h.desktop.posted.firstIndex { $0.input == .mouseDown(dragStart, right: false, count: 1) })
+    let upIdx = try #require(h.desktop.posted.firstIndex { $0.input == .mouseUp(dragEnd, right: false, count: 1) })
+    let dragPoints = h.desktop.posted[downIdx..<upIdx].compactMap { item -> CGPoint? in
+        if case .mouseDragged(let point) = item.input { return point }
+        return nil
+    }
+    #expect(dragPoints.count >= 10)
+    #expect(dragPoints.last == dragEnd)
+    #expect(h.desktop.postedTimes[upIdx] > h.desktop.postedTimes[downIdx] + 0.14)
+
+    let beforeScroll = h.desktop.posted.count
+    let scrollTarget = CGPoint(x: 220, y: 280)
+    var scrollReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent scroll 220 280 down 4") { scrollReply = $0 }
+    h.settle()
+    #expect(scrollReply == nil)
+
+    h.wait(0.6)
+    #expect(scrollReply?.first?["success"] as? Bool == true)
+
+    let scrollSlice = Array(h.desktop.posted[beforeScroll...])
+    let scrollOffset = try #require(scrollSlice.firstIndex { $0.input == .scroll(scrollTarget, lines: -4) })
+    let scrollTime = h.desktop.postedTimes[beforeScroll + scrollOffset]
+    let arrivedBeforeScroll = try #require(h.desktop.cursorUpdates.last { $0.time <= scrollTime && $0.update == .move(scrollTarget) })
+    #expect(scrollTime - arrivedBeforeScroll.time >= AgentPointerAnimator.landPause - 0.002)
+    h.expectSound()
+}
+
+@Test func stoppingRecordingMidGlideCancelsCleanlyWithoutLateClicksOrStuckButtons() {
+    let (h, _, pid) = agentDesktop()
+    let w = h.desktop.open(pid, "calc", inBackground: true)
+    h.wait(0.5)
+
+    #expect(h.run("[id=\(w)] agent record /tmp/cancel.mov"))
+
+    var clickReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent click 240 200") { clickReply = $0 }
+    h.settle()
+    h.wait(0.05)
+    #expect(clickReply == nil)
+
+    var stopReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent record stop") { stopReply = $0 }
+    h.settle()
+    #expect(clickReply?.first?["success"] as? Bool == true)
+
+    h.wait(0.5)
+    #expect(stopReply?.first?["success"] as? Bool == true)
+    #expect(!h.desktop.posted.contains { if case .mouseDown = $0.input { true } else { false } })
+
+    #expect(h.run("[id=\(w)] agent record /tmp/cancel-drag.mov"))
+    var dragReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent drag 100 100 500 100") { dragReply = $0 }
+    h.settle()
+    h.wait(0.26)
+    #expect(dragReply == nil)
+    #expect(h.desktop.posted.contains { $0.input == .mouseDown(CGPoint(x: 100, y: 100), right: false, count: 1) })
+
+    #expect(h.run("[id=\(w)] agent record stop"))
+    #expect(dragReply?.first?["success"] as? Bool == true)
+    #expect(h.desktop.posted.contains { if case .mouseUp = $0.input { true } else { false } })
+    h.expectSound()
+}
+
+@Test func agentMoveDoubleClickAndWindowCloseDuringRecording() throws {
+    let (h, _, pid) = agentDesktop()
+    let w = h.desktop.open(pid, "calc", inBackground: true)
+    h.wait(0.5)
+
+    #expect(h.run("[id=\(w)] agent record /tmp/extra.mov"))
+
+    var moveReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent move 120 140") { moveReply = $0 }
+    h.settle()
+    #expect(moveReply == nil)
+    h.wait(0.4)
+    #expect(moveReply?.first?["success"] as? Bool == true)
+    #expect(h.desktop.cursorUpdates.last?.update == .move(CGPoint(x: 120, y: 140)))
+
+    let beforeDouble = h.desktop.cursorUpdates.count
+    let doubleTarget = CGPoint(x: 320, y: 140)
+    var doubleReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent click 320 140 double") { doubleReply = $0 }
+    h.settle()
+    h.wait(0.8)
+    #expect(doubleReply?.first?["success"] as? Bool == true)
+
+    let firstDoubleMove = try #require(h.desktop.cursorUpdates.dropFirst(beforeDouble).first)
+    #expect(firstDoubleMove.update == .move(CGPoint(x: 120, y: 140)))
+    #expect(h.desktop.posted.contains { $0.input == .mouseDown(doubleTarget, right: false, count: 1) })
+    #expect(h.desktop.posted.contains { $0.input == .mouseUp(doubleTarget, right: false, count: 1) })
+    #expect(h.desktop.posted.contains { $0.input == .mouseDown(doubleTarget, right: false, count: 2) })
+    #expect(h.desktop.posted.contains { $0.input == .mouseUp(doubleTarget, right: false, count: 2) })
+
+    var vanishReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent click 600 400") { vanishReply = $0 }
+    h.settle()
+    h.wait(0.05)
+    #expect(vanishReply == nil)
+    h.desktop.close(w)
+    h.wait(0.1)
+    #expect(vanishReply?.first?["success"] as? Bool == true)
+    h.expectSound()
+}

@@ -255,10 +255,15 @@ reserve top 0 bottom 30
 ring-msg 'agent launch com.apple.TextEdit'
 ring-msg 'agent windows'
 ring-msg 'agent shot /tmp/window.png'
+ring-msg 'agent record /tmp/window.mov'
 ring-msg 'agent click 200 120'
 ring-msg 'agent type "hello"'
+ring-msg 'agent record stop'
+ring-msg 'agent record raw /tmp/window-raw.mov'
 ring-msg 'agent release'
 ```
+
+`agent record <path>` writes a constant 60 FPS QuickTime movie with a smooth virtual cursor synchronized to `click`, `move`, `drag`, and `scroll` actions. Use `agent record raw <path>` for 60 FPS recording without a virtual cursor or pointer glide delays.
 
 ## macOS 27.3 and later
 

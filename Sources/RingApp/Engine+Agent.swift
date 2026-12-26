@@ -71,10 +71,15 @@ extension Engine {
         case .shot(let path, let native):
             guard let file = file(path) else { return needsFullPath }
             wm.server.capture(window.id, to: file, native: native, completion: finish())
-        case .record(let path):
+        case .record(let path, let raw):
             guard let file = file(path) else { return needsFullPath }
-            wm.server.record(window.id, to: file, completion: finish())
+            let done = awaited()
+            wm.server.record(window.id, to: file, cursor: !raw) { [weak self] problem in
+                if problem == nil { self?.pointerAnimator.resetCursor(for: window.id) }
+                done(problem.map(CommandOutcome.failed) ?? .ok)
+            }
         case .stopRecording:
+            pointerAnimator.cancel(window: window.id)
             wm.server.stopRecording(window.id, completion: finish())
         }
         return .ok
@@ -84,6 +89,10 @@ extension Engine {
         // Input goes only to apps an agent started, so that none is typed into the user's own by mistake.
         guard wm.agents[window.pid] != nil else {
             return .failed("window \(window.id) belongs to \(wm.appIdentity(window.pid).name), which agent launch did not start")
+        }
+        if wm.server.isRecordingWithCursor(window.id), let pointerAction = AgentPointerAnimator.Action(action) {
+            pointerAnimator.enqueue(window: window.id, pid: window.pid, action: pointerAction, done: awaited())
+            return .ok
         }
         let input: AgentInput
         switch action {
@@ -114,5 +123,285 @@ extension Engine {
             return .failed("This macOS has no way to send input to a window that is not in front")
         }
         return .ok
+    }
+}
+
+final class AgentPointerAnimator {
+    enum Action {
+        case click(CGPoint, right: Bool, double: Bool)
+        case move(CGPoint)
+        case drag(CGPoint, to: CGPoint)
+        case scroll(CGPoint, lines: Int)
+
+        init?(_ action: AgentAction) {
+            switch action {
+            case .click(let x, let y, let right, let double):
+                self = .click(CGPoint(x: x, y: y), right: right, double: double)
+            case .move(let x, let y):
+                self = .move(CGPoint(x: x, y: y))
+            case .drag(let x1, let y1, let x2, let y2):
+                self = .drag(CGPoint(x: x1, y: y1), to: CGPoint(x: x2, y: y2))
+            case .scroll(let x, let y, let up, let lines):
+                self = .scroll(CGPoint(x: x, y: y), lines: up ? lines : -lines)
+            case .type, .key:
+                return nil
+            }
+        }
+    }
+
+    static let frameInterval: TimeInterval = 1.0 / 60.0
+    static let landPause: TimeInterval = 2.0 / 60.0
+    static let clickHold: TimeInterval = 0.035
+    static let doubleClickGap: TimeInterval = 0.05
+    static let postClickSettle: TimeInterval = 0.05
+    static let postScrollSettle: TimeInterval = 0.035
+
+    private static let noInputError = "This macOS has no way to send input to a window that is not in front"
+
+    private struct HeldButton {
+        var point: CGPoint
+        var right: Bool
+        var count: Int
+    }
+
+    private final class Session {
+        let window: UInt32
+        let pid: Int32
+        var scheduled: ScheduledWork?
+        var heldButton: HeldButton?
+        var finished = false
+        var done: ((CommandOutcome) -> Void)?
+
+        init(window: UInt32, pid: Int32, done: @escaping (CommandOutcome) -> Void) {
+            self.window = window
+            self.pid = pid
+            self.done = done
+        }
+    }
+
+    private struct QueuedAction {
+        let start: () -> Void
+        let cancel: () -> Void
+    }
+
+    private unowned let server: WindowServer
+    private unowned let scheduler: Scheduler
+    private var cursorPositions: [UInt32: CGPoint] = [:]
+    private var curveSigns: [UInt32: CGFloat] = [:]
+    private var active: [UInt32: Session] = [:]
+    private var queues: [UInt32: [QueuedAction]] = [:]
+
+    init(server: WindowServer, scheduler: Scheduler) {
+        self.server = server
+        self.scheduler = scheduler
+    }
+
+    func resetCursor(for window: UInt32) {
+        cursorPositions[window] = nil
+        curveSigns[window] = nil
+    }
+
+    func cancel(window: UInt32) {
+        if let session = active[window] {
+            cancelSession(session)
+        } else if let pending = queues.removeValue(forKey: window) {
+            for item in pending { item.cancel() }
+        }
+        resetCursor(for: window)
+    }
+
+    func enqueue(window: UInt32, pid: Int32, action: Action, done: @escaping (CommandOutcome) -> Void) {
+        if active[window] != nil {
+            queues[window, default: []].append(QueuedAction(
+                start: { [weak self] in self?.begin(window: window, pid: pid, action: action, done: done) },
+                cancel: { done(.ok) }
+            ))
+            return
+        }
+        begin(window: window, pid: pid, action: action, done: done)
+    }
+
+    private func begin(window: UInt32, pid: Int32, action: Action, done: @escaping (CommandOutcome) -> Void) {
+        guard server.isRecordingWithCursor(window), server.facts(window) != nil else {
+            done(.ok)
+            startNext(for: window)
+            return
+        }
+        let session = Session(window: window, pid: pid, done: done)
+        active[window] = session
+
+        switch action {
+        case .click(let target, let right, let double):
+            glide(on: session, to: target, linear: false, dragging: false) { [weak self] in
+                guard let self else { return }
+                self.after(Self.landPause, on: session) {
+                    self.performClick(1, total: double ? 2 : 1, at: target, right: right, on: session)
+                }
+            }
+        case .move(let target):
+            glide(on: session, to: target, linear: false, dragging: false) { [weak self] in
+                self?.complete(session, .ok)
+            }
+        case .drag(let startPoint, let endPoint):
+            glide(on: session, to: startPoint, linear: false, dragging: false) { [weak self] in
+                guard let self else { return }
+                self.after(Self.landPause, on: session) {
+                    self.server.updateRecordingCursor(.press(startPoint, ripple: true), for: session.window)
+                    session.heldButton = HeldButton(point: startPoint, right: false, count: 1)
+                    guard self.server.post(.mouseDown(startPoint, right: false, count: 1), to: session.window, pid: session.pid) else {
+                        session.heldButton = nil
+                        self.complete(session, .failed(Self.noInputError))
+                        return
+                    }
+                    self.glide(on: session, to: endPoint, linear: true, dragging: true) { [weak self] in
+                        guard let self else { return }
+                        session.heldButton = nil
+                        _ = self.server.post(.mouseUp(endPoint, right: false, count: 1), to: session.window, pid: session.pid)
+                        self.server.updateRecordingCursor(.release(endPoint), for: session.window)
+                        self.after(Self.postClickSettle, on: session) {
+                            self.complete(session, .ok)
+                        }
+                    }
+                }
+            }
+        case .scroll(let target, let lines):
+            glide(on: session, to: target, linear: false, dragging: false) { [weak self] in
+                guard let self else { return }
+                self.after(Self.landPause, on: session) {
+                    guard self.server.post(.scroll(target, lines: lines), to: session.window, pid: session.pid) else {
+                        self.complete(session, .failed(Self.noInputError))
+                        return
+                    }
+                    self.after(Self.postScrollSettle, on: session) {
+                        self.complete(session, .ok)
+                    }
+                }
+            }
+        }
+    }
+
+    private func performClick(_ index: Int, total: Int, at target: CGPoint, right: Bool, on session: Session) {
+        server.updateRecordingCursor(.press(target, ripple: true), for: session.window)
+        session.heldButton = HeldButton(point: target, right: right, count: index)
+        guard server.post(.mouseDown(target, right: right, count: index), to: session.window, pid: session.pid) else {
+            session.heldButton = nil
+            complete(session, .failed(Self.noInputError))
+            return
+        }
+        after(Self.clickHold, on: session) { [weak self] in
+            guard let self else { return }
+            session.heldButton = nil
+            _ = self.server.post(.mouseUp(target, right: right, count: index), to: session.window, pid: session.pid)
+            self.server.updateRecordingCursor(.release(target), for: session.window)
+            if index < total {
+                self.after(Self.doubleClickGap, on: session) {
+                    self.performClick(index + 1, total: total, at: target, right: right, on: session)
+                }
+            } else {
+                self.after(Self.postClickSettle, on: session) {
+                    self.complete(session, .ok)
+                }
+            }
+        }
+    }
+
+    private func glide(on session: Session, to target: CGPoint, linear: Bool, dragging: Bool, then next: @escaping () -> Void) {
+        let bounds = server.facts(session.window).map { CGRect(origin: .zero, size: $0.frame.size) } ?? .zero
+        let start = cursorPositions[session.window] ?? AgentCursorPath.initialPosition(for: target, in: bounds)
+        let path: AgentCursorPath
+        if linear {
+            path = AgentCursorPath.linear(from: start, to: target, in: bounds)
+        } else {
+            let sign = curveSigns[session.window] ?? 1
+            curveSigns[session.window] = -sign
+            path = AgentCursorPath.make(from: start, to: target, in: bounds, curveSign: sign)
+        }
+
+        func emit(_ point: CGPoint) -> Bool {
+            cursorPositions[session.window] = point
+            server.updateRecordingCursor(.move(point), for: session.window)
+            if dragging { session.heldButton?.point = point }
+            return server.post(dragging ? .mouseDragged(point) : .move(point), to: session.window, pid: session.pid)
+        }
+
+        if path.duration <= 0 {
+            guard emit(target) else {
+                complete(session, .failed(Self.noInputError))
+                return
+            }
+            next()
+            return
+        }
+
+        let steps = max(1, Int((path.duration / Self.frameInterval).rounded()))
+        if !dragging {
+            guard emit(start) else {
+                complete(session, .failed(Self.noInputError))
+                return
+            }
+        }
+
+        func step(_ index: Int) {
+            after(Self.frameInterval, on: session) { [weak self] in
+                guard let self else { return }
+                let point = path.position(at: Double(index) / Double(steps))
+                guard emit(point) else {
+                    self.complete(session, .failed(Self.noInputError))
+                    return
+                }
+                if index >= steps {
+                    next()
+                } else {
+                    step(index + 1)
+                }
+            }
+        }
+
+        step(1)
+    }
+
+    private func after(_ delay: TimeInterval, on session: Session, _ body: @escaping () -> Void) {
+        session.scheduled = scheduler.after(delay) { [weak self] in
+            guard let self, !session.finished else { return }
+            guard self.server.isRecordingWithCursor(session.window), self.server.facts(session.window) != nil else {
+                self.cancelSession(session)
+                return
+            }
+            body()
+        }
+    }
+
+    private func cancelSession(_ session: Session) {
+        guard !session.finished else { return }
+        if let held = session.heldButton {
+            session.heldButton = nil
+            if server.facts(session.window) != nil {
+                _ = server.post(.mouseUp(held.point, right: held.right, count: held.count),
+                                to: session.window, pid: session.pid)
+            }
+            server.updateRecordingCursor(.release(held.point), for: session.window)
+        }
+        let pending = queues.removeValue(forKey: session.window) ?? []
+        complete(session, .ok)
+        for item in pending { item.cancel() }
+    }
+
+    private func complete(_ session: Session, _ outcome: CommandOutcome) {
+        guard !session.finished else { return }
+        session.finished = true
+        session.scheduled?.cancel()
+        session.scheduled = nil
+        if active[session.window] === session { active[session.window] = nil }
+        let callback = session.done
+        session.done = nil
+        callback?(outcome)
+        startNext(for: session.window)
+    }
+
+    private func startNext(for window: UInt32) {
+        guard active[window] == nil, var queue = queues[window], !queue.isEmpty else { return }
+        let next = queue.removeFirst()
+        if queue.isEmpty { queues[window] = nil } else { queues[window] = queue }
+        next.start()
     }
 }

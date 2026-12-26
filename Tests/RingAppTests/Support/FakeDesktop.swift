@@ -129,9 +129,12 @@ final class FakeDesktop {
 
     /// What agents sent to windows, and the pictures they took.
     fileprivate(set) var posted: [(window: UInt32, input: AgentInput)] = []
+    fileprivate(set) var postedTimes: [TimeInterval] = []
     fileprivate(set) var captured: [(window: UInt32, path: String, native: Bool)] = []
     /// The windows being recorded, and the files.
     fileprivate(set) var recording: [UInt32: String] = [:]
+    fileprivate(set) var recordingCursor: Set<UInt32> = []
+    fileprivate(set) var cursorUpdates: [(time: TimeInterval, window: UInt32, update: AgentCursorUpdate)] = []
     /// Whether ring may record the screen.
     var mayCapture = true
     /// The Space each app was told to open its windows on.
@@ -899,6 +902,7 @@ final class FakeWindowServer: WindowServer {
     func post(_ input: AgentInput, to window: UInt32, pid: Int32) -> Bool {
         if desktop.windows[window]?.pid != pid { desktop.violation("input for window \(window) sent to pid \(pid)") }
         desktop.posted.append((window, input))
+        desktop.postedTimes.append(desktop.scheduler.now)
         return true
     }
 
@@ -909,10 +913,11 @@ final class FakeWindowServer: WindowServer {
         desktop.scheduler.after(0.1) { completion(nil) }
     }
 
-    func record(_ window: UInt32, to path: String, completion: @escaping (String?) -> Void) {
+    func record(_ window: UInt32, to path: String, cursor: Bool, completion: @escaping (String?) -> Void) {
         guard desktop.mayCapture else { return completion("ring may not record the screen") }
         guard desktop.recording[window] == nil else { return completion("window \(window) is already being recorded") }
         desktop.recording[window] = path
+        if cursor { desktop.recordingCursor.insert(window) }
         desktop.scheduler.after(0.1) { completion(nil) }
     }
 
@@ -920,8 +925,17 @@ final class FakeWindowServer: WindowServer {
         guard desktop.recording.removeValue(forKey: window) != nil else {
             return completion("window \(window) is not being recorded")
         }
+        desktop.recordingCursor.remove(window)
         // Closing the file takes a moment, as the real one does.
         desktop.scheduler.after(0.1) { completion(nil) }
+    }
+
+    func isRecordingWithCursor(_ window: UInt32) -> Bool {
+        desktop.recordingCursor.contains(window)
+    }
+
+    func updateRecordingCursor(_ update: AgentCursorUpdate, for window: UInt32) {
+        desktop.cursorUpdates.append((desktop.scheduler.now, window, update))
     }
 
     var cursor: CGPoint { desktop.cursor }

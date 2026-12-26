@@ -536,10 +536,12 @@ struct CommandReader {
             }
             return .look(.shot(path, native: false))
         case "record":
-            guard case .string(let path) = try next(Token.literals("stop") + [.string]) else {
-                return .look(.stopRecording)
+            switch try next(Token.literals("stop", "raw") + [.string]) {
+            case .literal("stop"): return .look(.stopRecording)
+            case .literal("raw"): return .look(.record(try string(), raw: true))
+            case .string(let path): return .look(.record(path, raw: false))
+            default: return .look(.stopRecording)
             }
-            return .look(.record(path))
         case "click":
             let x = try number(), y = try number()
             var right = false, double = false

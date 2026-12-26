@@ -213,7 +213,7 @@ public enum AgentCommand: Sendable, Equatable {
 public enum AgentLook: Sendable, Equatable {
     /// `agent shot [native] <path>`
     case shot(String, native: Bool)
-    case record(String)
+    case record(String, raw: Bool)
     case stopRecording
 }
 
@@ -492,7 +492,8 @@ extension Command: CustomStringConvertible {
             case .release: return "agent release"
             case .look(.shot(let path, let native)):
                 return "agent shot " + (native ? "native " : "") + CommandSyntax.argument(path, avoiding: ["native"])
-            case .look(.record(let path)): return "agent record \(CommandSyntax.argument(path, avoiding: ["stop"]))"
+            case .look(.record(let path, let raw)):
+                return "agent record " + (raw ? "raw " : "") + CommandSyntax.argument(path, avoiding: raw ? [] : ["stop", "raw"])
             case .look(.stopRecording): return "agent record stop"
             case .act(.click(let x, let y, let right, let double)):
                 return "agent click \(x) \(y)" + (right ? " right" : "") + (double ? " double" : "")

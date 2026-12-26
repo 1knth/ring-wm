@@ -32,6 +32,9 @@ enum ServerEvent: Equatable {
 /// What an agent does to a window of an app it started. Points are from the top left of the window's frame.
 enum AgentInput: Equatable {
     case click(CGPoint, right: Bool, count: Int)
+    case mouseDown(CGPoint, right: Bool, count: Int)
+    case mouseDragged(CGPoint)
+    case mouseUp(CGPoint, right: Bool, count: Int)
     /// The pointer the app is shown goes to a point with no button down: what hovering is.
     case move(CGPoint)
     /// The left button goes down at the first point and up at the second.
@@ -42,6 +45,12 @@ enum AgentInput: Equatable {
     case key(CGKeyCode, CGEventFlags)
     /// The app is told it is the active one, or that it no longer is. Nothing else about the desktop changes.
     case active(Bool)
+}
+
+enum AgentCursorUpdate: Equatable {
+    case move(CGPoint)
+    case press(CGPoint, ripple: Bool)
+    case release(CGPoint)
 }
 
 protocol WindowServer: AnyObject {
@@ -109,11 +118,11 @@ protocol WindowServer: AnyObject {
     /// Writes a PNG of a window, shown or not: one pixel per point, or with `native` the pixels the window has
     /// on its display. Completes with what went wrong, nil when the file is written.
     func capture(_ window: UInt32, to path: String, native: Bool, completion: @escaping (String?) -> Void)
-    /// Starts recording a window to a QuickTime movie, shown or not: no pointer, 30 frames a second at most,
-    /// in the pixels of its display. One recording a window. Completes with what went wrong, nil when it runs.
-    func record(_ window: UInt32, to path: String, completion: @escaping (String?) -> Void)
+    func record(_ window: UInt32, to path: String, cursor: Bool, completion: @escaping (String?) -> Void)
     /// Ends a window's recording. Completes with what went wrong, nil when the file is closed and plays.
     func stopRecording(_ window: UInt32, completion: @escaping (String?) -> Void)
+    func isRecordingWithCursor(_ window: UInt32) -> Bool
+    func updateRecordingCursor(_ update: AgentCursorUpdate, for window: UInt32)
 
     /// The topmost window at a point that does not belong to ring.
     func window(at point: CGPoint) -> UInt32?

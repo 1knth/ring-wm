@@ -46,10 +46,9 @@ final class SkyLightServer: WindowServer {
     func stop() {
         rn_events_stop()
         windowManagerWindows.removeAll()
-        // ring is going, so recordings end here, and their files are waited for: 40 ms each when measured.
-        let ending = recordings.values.filter { $0.stream != nil }
-        for recording in ending { recording.stream?.stopCapture() }
-        for recording in ending { _ = recording.closed.wait(timeout: .now() + 1) }
+        let ending = recordings.values.compactMap(\.recorder)
+        for recorder in ending { recorder.stopForShutdown() }
+        for recorder in ending { _ = recorder.closed.wait(timeout: .now() + 2) }
     }
 
     private func handle(_ event: RNEvent) {
@@ -351,6 +350,13 @@ final class SkyLightServer: WindowServer {
                 _ = mouse(right ? .rightMouseUp : .leftMouseUp, at: point, right: right, clicks: click)
             }
             return true
+        case .mouseDown(let point, let right, let count):
+            guard rn_post_active(pid, window, true) == .success else { return false }
+            return mouse(right ? .rightMouseDown : .leftMouseDown, at: point, right: right, clicks: max(count, 1))
+        case .mouseDragged(let point):
+            return mouse(.leftMouseDragged, at: point, clicks: 1)
+        case .mouseUp(let point, let right, let count):
+            return mouse(right ? .rightMouseUp : .leftMouseUp, at: point, right: right, clicks: max(count, 1))
         case .move(let point):
             // The app and its window get the event. A tracking area and a tooltip go by the real pointer and
             // do not follow, and Java sees nothing.
@@ -442,65 +448,62 @@ final class SkyLightServer: WindowServer {
         }
     }
 
-    /// The windows being recorded.
-    private var recordings: [UInt32: Recording] = [:]
+    private var recordings: [UInt32: RecordingSlot] = [:]
 
-    func record(_ window: UInt32, to path: String, completion: @escaping (String?) -> Void) {
+    func record(_ window: UInt32, to path: String, cursor: Bool, completion: @escaping (String?) -> Void) {
         if let refusal = refusalToRecord() { return completion(refusal) }
         guard recordings[window] == nil else { return completion("window \(window) is already being recorded") }
-        let recording = Recording()
-        recording.reply = completion
-        recording.ended = { [weak self, unowned recording] problem in
-            guard let self, self.recordings[window] === recording else { return }
-            self.recordings[window] = nil
-            if let problem { Log.debug("recording of window \(window) ended: \(problem)") }
-            recording.reply?(problem)
-        }
-        recordings[window] = recording
-        SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: false) { content, error in
+        let slot = RecordingSlot(showsCursor: cursor)
+        recordings[window] = slot
+        SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: false) { [weak self] content, error in
             DispatchQueue.main.async {
+                guard let self, self.recordings[window] === slot else { return }
                 guard let target = content?.windows.first(where: { $0.windowID == window }) else {
-                    return recording.ended(error?.localizedDescription ?? "ScreenCaptureKit does not list window \(window)")
+                    self.recordings[window] = nil
+                    return completion(error?.localizedDescription ?? "ScreenCaptureKit does not list window \(window)")
                 }
                 let filter = SCContentFilter(desktopIndependentWindow: target)
-                let configuration = SCStreamConfiguration()
-                // The pixels the window has on its display. It is the size for the whole recording: a window
-                // that is resized is scaled into it.
-                configuration.width = Int(filter.contentRect.width * CGFloat(filter.pointPixelScale))
-                configuration.height = Int(filter.contentRect.height * CGFloat(filter.pointPixelScale))
-                configuration.minimumFrameInterval = CMTime(value: 1, timescale: 30)
-                configuration.showsCursor = false
-                // H.264, written by ScreenCaptureKit itself. A file that is there is replaced.
-                let file = SCRecordingOutputConfiguration()
-                file.outputURL = URL(fileURLWithPath: path)
-                file.outputFileType = .mov
-                let stream = SCStream(filter: filter, configuration: configuration, delegate: recording)
+                let recorder: AgentRecorder
                 do {
-                    try stream.addRecordingOutput(SCRecordingOutput(configuration: file, delegate: recording))
-                } catch {
-                    return recording.ended(error.localizedDescription)
-                }
-                recording.stream = stream
-                stream.startCapture { error in
-                    if let error { return recording.end(error.localizedDescription) }
-                    DispatchQueue.main.async {
-                        recording.reply?(nil)
-                        recording.reply = nil
+                    recorder = try AgentRecorder(filter: filter, outputURL: URL(fileURLWithPath: path), cursor: cursor) { [weak self, weak slot] problem in
+                        guard let self, let slot, self.recordings[window] === slot else { return }
+                        self.recordings[window] = nil
+                        if let problem { Log.debug("recording of window \(window) ended: \(problem)") }
                     }
+                } catch {
+                    self.recordings[window] = nil
+                    return completion(error.localizedDescription)
+                }
+                slot.recorder = recorder
+                recorder.start { [weak self, weak slot] problem in
+                    if let problem {
+                        if let self, let slot, self.recordings[window] === slot {
+                            self.recordings[window] = nil
+                        }
+                        return completion(problem)
+                    }
+                    slot?.isRunning = true
+                    completion(nil)
                 }
             }
         }
     }
 
     func stopRecording(_ window: UInt32, completion: @escaping (String?) -> Void) {
-        // One that is still starting, or already stopping, has someone waiting for it.
-        guard let recording = recordings[window], let stream = recording.stream, recording.reply == nil else {
+        guard let slot = recordings[window], slot.isRunning, !slot.isStopping, let recorder = slot.recorder else {
             return completion("window \(window) is not being recorded")
         }
-        recording.reply = completion
-        stream.stopCapture { error in
-            if let error { recording.end(error.localizedDescription) }
-        }
+        slot.isStopping = true
+        recorder.stop(completion: completion)
+    }
+
+    func isRecordingWithCursor(_ window: UInt32) -> Bool {
+        guard let slot = recordings[window] else { return false }
+        return slot.isRunning && !slot.isStopping && slot.showsCursor
+    }
+
+    func updateRecordingCursor(_ update: AgentCursorUpdate, for window: UInt32) {
+        recordings[window]?.recorder?.updateCursor(update)
     }
 
     var cursor: CGPoint { rn_cursor_location() }
@@ -508,25 +511,13 @@ final class SkyLightServer: WindowServer {
     var isLeftMouseDown: Bool { CGEventSource.buttonState(.combinedSessionState, button: .left) }
 }
 
-/// One window being recorded. ScreenCaptureKit tells it, on a thread of its own, when the file is closed:
-/// after `stopCapture`, and also when the stream ends by itself because the window closed.
-private final class Recording: NSObject, SCStreamDelegate, SCRecordingOutputDelegate {
-    var stream: SCStream?
-    /// Who waits to hear: the command that started it until it runs, then the one that stops it.
-    var reply: ((String?) -> Void)?
-    /// Called on the main thread when the file is closed or there will be none, with what went wrong.
-    var ended: (String?) -> Void = { _ in }
-    /// Signalled then too, for `stop`, which waits on the main thread.
-    let closed = DispatchSemaphore(value: 0)
+private final class RecordingSlot {
+    let showsCursor: Bool
+    var recorder: AgentRecorder?
+    var isRunning = false
+    var isStopping = false
 
-    func end(_ problem: String?) {
-        closed.signal()
-        DispatchQueue.main.async { self.ended(problem) }
+    init(showsCursor: Bool) {
+        self.showsCursor = showsCursor
     }
-
-    func recordingOutputDidFinishRecording(_ output: SCRecordingOutput) { end(nil) }
-    // The window closed. The file is closed right after, which is told above; this is for a stream that ends
-    // with no file to close.
-    func stream(_ stream: SCStream, didStopWithError error: Error) { end(error.localizedDescription) }
-    func recordingOutput(_ output: SCRecordingOutput, didFailWithError error: Error) { end(error.localizedDescription) }
 }
