@@ -51,8 +51,8 @@ final class Onboarding: NSObject, NSPopoverDelegate {
         var body: Body
         var callout: Callout?
         var acknowledgmentTitle: String? = nil
-        var secondaryTitle: String
-        var secondaryEscapes: Bool
+        var secondaryTitle: String? = nil
+        var secondaryEscapes: Bool = false
         var primaryTitle: String
         var primaryEscapes: Bool = false
         var infoTitle: String
@@ -148,7 +148,7 @@ final class Onboarding: NSObject, NSPopoverDelegate {
             status = .warning("Limited to chosen apps")
             steps = [
                 Step(action: "Select ring and click the minus button", detail: "Removes the limited permission."),
-                Step(action: "Click + and add ring again", detail: "Pick ring under Recently Requested, or click Choose App."),
+                Step(action: "Click + and add ring again", detail: "Pick ring under Recently Requested, or click Choose App and select ring.app in Applications."),
                 Step(action: "Select Override System Protections", detail: "Click OK on each warning and enter your password."),
             ]
             calloutBody = "macOS shows a red warning for Override System Protections because Apple groups window tiling and shortcuts under one blanket permission. ring only moves windows and listens for shortcuts, and nothing you view or type leaves your Mac."
@@ -162,7 +162,7 @@ final class Onboarding: NSObject, NSPopoverDelegate {
             railNote = "Needs full access to tile windows and read keyboard shortcuts."
             status = .waiting("Waiting for permission")
             steps = [
-                Step(action: "Click + and choose ring", detail: "Pick ring under Recently Requested, or click Choose App. If it is already listed, remove it first."),
+                Step(action: "Click + and choose ring", detail: "Pick ring under Recently Requested, or click Choose App and select ring.app in Applications. If it is already listed, remove it first."),
                 Step(action: "Select Override System Protections", detail: "Choose Apps is not enough for keyboard shortcuts."),
                 Step(action: "Confirm the macOS prompts", detail: "Click OK on each warning and enter your password."),
             ]
@@ -178,8 +178,8 @@ final class Onboarding: NSObject, NSPopoverDelegate {
             railNote = "Needs \(accessPhrase) to tile windows and read keyboard shortcuts."
             status = .waiting("Waiting for permission")
             steps = [
-                Step(action: "Turn on ring in the list", detail: "This window closes automatically once access is granted."),
-                Step(action: "Not listed yet?", detail: "Click + and choose ring.app from Applications."),
+                Step(action: "Turn on ring in the list", detail: "This window continues automatically once access is granted."),
+                Step(action: "Not listed yet?", detail: "Click + and select ring.app from your Applications folder."),
             ]
             calloutBody = "macOS requires \(accessPhrase) for any app that moves windows or listens for global shortcuts. ring never reads your personal data, and nothing you view or type leaves your Mac."
             infoTitle = "Permissions ring uses"
@@ -199,8 +199,7 @@ final class Onboarding: NSObject, NSPopoverDelegate {
             body: .steps(steps),
             callout: Callout(title: "ring is a local app", body: calloutBody),
             acknowledgmentTitle: "I've read how ring works and why macOS asks for this permission",
-            secondaryTitle: "Reveal App",
-            secondaryEscapes: false,
+            secondaryTitle: nil,
             primaryTitle: "Open System Settings",
             infoTitle: infoTitle,
             permissions: [primaryPermission, screenRecording]
@@ -330,7 +329,7 @@ final class Onboarding: NSObject, NSPopoverDelegate {
         show(
             page: page,
             railAction: isStartup ? #selector(quitApp) : #selector(dismissWindow),
-            secondaryAction: #selector(revealApp),
+            secondaryAction: nil,
             primaryAction: #selector(openAccessibility),
             focus: focus,
             recenter: false
@@ -379,10 +378,6 @@ final class Onboarding: NSObject, NSPopoverDelegate {
         NSWorkspace.shared.open(URL(fileURLWithPath: ConfigLoader.defaultPath()))
     }
 
-    @objc private func revealApp() {
-        NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
-    }
-
     @objc private func quitApp() {
         close()
         NSApp.terminate(nil)
@@ -416,7 +411,7 @@ final class Onboarding: NSObject, NSPopoverDelegate {
     private func show(
         page: Page,
         railAction: Selector?,
-        secondaryAction: Selector,
+        secondaryAction: Selector?,
         primaryAction: Selector,
         focus: Bool,
         recenter: Bool
@@ -475,7 +470,7 @@ final class Onboarding: NSObject, NSPopoverDelegate {
     func buildContentView(
         page: Page,
         railAction: Selector?,
-        secondaryAction: Selector,
+        secondaryAction: Selector?,
         primaryAction: Selector
     ) -> NSView {
         let root = SurfaceBackgroundView(style: .window)
@@ -620,7 +615,7 @@ final class Onboarding: NSObject, NSPopoverDelegate {
         return row
     }
 
-    private func makeMainView(page: Page, secondaryAction: Selector, primaryAction: Selector) -> NSView {
+    private func makeMainView(page: Page, secondaryAction: Selector?, primaryAction: Selector) -> NSView {
         let main = NSView()
         main.translatesAutoresizingMaskIntoConstraints = false
         let mainTextWidth = Self.windowWidth - Self.railWidth - 41
@@ -696,9 +691,13 @@ final class Onboarding: NSObject, NSPopoverDelegate {
         }
 
         let separator = separatorBox()
-        let secondaryButton = NSButton(title: page.secondaryTitle, target: self, action: secondaryAction)
-        secondaryButton.bezelStyle = .rounded
-        if page.secondaryEscapes { secondaryButton.keyEquivalent = "\u{1b}" }
+        var actionButtons: [NSView] = []
+        if let secondaryTitle = page.secondaryTitle, let secondaryAction {
+            let secondaryButton = NSButton(title: secondaryTitle, target: self, action: secondaryAction)
+            secondaryButton.bezelStyle = .rounded
+            if page.secondaryEscapes { secondaryButton.keyEquivalent = "\u{1b}" }
+            actionButtons.append(secondaryButton)
+        }
 
         let primaryEnabled = page.acknowledgmentTitle == nil || hasAcknowledgedOnboarding
         let primaryButton = NSButton(title: page.primaryTitle, target: self, action: primaryAction)
@@ -706,8 +705,9 @@ final class Onboarding: NSObject, NSPopoverDelegate {
         primaryButton.isEnabled = primaryEnabled
         primaryButton.keyEquivalent = primaryEnabled ? "\r" : ""
         primaryActionButton = primaryButton
+        actionButtons.append(primaryButton)
 
-        let actions = NSStackView(views: [secondaryButton, primaryButton])
+        let actions = NSStackView(views: actionButtons)
         actions.orientation = .horizontal
         actions.spacing = 8
         actions.translatesAutoresizingMaskIntoConstraints = false

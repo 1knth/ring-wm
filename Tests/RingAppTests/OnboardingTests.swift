@@ -18,6 +18,7 @@ import Testing
         #expect(overrideNone.pathHighlight == "System & App Protection Override")
         if case .steps(let steps) = overrideNone.body {
             #expect(steps.count == 3)
+            #expect(steps[0].detail == "Pick ring under Recently Requested, or click Choose App and select ring.app in Applications. If it is already listed, remove it first.")
             #expect(steps[1].action == "Select Override System Protections")
         } else {
             Issue.record("expected steps body")
@@ -25,6 +26,7 @@ import Testing
         #expect(overrideNone.callout?.title == "ring is a local app")
         #expect(overrideNone.callout?.body.contains("red warning") == true)
         #expect(overrideNone.acknowledgmentTitle != nil)
+        #expect(overrideNone.secondaryTitle == nil)
         #expect(overrideNone.permissions.count == 2)
         #expect(overrideNone.permissions[0].name.contains("System & App Protection Override"))
 
@@ -39,9 +41,11 @@ import Testing
         #expect(perApp.railActionTitle == "Close")
         #expect(perApp.callout?.title == "ring is a local app")
         #expect(perApp.acknowledgmentTitle != nil)
+        #expect(perApp.secondaryTitle == nil)
         if case .steps(let steps) = perApp.body {
             #expect(steps.count == 3)
             #expect(steps[0].action.contains("minus"))
+            #expect(steps[1].detail == "Pick ring under Recently Requested, or click Choose App and select ring.app in Applications.")
         } else {
             Issue.record("expected steps body")
         }
@@ -58,8 +62,11 @@ import Testing
         #expect(macOS15.callout?.body.contains("Accessibility access") == true)
         #expect(macOS15.callout?.body.contains("red warning") == false)
         #expect(macOS15.acknowledgmentTitle != nil)
+        #expect(macOS15.secondaryTitle == nil)
         if case .steps(let steps) = macOS15.body {
             #expect(steps.count == 2)
+            #expect(steps[0].detail == "This window continues automatically once access is granted.")
+            #expect(steps[1].detail == "Click + and select ring.app from your Applications folder.")
         } else {
             Issue.record("expected steps body")
         }
@@ -76,6 +83,7 @@ import Testing
         #expect(macOS270.callout?.body.contains("Device Control and Data Access") == true)
         #expect(macOS270.callout?.body.contains("Access access") == false)
         #expect(macOS270.acknowledgmentTitle != nil)
+        #expect(macOS270.secondaryTitle == nil)
         #expect(macOS270.permissions[0].name == "Device Control and Data Access (Required)")
     }
 
@@ -90,12 +98,13 @@ import Testing
         let view = onboarding.buildContentView(
             page: page,
             railAction: nil,
-            secondaryAction: #selector(NSObject.description),
+            secondaryAction: nil,
             primaryAction: #selector(NSObject.description)
         )
         let buttons = allButtons(in: view)
         let primary = try #require(buttons.first { $0.title == "Open System Settings" })
         let checkbox = try #require(buttons.first { $0.title == page.acknowledgmentTitle })
+        #expect(!buttons.contains { $0.title == "Reveal App" })
         view.frame = NSRect(origin: .zero, size: view.fittingSize)
         view.layoutSubtreeIfNeeded()
         #expect(checkbox.frame.width <= 345)
@@ -170,7 +179,7 @@ import Testing
             let view = onboarding.buildContentView(
                 page: page,
                 railAction: nil,
-                secondaryAction: #selector(NSObject.description),
+                secondaryAction: page.secondaryTitle == nil ? nil : #selector(NSObject.description),
                 primaryAction: #selector(NSObject.description)
             )
             view.layoutSubtreeIfNeeded()
