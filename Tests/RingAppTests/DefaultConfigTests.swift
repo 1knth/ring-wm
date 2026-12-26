@@ -13,6 +13,8 @@ import Testing
     let a = h.desktop.open(app, "a")
     let b = h.desktop.open(app, "b")
     h.start()
+    #expect(h.wm.config.defaultBorder == BorderSetting(style: .none, width: 0))
+    #expect(h.wm.config.defaultFloatingBorder == BorderSetting(style: .none, width: 0))
     #expect(h.dump == "A{>1:H[a b*]}")
     h.press("Mod1+h")
     h.wait(0.5)

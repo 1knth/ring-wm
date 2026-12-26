@@ -251,7 +251,8 @@ import Testing
     let config = result.config
     #expect(config.floatingModifier == [.option])
     #expect(config.gaps.inner == 8)
-    #expect(config.defaultBorder == BorderSetting(style: .pixel, width: 2))
+    #expect(config.defaultBorder == BorderSetting(style: .none, width: 0))
+    #expect(config.defaultFloatingBorder == BorderSetting(style: .none, width: 0))
     #expect(!config.focusFollowsMouse)
     #expect(config.workspaceScope == .output)
     #expect(config.modes.map(\.name) == ["default", "resize", "monitor"])

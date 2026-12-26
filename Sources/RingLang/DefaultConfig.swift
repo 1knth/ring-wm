@@ -13,9 +13,9 @@ set $mod Alt
 # Use Mouse+$mod to drag floating windows to their wanted position.
 floating_modifier $mod
 
-# Borders and gaps.
-default_border pixel 2
-default_floating_border pixel 2
+# Gaps. Window borders are experimental and off by default (e.g. `default_border pixel 2`).
+default_border none
+default_floating_border none
 gaps inner 8
 
 # Focus does not follow the mouse, as elsewhere on macOS.

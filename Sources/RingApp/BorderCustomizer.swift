@@ -113,7 +113,7 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         statusLabel.stringValue = baselineLoaded.path.isEmpty ? "Live preview only" : "Saved to config"
     }
 
-    private func ensurePanel() -> CustomizerPanel {
+    func ensurePanel() -> NSPanel {
         if let panel { return panel }
         NSColorPanel.shared.showsAlpha = true
         NSColorPanel.shared.isContinuous = true
@@ -124,7 +124,7 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
             backing: .buffered,
             defer: false
         )
-        created.title = "Borders"
+        created.title = "Window Borders (Experimental)"
         created.titlebarAppearsTransparent = true
         created.isFloatingPanel = true
         created.hidesOnDeactivate = false
@@ -159,6 +159,12 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
 
     private func buildContent() -> NSStackView {
         configureControls()
+
+        let experimentalNote = NSTextField(wrappingLabelWithString: "Experimental — borders may lag or misalign with some apps.")
+        experimentalNote.font = .systemFont(ofSize: 11)
+        experimentalNote.textColor = .secondaryLabelColor
+        experimentalNote.preferredMaxLayoutWidth = 288
+        experimentalNote.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         previewView.translatesAutoresizingMaskIntoConstraints = false
         previewView.heightAnchor.constraint(equalToConstant: 78).isActive = true
@@ -198,6 +204,7 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         footer.spacing = 6
 
         let stack = NSStackView(views: [
+            experimentalNote,
             previewView,
             labeledRow("Style", styleControl),
             labeledRow("Width", widthRow),

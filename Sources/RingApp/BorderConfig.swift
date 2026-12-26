@@ -11,7 +11,12 @@ struct BorderCustomization: Equatable {
     var focusedInactive: ColorClass
     var unfocused: ColorClass
 
-    static let defaults = BorderCustomization(config: Config())
+    static let defaults: BorderCustomization = {
+        var value = BorderCustomization(config: Config())
+        value.defaultBorder = BorderSetting(style: .none, width: 0)
+        value.defaultFloatingBorder = BorderSetting(style: .none, width: 0)
+        return value
+    }()
 
     init(config: Config) {
         defaultBorder = config.defaultBorder

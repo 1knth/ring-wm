@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import RingLang
@@ -162,4 +163,37 @@ import Testing
     #expect(floatingCon.borderStyle == .pixel)
     #expect(floatingCon.borderWidth == 7)
     #expect(h.wm.tree.settings.smartBorders == .off)
+}
+
+@Test func borderCustomizationDefaultsMatchStarterConfig() {
+    let loaded = ConfigLoader.parse(defaultConfig, path: "/config", fileSystem: .inMemory([:]))
+    #expect(BorderCustomization.defaults == BorderCustomization(config: loaded.config))
+    #expect(BorderCustomization.defaults.defaultBorder == BorderSetting(style: .none, width: 0))
+    #expect(BorderCustomization.defaults.defaultFloatingBorder == BorderSetting(style: .none, width: 0))
+}
+
+@MainActor
+@Test func borderCustomizerPanelMarksBordersExperimentalAndFitsContent() throws {
+    let customizer = BorderCustomizer(
+        onApply: { _, _, _, _ in },
+        onWrite: { _, _ in true }
+    )
+    let panel = customizer.ensurePanel()
+    #expect(panel.title == "Window Borders (Experimental)")
+    let contentView = try #require(panel.contentView)
+    contentView.layoutSubtreeIfNeeded()
+    #expect(contentView.frame.width == 320)
+    #expect(contentView.frame.height >= contentView.fittingSize.height)
+
+    func allTextFields(in view: NSView) -> [NSTextField] {
+        var result: [NSTextField] = []
+        if let field = view as? NSTextField { result.append(field) }
+        for subview in view.subviews { result += allTextFields(in: subview) }
+        return result
+    }
+
+    let note = try #require(allTextFields(in: contentView).first { $0.stringValue.contains("Experimental") })
+    #expect(note.textColor == .secondaryLabelColor)
+    #expect(note.alignmentRect(forFrame: note.frame).width <= 288)
+    #expect(note.frame.height >= 24)
 }

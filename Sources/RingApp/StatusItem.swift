@@ -372,7 +372,7 @@ final class StatusItem: NSObject, NSMenuDelegate {
 
     private func preferencesMenu(isRunning: Bool) -> NSMenuItem {
         let menu = NSMenu()
-        menu.addItem(action("Customize Borders…", #selector(customizeBorders)))
+        menu.addItem(action("Borders (Experimental)…", #selector(customizeBorders)))
         menu.addItem(viewModeMenu())
         menu.addItem(.separator())
         menu.addItem(action("Open Config", #selector(openConfig)))

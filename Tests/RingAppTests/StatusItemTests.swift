@@ -217,7 +217,7 @@ private func alpha(in bitmap: NSBitmapImageRep, at point: NSPoint) -> CGFloat {
 
     let runningPrefs = try #require(menu.items.first { $0.title == "Preferences & Config" }?.submenu)
     #expect(runningPrefs.items.filter { !$0.isSeparatorItem }.map(\.title) == [
-        "Customize Borders…",
+        "Borders (Experimental)…",
         "Menu Bar",
         "Open Config",
         "Reload Config",
@@ -261,7 +261,7 @@ private func alpha(in bitmap: NSBitmapImageRep, at point: NSPoint) -> CGFloat {
     #expect(!stoppingItem.isEnabled)
     let stoppingPrefs = try #require(menu.items.first { $0.title == "Preferences & Config" }?.submenu)
     #expect(stoppingPrefs.items.filter { !$0.isSeparatorItem }.map(\.title) == [
-        "Customize Borders…",
+        "Borders (Experimental)…",
         "Menu Bar",
         "Open Config",
         "Keyboard Shortcuts…",
@@ -286,7 +286,7 @@ private func alpha(in bitmap: NSBitmapImageRep, at point: NSPoint) -> CGFloat {
     ])
     let stoppedPrefs = try #require(menu.items.first { $0.title == "Preferences & Config" }?.submenu)
     #expect(stoppedPrefs.items.filter { !$0.isSeparatorItem }.map(\.title) == [
-        "Customize Borders…",
+        "Borders (Experimental)…",
         "Menu Bar",
         "Open Config",
         "Keyboard Shortcuts…",
