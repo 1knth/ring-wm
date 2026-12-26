@@ -7,24 +7,37 @@ import RingTrace
 import RingTree
 import Foundation
 
-// The commit: make the screen match the tree. One layout pass, then Spaces, frames, focus, borders and title
-// bars, and the events the changes produced. Also what comes back from the screen: frames that changed without
-// ring, and the mouse.
-
 extension WindowManager {
     func commit() {
         commitScheduled = false
         // While Mission Control is up, windows are not where they seem to be; the commit runs when it closes.
-        guard isRunning, !isMissionControlActive else { return }
+        guard isRunning, !isPausedForPermission, !isMissionControlActive else { return }
         Trace.mark("queue")
         let result = render(tree)
         lastRender = result
         Trace.mark("render")
         noteKeyWindowHidden(result)
-        place(result)
+        let skipParkingPIDs: Set<Int32>
+        if usesSpaces {
+            deferredHidePIDs.removeAll()
+            if !ringHiddenPIDs.isEmpty { unhideRingHiddenPIDs() }
+            skipParkingPIDs = []
+        } else {
+            let (toHide, deferred) = ringHiddenCandidates(in: result)
+            let now = scheduler.now
+            for pid in ringHiddenPIDs.subtracting(toHide).subtracting(deferred).sorted() {
+                ringHiddenPIDs.remove(pid)
+                beginUnhide(pid, at: now)
+            }
+            skipParkingPIDs = ringHiddenPIDs.union(toHide).union(deferred)
+        }
+        place(result, skipParkingPIDs: skipParkingPIDs)
         Trace.mark("place")
         applyFocus(result)
         Trace.mark("focus")
+        if !usesSpaces {
+            hideHiddenApps(in: result)
+        }
         draw(result)
         Trace.mark("draw")
         // Last, because it is what WindowServer takes longest over and nothing on screen waits for it.
@@ -45,9 +58,11 @@ extension WindowManager {
 
     // MARK: Spaces and frames
 
-    private func place(_ result: RenderResult) {
-        var screens: [String: CGRect] = [:]
-        for output in result.outputs { screens[output.uuid] = output.frame }
+    private func place(_ result: RenderResult, skipParkingPIDs: Set<Int32>) {
+        var screens: [String: ScreenArea] = [:]
+        for output in result.outputs {
+            screens[output.uuid] = ScreenArea(frame: output.frame, visibleFrame: output.visibleFrame)
+        }
         let focusedOutput = tree.focusedOutput?.id
         let front = result.outputs.first { $0.con == focusedOutput } ?? result.outputs.first
         // Windows that belong to no display (the scratchpad) are kept with the focused one's.
@@ -56,7 +71,9 @@ extension WindowManager {
         // The workspaces on screen, the focused output's first.
         let ordered = (front.map { [$0] } ?? []) + result.outputs.filter { $0.con != front?.con }
         let visible = ordered.compactMap(\.workspace)
-        if usesSpaces { assignSpaces(result) }
+        if usesSpaces {
+            assignSpaces(result)
+        }
         let directions = usesSpaces ? stages.directions(visible: visible, displays: displaySpaces) : StageDirections()
 
         var targets: [WindowTarget] = []
@@ -65,6 +82,7 @@ extension WindowManager {
         for placement in result.windows {
             guard let record = records[placement.window], record.stage == .managed,
                   placement.frame.width >= 1, placement.frame.height >= 1 else { continue }
+            if !usesSpaces, !placement.isVisible, skipParkingPIDs.contains(record.pid) { continue }
             var space: UInt64?
             if usesSpaces, let key = placement.outputUUID.flatMap({ spaceKeys[$0] }) ?? fallbackKey {
                 space = stages.space(workspace: placement.workspace, display: key,
@@ -75,14 +93,21 @@ extension WindowManager {
                     space = isOnStage ? stages.home[key] : record.facts.spaceID
                 }
             }
+            let targetScreen = placement.outputUUID.flatMap { screens[$0] }
+                ?? front.map { ScreenArea(frame: $0.frame, visibleFrame: $0.visibleFrame) }
+            let currentFrame = actualFrame(of: placement.window) ?? record.facts.frame
+            let actualSize = currentFrame.width >= 1 && currentFrame.height >= 1 ? currentFrame.size : nil
+            let minSize = (!placement.isFloating && !placement.isFullscreen) ? windowMinSizes[placement.window] : nil
             targets.append(WindowTarget(id: placement.window, frame: placement.frame, visible: placement.isVisible,
-                                        space: space, screen: placement.outputUUID.flatMap { screens[$0] } ?? front?.frame))
+                                        space: space, screen: targetScreen, actualSize: actualSize, minSize: minSize))
             spaces[placement.window] = record.facts.spaceID
             wanted[placement.window] = space
         }
         wantedSpaces = wanted
         directAgents()
-        let plan = Placement.plan(targets: targets, spaces: spaces, screens: Array(screens.values))
+        let orderedScreens = result.outputs.map { ScreenArea(frame: $0.frame, visibleFrame: $0.visibleFrame) }
+        let plan = Placement.plan(targets: targets, spaces: spaces, screens: orderedScreens)
+        cornerParked = plan.parked
 
         // Spaces first: a window that goes off screen leaves at once, and one that comes on screen already has
         // its frame, because hidden workspaces are laid out too.
@@ -106,10 +131,86 @@ extension WindowManager {
             guard let record = records[target.id], !record.isDragged, !record.facts.isChangingFullscreen,
                   modifierDrag?.window != target.id, let frame = plan.frames[target.id] else { continue }
             if ledger.want(target.id, frame) {
+                clearTrailingReassert(target.id)
                 Log.debug("window \(target.id) (\(record.appName)) to \(frame)")
                 write(frame, to: record)
             }
         }
+    }
+
+    private func hideHiddenApps(in result: RenderResult) {
+        let (toHide, deferred) = ringHiddenCandidates(in: result)
+        deferredHidePIDs = deferred
+        var failed = false
+        for pid in toHide.subtracting(ringHiddenPIDs).sorted() {
+            unhidingPIDs[pid] = nil
+            if apps.setHidden(true, for: pid) {
+                ringHiddenPIDs.insert(pid)
+            } else {
+                failed = true
+            }
+        }
+        if failed {
+            place(result, skipParkingPIDs: ringHiddenPIDs.union(deferred))
+        }
+    }
+
+    private func ringHiddenCandidates(in result: RenderResult) -> (hide: Set<Int32>, deferred: Set<Int32>) {
+        guard !isStartingUp else { return ([], []) }
+        var placementsByPID: [Int32: [WindowPlacement]] = [:]
+        for placement in result.windows {
+            guard let record = records[placement.window], record.stage == .managed,
+                  placement.frame.width >= 1, placement.frame.height >= 1 else { continue }
+            placementsByPID[record.pid, default: []].append(placement)
+        }
+        var recordsByPID: [Int32: [WindowRecord]] = [:]
+        for record in records.values {
+            recordsByPID[record.pid, default: []].append(record)
+        }
+        let focusedPID = result.focusedWindow.flatMap { records[$0]?.pid }
+        let dragPID = modifierDrag.flatMap { records[$0.window]?.pid }
+        let desktopPID = server.desktopPID()
+        let frontPID = server.frontPID()
+        let focusInFlight = pendingFocus.map { scheduler.now - $0.at < FocusPolicy.grace } ?? false
+        var hide: Set<Int32> = []
+        var deferred: Set<Int32> = []
+        for (pid, placements) in placementsByPID {
+            guard pid > 0, pid != ownPID, pid != desktopPID, agents[pid] == nil,
+                  pid != focusedPID, pid != dragPID,
+                  placements.allSatisfy({ !$0.isVisible }) else { continue }
+            let placedIDs = Set(placements.map(\.window))
+            let eligible = (recordsByPID[pid] ?? []).allSatisfy { record in
+                if record.isDragged || record.facts.isChangingFullscreen
+                    || dragged.contains(record.id) || held?.contains(record.id) == true {
+                    return false
+                }
+                switch record.stage {
+                case .managed: return placedIDs.contains(record.id)
+                case .describing, .held, .suspended(.nativeFullscreen): return false
+                case .dormant, .ignored, .suspended: return true
+                }
+            }
+            guard eligible, !hasVisibleUnmanagedWindow(pid: pid) else { continue }
+            if (focusCheckScheduled || inFlightFocusPID == pid || focusInFlight) && frontPID == pid {
+                deferred.insert(pid)
+            } else {
+                hide.insert(pid)
+            }
+        }
+        return (hide, deferred)
+    }
+
+    private func hasVisibleUnmanagedWindow(pid: Int32) -> Bool {
+        let maxLevel = Int(CGWindowLevelForKey(.popUpMenuWindow))
+        for (id, facts) in server.windows(of: pid) {
+            guard records[id]?.stage != .managed else { continue }
+            guard facts.exists, facts.isVisible, !facts.isMinimized, !facts.isAppHidden,
+                  facts.parentID == 0,
+                  facts.level >= 0, facts.level <= maxLevel,
+                  facts.frame.width >= 40, facts.frame.height >= 40 else { continue }
+            return true
+        }
+        return false
     }
 
     func write(_ frame: CGRect, to record: WindowRecord) {
@@ -117,11 +218,51 @@ extension WindowManager {
         apps.setFrame(id, pid: record.pid, to: frame, current: record.facts.frame) { [weak self] actual in
             guard let self else { return }
             if let actual {
-                self.ledger.wrote(id, requested: frame, actual: actual)
-                self.records[id]?.facts.frame = actual
-                if actual != frame {
-                    Log.debug("window \(id): asked for \(frame), its app made it \(actual)")
-                    // Its border and title bar go around what it is, not what was asked.
+                let liveFacts = self.server.facts(id)
+                let live = liveFacts?.frame
+                let settled = if let live, !FrameLedger.same(actual, frame), FrameLedger.same(live, frame) {
+                    live
+                } else {
+                    actual
+                }
+                let isCurrent = self.ledger.requested(id).map { FrameLedger.same($0, frame) } ?? false
+                self.ledger.wrote(id, requested: frame, actual: settled)
+                if isCurrent {
+                    self.records[id]?.facts.frame = settled
+                }
+                if self.isRunning, !self.isPausedForPermission,
+                   let current = self.records[id], current.stage == .managed,
+                   !current.isDragged, !current.facts.isChangingFullscreen,
+                   self.modifierDrag?.window != id {
+                    if isCurrent, self.held?.contains(id) != true, !self.cornerParked.contains(id),
+                       liveFacts?.isVisible == true, liveFacts?.isMinimized == false,
+                       liveFacts?.isAppHidden == false,
+                       !self.ringHiddenPIDs.contains(current.pid),
+                       !self.isUnhiding(current.pid, at: self.scheduler.now),
+                       let placement = self.lastRender?.placement(of: id),
+                       placement.isVisible, !placement.isFloating, !placement.isFullscreen {
+                        let observed = CGSize(
+                            width: min(actual.width, live?.width ?? actual.width),
+                            height: min(actual.height, live?.height ?? actual.height)
+                        )
+                        if self.recordMinSize(for: id, observed: observed, requested: frame.size) {
+                            self.scheduleCommit()
+                        }
+                    }
+                    if let live {
+                        if self.ledger.sighted(id, at: live) == .foreign {
+                            self.frameChanged(id)
+                            return
+                        }
+                        if self.ledger.reconcile(id, at: live) {
+                            self.records[id]?.facts.frame = live
+                            self.scheduleCommit()
+                            return
+                        }
+                    }
+                }
+                if isCurrent, settled != frame {
+                    Log.debug("window \(id): asked for \(frame), its app made it \(settled)")
                     self.scheduleCommit()
                 }
             } else {
@@ -130,8 +271,6 @@ extension WindowManager {
             }
         }
     }
-
-    // MARK: Borders and title bars
 
     private func verifyMovedWindows() {
         verification = nil
@@ -148,45 +287,39 @@ extension WindowManager {
     }
 
     private func draw(_ result: RenderResult) {
-        let hasAnyDecorations = !result.borders.isEmpty || !result.titleBars.isEmpty
-            || (usesStages && (!result.stagedBorders.isEmpty || !result.stagedTitleBars.isEmpty))
+        let hasBorders = !result.borders.isEmpty || (usesStages && !result.stagedBorders.isEmpty)
         overlays.pinsToSpaces = usesStages
         var borders: [BorderDrawing] = []
-        var titleBars: [TitleBarDrawing] = []
-        if hasAnyDecorations {
+        if hasBorders {
             let radius: (UInt32) -> CGFloat = { [weak self] window in
                 guard let self, let record = self.records[window] else { return 0 }
                 if let radius = record.cornerRadius { return radius }
-                let radius = record.facts.cornerRadius ?? self.server.cornerRadius(window)
-                record.cornerRadius = radius
-                return radius
+                if let radius = self.server.cornerRadius(window) {
+                    record.cornerRadius = radius
+                    return radius
+                }
+                record.cornerRadiusAttempts += 1
+                if record.cornerRadiusAttempts >= 2 { record.cornerRadius = 12 }
+                return 12
             }
             borders = Drawings.borders(result, theme: theme, radius: radius)
-            titleBars = Drawings.titleBars(result, theme: theme)
-            if usesStages, !result.stagedBorders.isEmpty || !result.stagedTitleBars.isEmpty {
+            if usesStages, !result.stagedBorders.isEmpty {
                 var staged: [UInt32: Bool] = [:]
                 staged.reserveCapacity(result.windows.count)
                 for placement in result.windows {
                     staged[placement.window] = placement.workspace.map { stages.stage[$0] != nil } ?? false
                 }
-                if !result.stagedBorders.isEmpty {
-                    borders += Drawings.stagedBorders(result, theme: theme, radius: radius).filter { staged[$0.window] == true }
-                }
-                if !result.stagedTitleBars.isEmpty {
-                    titleBars += Drawings.stagedTitleBars(result, theme: theme).filter { bar in bar.above.map { staged[$0] == true } ?? false }
-                }
+                borders += Drawings.stagedBorders(result, theme: theme, radius: radius).filter { staged[$0.window] == true }
             }
             for index in borders.indices {
                 if let actual = ledger.settled(borders[index].window) { borders[index].frame = actual }
             }
             borders.removeAll { border in
                 guard let record = records[border.window] else { return false }
-                return record.isDragged || record.facts.isChangingFullscreen
-            }
-            for index in titleBars.indices where titleBars[index].isOnScreen {
-                guard let window = titleBars[index].window, let placement = result.placement(of: window), placement.isVisible,
-                      let actual = actualFrame(of: window) else { continue }
-                titleBars[index] = titleBars[index].fitted(to: actual, from: placement.frame)
+                if record.isDragged || record.facts.isChangingFullscreen { return true }
+                guard !usesSpaces else { return false }
+                let facts = server.facts(border.window) ?? record.facts
+                return facts.isAppHidden || !facts.isVisible
             }
         }
         var restack = false
@@ -197,39 +330,58 @@ extension WindowManager {
         if drawnStacking.count > result.workspaceStacking.count + 32 {
             drawnStacking = drawnStacking.filter { tree.con(id: $0.key) != nil }
         }
-        overlays.show(borders: borders, titleBars: titleBars, font: theme.font, fontSize: theme.fontSize, restack: restack)
+        overlays.show(borders: borders, restack: restack)
         if usesStages { placeOverlays() }
     }
 
-    /// Where a window is when that may not be where the layout has it: where the user has dragged it so far,
-    /// or what its app made of the frame it was asked to take.
-    private func actualFrame(of window: UInt32) -> CGRect? {
+    func actualFrame(of window: UInt32) -> CGRect? {
         if modifierDrag?.window == window { return ledger.requested(window) }
         if let record = records[window], record.isDragged { return record.facts.frame }
         return ledger.settled(window)
     }
 
-    /// Takes a window's border and its own title bar along to where the window is while it is dragged or
-    /// resized, without waiting for a commit.
-    private func decorationsFollow(_ window: UInt32, to frame: CGRect) {
-        overlays.follow(window, to: frame)
-        guard let result = lastRender, let placement = result.placement(of: window), placement.isVisible,
-              let bar = Drawings.titleBars(result, theme: theme).first(where: { $0.window == window }) else { return }
-        overlays.follow(bar.fitted(to: frame, from: placement.frame))
+    func recordMinSize(for id: UInt32, observed: CGSize, requested: CGSize) -> Bool {
+        guard observed.width >= 1, observed.height >= 1 else { return false }
+        let previous = windowMinSizes[id] ?? .zero
+        var next = previous
+        if observed.width > requested.width + 2 {
+            if previous.width == 0 || abs(observed.width - previous.width) > 1 {
+                next.width = observed.width
+            }
+        } else if previous.width > 0, observed.width < previous.width - 2 {
+            next.width = 0
+        }
+        if observed.height > requested.height + 2 {
+            if previous.height == 0 || abs(observed.height - previous.height) > 1 {
+                next.height = observed.height
+            }
+        } else if previous.height > 0, observed.height < previous.height - 2 {
+            next.height = 0
+        }
+        guard next != previous else { return false }
+        windowMinSizes[id] = (next.width > 0 || next.height > 0) ? next : nil
+        return true
     }
 
-    /// How long after a border or title bar window came on screen, or was asked to change Space, its Space is
-    /// read. AppKit puts a window on the display's current Space a moment after it is ordered in (2 to 11 ms
-    /// later, measured on macOS 15.7.7), wherever it was sent in between; before that, where it is says nothing.
+    func relaxMinSize(for id: UInt32, observed size: CGSize) -> Bool {
+        guard size.width >= 1, size.height >= 1, var recorded = windowMinSizes[id] else { return false }
+        var changed = false
+        if recorded.width > 0, size.width < recorded.width - 2 {
+            recorded.width = 0
+            changed = true
+        }
+        if recorded.height > 0, size.height < recorded.height - 2 {
+            recorded.height = 0
+            changed = true
+        }
+        guard changed else { return false }
+        windowMinSizes[id] = (recorded.width > 0 || recorded.height > 0) ? recorded : nil
+        return true
+    }
+
     static let overlaySettle: TimeInterval = 0.05
-    /// How many looks in a row follow borders that are not in place before the heartbeat takes over.
     static let overlayCheckLimit = 6
 
-    /// Keeps every border and title bar on the Space of the window it goes with. Where each one is, is read
-    /// from WindowServer with every sync, like the windows themselves, and one that is somewhere else is
-    /// moved: a request that did not arrive, a window AppKit put back on the current Space, and one that came
-    /// down with a Space that was removed are all put right by the next look. A border left on the Dock's
-    /// Space would show on every workspace that has no window to cover it.
     private func placeOverlays() {
         let windows = overlays.windows
         let up = Set(windows.map(\.id))
@@ -291,19 +443,32 @@ extension WindowManager {
     // MARK: Frames that changed without ring
 
     func frameChanged(_ id: UInt32) {
-        guard isRunning, let record = records[id], let facts = server.facts(id) else { return }
+        guard isRunning, !isPausedForPermission, let record = records[id], let facts = server.facts(id) else { return }
         let frame = facts.frame
         record.facts.frame = frame
         guard record.stage == .managed, !facts.isChangingFullscreen, !isMissionControlActive,
               modifierDrag?.window != id else { return }
-        guard ledger.sighted(id, at: frame) == .foreign else { return }
+        if facts.isVisible, !facts.isMinimized, !facts.isAppHidden, !cornerParked.contains(id),
+           relaxMinSize(for: id, observed: frame.size) {
+            scheduleCommit()
+        }
+        switch ledger.sighted(id, at: frame) {
+        case .expected:
+            if ledger.reconcile(id, at: frame) { scheduleCommit() }
+            return
+        case .inFlight:
+            return
+        case .foreign:
+            break
+        }
+        let wasDragging = dragged.contains(id) || held?.contains(id) == true
         checkHold()
         if held?.contains(id) == true {
-            // The user is dragging or resizing it. Leave it alone until the button is released.
+            clearTrailingReassert(id)
             record.isDragged = true
             dragged.insert(id)
-            decorationsFollow(id, to: frame)
-        } else {
+            overlays.follow(id, to: frame)
+        } else if !wasDragging {
             movedByItself(record, to: frame)
         }
     }
@@ -322,45 +487,90 @@ extension WindowManager {
         var found: Set<UInt32> = []
         for placement in lastRender?.windows ?? [] where placement.isVisible {
             guard let record = records[placement.window], record.stage == .managed else { continue }
-            let reach = record.facts.frame.insetBy(dx: -Self.grabMargin, dy: -Self.grabMargin)
+            let frame = record.facts.frame.isEmpty ? placement.frame : record.facts.frame
+            let reach = frame.insetBy(dx: -Self.grabMargin, dy: -Self.grabMargin)
             if reach.contains(point) { found.insert(placement.window) }
         }
         return found
     }
 
-    /// Brings `held` in line with the button. Whether the button is down is WindowServer's to say, and it is
-    /// asked every time: the event tap's reports of a press and a release are hints like any other, and one
-    /// that never came changes nothing. A press that was not reported is taken to be where the pointer is
-    /// when the button is first found down; a release that was not reported ends the hold all the same, only
-    /// without a place where the window was dropped.
     func checkHold(pressedAt press: CGPoint? = nil, releasedAt release: CGPoint? = nil) {
-        guard server.isLeftMouseDown else {
-            let wasHeld = held != nil
-            held = nil
-            if wasHeld || !dragged.isEmpty { finishDrags(at: release) }
-            return
-        }
         if let press {
-            // A new press. What an earlier one was dragging was let go without a word.
             if !dragged.isEmpty { finishDrags(at: nil) }
             held = grabbable(at: press)
-        } else if held == nil {
+            return
+        }
+        let releasePoint: CGPoint? = release ?? (server.isLeftMouseDown ? nil : server.cursor)
+        if let releasePoint {
+            for id in held ?? [] where !dragged.contains(id) {
+                guard let record = records[id], record.stage == .managed,
+                      let live = server.facts(id)?.frame,
+                      ledger.sighted(id, at: live) == .foreign else { continue }
+                clearTrailingReassert(id)
+                record.isDragged = true
+                dragged.insert(id)
+            }
+            let wasHeld = held != nil
+            held = nil
+            if wasHeld || !dragged.isEmpty { finishDrags(at: releasePoint) }
+            return
+        }
+        if held == nil {
             held = grabbable(at: server.cursor)
         }
     }
 
-    /// An app moved or resized its own window. A floating window may: its new frame goes into the tree. A tiled
-    /// one is put back, unless the app keeps insisting.
+    static let trailingReassertDelay: TimeInterval = 0.25
+
+    func clearTrailingReassert(_ id: UInt32) {
+        trailingReasserts.removeValue(forKey: id)?.cancel()
+        trailingRejected[id] = nil
+    }
+
+    private func canAdoptFloating(_ con: Con, window id: UInt32) -> Bool {
+        con.isInsideFloating && !cornerParked.contains(id)
+            && (usesSpaces || lastRender?.placement(of: id)?.isVisible == true)
+    }
+
     private func movedByItself(_ record: WindowRecord, to frame: CGRect) {
         guard let con = tree.con(window: record.id) else { return }
-        if con.isInsideFloating {
+        if canAdoptFloating(con, window: record.id) {
+            clearTrailingReassert(record.id)
             floatingWindow(con, record, movedTo: frame)
         } else if ledger.reassert(record.id, foreign: frame, now: scheduler.now), let wanted = ledger.requested(record.id) {
+            clearTrailingReassert(record.id)
             Log.debug("window \(record.id) was moved to \(frame) without ring; putting it back at \(wanted)")
             write(wanted, to: record)
         } else {
             Log.debug("window \(record.id) keeps being moved to \(frame) by something else; leaving it there")
+            scheduleCommit()
+            if let rejected = trailingRejected[record.id], FrameLedger.same(rejected, frame) { return }
+            trailingReasserts.removeValue(forKey: record.id)?.cancel()
+            let id = record.id
+            trailingReasserts[id] = scheduler.after(Self.trailingReassertDelay) { [weak self] in
+                self?.runTrailingReassert(id)
+            }
         }
+    }
+
+    private func runTrailingReassert(_ id: UInt32) {
+        trailingReasserts.removeValue(forKey: id)
+        guard isRunning, !isPausedForPermission, !isMissionControlActive,
+              let record = records[id], record.stage == .managed,
+              !record.isDragged, !record.facts.isChangingFullscreen,
+              modifierDrag?.window != id, held?.contains(id) != true,
+              let con = tree.con(window: id), !canAdoptFloating(con, window: id),
+              let live = server.facts(id)?.frame,
+              let wanted = ledger.requested(id) else { return }
+        if FrameLedger.same(live, wanted) {
+            trailingRejected[id] = nil
+            record.facts.frame = live
+            if ledger.reconcile(id, at: live) { scheduleCommit() }
+            return
+        }
+        trailingRejected[id] = live
+        ledger.retry(id, now: scheduler.now)
+        write(wanted, to: record)
     }
 
     private func floatingWindow(_ con: Con, _ record: WindowRecord, movedTo frame: CGRect, adopt: Bool = true) {
@@ -411,7 +621,10 @@ extension WindowManager {
             return
         }
         let reference = ledger.settled(record.id) ?? ledger.requested(record.id) ?? frame
-        if abs(frame.width - reference.width) > 2 || abs(frame.height - reference.height) > 2 {
+        if config.tilingDrag.contains(.titlebar), let point,
+           let output = lastRender?.output(at: point), output.con != con.outputCon?.id {
+            drop(con, at: point)
+        } else if abs(frame.width - reference.width) > 2 || abs(frame.height - reference.height) > 2 {
             treeResizeTiled(con, toWindowFrame: frame)
         } else if config.tilingDrag.contains(.titlebar), let point {
             drop(con, at: point)
@@ -421,18 +634,16 @@ extension WindowManager {
         scheduleCommit()
     }
 
-    /// Moves a tiled container to where it was dropped: beside the window under the pointer, on the side the
-    /// pointer is nearest, or onto the workspace under the pointer when there is no window there.
     private func drop(_ con: Con, at point: CGPoint) {
         guard let result = lastRender else { return }
-        if let placement = result.window(at: point), let target = tree.con(id: placement.con), target !== con,
-           !target.isDescendant(of: con) {
+        if let placement = result.window(at: point), let target = tree.con(id: placement.con),
+           !target.isInsideFloating, target !== con, !target.isDescendant(of: con) {
             let frame = placement.frame
             let x = (point.x - frame.minX) / max(frame.width, 1), y = (point.y - frame.minY) / max(frame.height, 1)
             let side: Direction?
             if x < 0.3 { side = .left } else if x > 0.7 { side = .right } else if y < 0.3 { side = .up } else if y > 0.7 { side = .down } else { side = nil }
             treeDrop(con, onto: target, side: side)
-        } else if result.window(at: point) == nil, let id = result.workspace(at: point), let workspace = tree.con(id: id),
+        } else if let id = result.workspace(at: point), let workspace = tree.con(id: id),
                   workspace !== con.workspace {
             treeDrop(con, onto: workspace, side: nil)
         }
@@ -448,6 +659,7 @@ extension WindowManager {
 
     func modifierDragBegan(_ kind: DragKind, at point: CGPoint) {
         guard let placement = managedWindow(at: point), let record = records[placement.window] else { return }
+        clearTrailingReassert(placement.window)
         let original = server.facts(placement.window)?.frame ?? record.facts.frame
         record.facts.frame = original
         modifierDrag = ModifierDrag(window: placement.window, kind: kind, start: point, original: original)
@@ -458,7 +670,7 @@ extension WindowManager {
     }
 
     func modifierDragMoved(to point: CGPoint) {
-        guard let drag = modifierDrag, let record = records[drag.window], record.stage == .managed else { return }
+        guard !isPausedForPermission, let drag = modifierDrag, let record = records[drag.window], record.stage == .managed else { return }
         var frame = drag.original
         let dx = point.x - drag.start.x, dy = point.y - drag.start.y
         switch drag.kind {
@@ -470,7 +682,7 @@ extension WindowManager {
             frame.size.height = max(frame.height + dy, CGFloat(config.floatingMinimumSize.height))
         }
         if ledger.want(drag.window, frame) { write(frame, to: record) }
-        decorationsFollow(drag.window, to: frame)
+        overlays.follow(drag.window, to: frame)
     }
 
     func modifierDragEnded(at point: CGPoint) {
@@ -501,18 +713,14 @@ extension WindowManager {
     func area(at point: CGPoint) -> PointerArea? {
         guard let result = lastRender, !isMissionControlActive else { return nil }
         switch result.target(at: point) {
-        case .tab:
-            return .titlebar
         case .window(_, let window):
             if let top = server.window(at: point), top != window { return nil }
             return result.placement(of: window)?.frame.contains(point) == true ? .content : .border
         case nil:
-            // Something that is not ring's may be there: the menu bar, the Dock, a panel.
             return server.window(at: point) == nil ? .root : nil
         }
     }
 
-    /// Focus follows the mouse: the window under the pointer gets focus, without being raised.
     func pointerMoved(to point: CGPoint) {
         guard config.focusFollowsMouse, !server.isLeftMouseDown, modifierDrag == nil,
               let placement = managedWindow(at: point), placement.window != lastRender?.focusedWindow,
@@ -521,44 +729,11 @@ extension WindowManager {
         treeActivate(con)
         scheduleCommit()
     }
-
-    // MARK: Title bars
-
-    func handle(_ event: TitleBarEvent) {
-        switch event {
-        case .clicked(let tab, let button):
-            guard button == 1, let con = tree.con(id: tab) else { return }
-            treeActivate(con.focusedLeaf)
-            scheduleCommit()
-        case .scrolled(let bar, let button):
-            // As in i3: the wheel over a title row goes to the previous or next child, without wrapping.
-            guard let con = tree.con(id: bar), let current = con.focusOrder.first(where: { con.nodes.contains($0) }),
-                  let index = con.nodes.firstIndex(where: { $0 === current }) else { return }
-            let next = button == 4 || button == 6 ? index - 1 : index + 1
-            guard con.nodes.indices.contains(next) else { return }
-            treeActivate(con.nodes[next].focusedLeaf)
-            scheduleCommit()
-        case .dropped(let tab, let point):
-            guard config.tilingDrag.contains(.titlebar), let con = tree.con(id: tab), !con.isInsideFloating else { return }
-            drop(con, at: point)
-            scheduleCommit()
-        }
-    }
 }
 
-/// A drag begun with the floating modifier held.
 struct ModifierDrag {
     var window: UInt32
     var kind: DragKind
     var start: CGPoint
     var original: CGRect
-}
-
-extension Con {
-    /// The container focus ends up on inside this one: its most recently focused child, and so on down.
-    var focusedLeaf: Con {
-        var con = self
-        while let next = con.focusOrder.first { con = next }
-        return con
-    }
 }

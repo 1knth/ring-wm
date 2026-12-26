@@ -1,4 +1,5 @@
 import AppKit
+import RingAX
 import RingIPC
 import RingLang
 import RingModel
@@ -41,9 +42,10 @@ struct SavedState: Codable {
     var hints: [UInt32: PlacementHint]
     var agents: [Int32: TimeInterval]
     var mode: String
+    var hiddenPIDs: [Int32]?
 
     init(session: String, tree: TreeSnapshot, stages: Stages, parked: [UInt32: SavedParked], hints: [UInt32: PlacementHint],
-         agents: [Int32: TimeInterval], mode: String) {
+         agents: [Int32: TimeInterval], mode: String, hiddenPIDs: [Int32]? = nil) {
         self.session = session
         self.tree = tree
         self.stages = stages
@@ -51,16 +53,18 @@ struct SavedState: Codable {
         self.hints = hints
         self.agents = agents
         self.mode = mode
+        self.hiddenPIDs = hiddenPIDs
     }
 
     private enum CodingKeys: String, CodingKey {
-        case session, tree, stages, roles, parked, hints, agents, mode
+        case session, tree, stages, roles, parked, hints, agents, mode, hiddenPIDs
     }
 
     /// The saved desktop for a window manager to start from. A kept container that cannot go back into the
     /// tree (it does not hold a window, or one of its ids is in use) leaves its place.
     func desktop(settings: TreeSettings) throws -> RestoredDesktop {
-        var desktop = RestoredDesktop(tree: try restore(tree, settings: settings), stages: stages, hints: hints, agents: agents)
+        var desktop = RestoredDesktop(tree: try restore(tree, settings: settings), stages: stages, hints: hints,
+                                      agents: agents, hiddenPIDs: Set(hiddenPIDs ?? []))
         for (window, saved) in parked {
             guard let rebuilt = try? saved.restored(),
                   [rebuilt.kept.con, rebuilt.kept.top].allSatisfy({ desktop.tree.con(id: $0.id) == nil }),
@@ -89,6 +93,7 @@ struct SavedState: Codable {
         hints = try container.decodeIfPresent([UInt32: PlacementHint].self, forKey: .hints) ?? [:]
         agents = try container.decodeIfPresent([Int32: TimeInterval].self, forKey: .agents) ?? [:]
         mode = try container.decode(String.self, forKey: .mode)
+        hiddenPIDs = try container.decodeIfPresent([Int32].self, forKey: .hiddenPIDs)
         if let stages = try container.decodeIfPresent(Stages.self, forKey: .stages) {
             self.stages = stages
         } else {
@@ -108,6 +113,7 @@ struct SavedState: Codable {
         try container.encode(hints, forKey: .hints)
         try container.encode(agents, forKey: .agents)
         try container.encode(mode, forKey: .mode)
+        try container.encodeIfPresent(hiddenPIDs, forKey: .hiddenPIDs)
     }
 }
 
@@ -123,11 +129,13 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
     private let configPath: String?
     /// Started with `--replace`: a ring that is already running is asked to step aside.
     private let replace: Bool
+    private let noAutostart: Bool
     /// This ring took over from another one, which left its tree and the windows as they were.
     private var tookOver = false
     private var loaded: LoadedConfig
     private let scheduler = MainScheduler()
     private let onboarding = Onboarding()
+    private let updater = Updater()
     private let stateFile = StateFile<SavedState>(name: "state.json")
 
     private var server: SkyLightServer!
@@ -146,6 +154,7 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
     private var signals: [DispatchSourceSignal] = []
     private var pendingSave: ScheduledWork?
     private var tapRetry: ScheduledWork?
+    private var updateCheckTimer: ScheduledWork?
     private var tapWaits = false
     private var runState: StatusSnapshot.RunState = .stopped
     private var startError: String?
@@ -158,17 +167,20 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
     private var tilerCheckedAt: TimeInterval = -.infinity
     private var tilerCheckInFlight = false
 
-    init(configPath: String?, replace: Bool = false) {
+    init(configPath: String?, replace: Bool = false, noAutostart: Bool = false) {
         self.configPath = configPath
         self.replace = replace
+        self.noAutostart = noAutostart
         loaded = ConfigLoader.load(path: configPath)
+        super.init()
+        onboarding.configPath = { [weak self] in self?.loaded.path ?? "" }
     }
 
     /// Runs ring as an app. Does not return.
-    static func launch(configPath: String?, replace: Bool = false) -> Never {
+    static func launch(configPath: String?, replace: Bool = false, noAutostart: Bool = false) -> Never {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
-        let ring = Ring(configPath: configPath, replace: replace)
+        let ring = Ring(configPath: configPath, replace: replace, noAutostart: noAutostart)
         app.delegate = ring
         withExtendedLifetime(ring) { app.run() }
         exit(0)
@@ -178,10 +190,14 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         Log.redirectToFileIfDetached()
         Log.info("ring \(Self.version) starting, config \(loaded.path.isEmpty ? "(built in)" : loaded.path)")
         for problem in loaded.problems { Log.error("config: \(problem)") }
-        onboarding.run { [weak self] in self?.start(initial: true) }
+        onboarding.run(asksAutoSwoosh: loaded.config.hideMethod != .corner) { [weak self] in self?.start(initial: true) }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if onboarding.isVisible {
+            onboarding.focusIfVisible()
+            return true
+        }
         let hasFinishedFirstStart = statusItem != nil
         if hasFinishedFirstStart, runState == .stopped { toggleRunning() }
         return true
@@ -206,6 +222,7 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         accessibility = AXBridge(scheduler: scheduler)
         overlays = OverlayBridge()
         input = InputBridge()
+        input.shouldReenable = { [weak self] in self?.accessibility?.isTrusted ?? false }
 
         // Before the socket: a ring that can be found there can be asked to go.
         watchSignals()
@@ -242,28 +259,34 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         wire()
 
         runState = .running
+        updater.onStateChange = { [weak self] in self?.statusItem?.refresh() }
         if statusItem == nil {
             statusItem = StatusItem(
                 snapshot: { [unowned self] in self.snapshot() },
                 run: { [unowned self] in self.engine.run($0) { _ in } },
                 openBorders: { [unowned self] anchor in self.openBorderCustomizer(from: anchor) },
                 toggleRunning: { [unowned self] in self.toggleRunning() },
+                grantAccess: { [unowned self] in self.onboarding.showPermissionGuide() },
+                showShortcuts: { [unowned self] in self.onboarding.showKeybindsGuide() },
+                updateAction: { [unowned self] in self.performUpdateAction() },
                 quit: { [unowned self] in self.quit() }
             )
         } else {
             statusItem.refresh()
         }
         if !server.start() { Log.warn("WindowServer notifications are not available; windows are found by looking only") }
-        watchdog = WatchdogClient(statePath: stateFile.url.path, stages: wm.stages)
-        wm.start(restored: initial ? restoredState() : nil)
+        if wm.usesSpaces { watchdog = WatchdogClient(statePath: stateFile.url.path, stages: wm.stages) }
+        wm.isPausedForPermission = !accessibility.isTrusted
+        wm.start(restored: restoredState())
         watchdog?.update(stages: wm.stages)
         keepTap()
         watchTheSystem()
         let startAtLogin = loaded.config.startAtLogin
         DispatchQueue.global(qos: .utility).async { applyStartAtLogin(startAtLogin) }
         refreshTilerWarning()
+        scheduleUpdateCheck(after: 10)
 
-        let restarted = !initial || ProcessInfo.processInfo.environment[Self.restartMarker] != nil || tookOver
+        let restarted = !initial || noAutostart || ProcessInfo.processInfo.environment[Self.restartMarker] != nil || tookOver
         unsetenv(Self.restartMarker)
         for entry in loaded.config.exec where entry.always || !restarted { Exec.spawn(entry.command) }
         Log.info("ready: socket \(ipc.path)")
@@ -348,21 +371,38 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
     private func keepTap() {
         tapRetry?.cancel()
         let trusted = accessibility.isTrusted
-        if input.isRunning, !trusted {
-            input.stop()
-            Log.warn("Accessibility was taken away: key bindings are off until it is granted again")
+        if !trusted {
+            let changed = input.isRunning || !wm.isPausedForPermission || !tapWaits
+            if input.isRunning {
+                input.stop()
+                Log.warn("\(AXRegistry.settingName) was taken away: key bindings are off until it is granted again")
+            } else if !tapWaits {
+                Log.warn("key bindings are off until \(AXRegistry.settingName) is granted")
+            }
+            wm.isPausedForPermission = true
             tapWaits = true
-            statusItem?.refresh()
-        } else if !input.isRunning, trusted || !tapWaits {
-            // Without the grant the first try fails, and says so once.
-            if input.start() {
+            if changed {
+                checkedWarnings = nil
+                statusItem?.refresh()
+            }
+        } else {
+            let wasPaused = wm.isPausedForPermission
+            if wasPaused { accessibility.retryFailedObservers() }
+            wm.isPausedForPermission = false
+            if input.isRunning, !input.isEnabled { input.stop() }
+            if !input.isRunning, input.start() {
                 if tapWaits { Log.info("key bindings are on") }
                 tapWaits = false
                 checkedWarnings = nil
                 statusItem?.refresh()
-            } else if !tapWaits {
-                Log.warn("key bindings are off until Accessibility is granted")
+            } else if !input.isRunning, !tapWaits {
+                Log.warn("key bindings are off until \(AXRegistry.settingName) is granted")
                 tapWaits = true
+                checkedWarnings = nil
+                statusItem?.refresh()
+            } else if wasPaused {
+                checkedWarnings = nil
+                statusItem?.refresh()
             }
         }
         tapRetry = scheduler.after(1) { [weak self] in self?.keepTap() }
@@ -382,9 +422,21 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
             self.wm.scheduleSync()
         }
         watch(NSWorkspace.didTerminateApplicationNotification) { [unowned self] _ in self.wm.scheduleSync() }
-        watch(NSWorkspace.didActivateApplicationNotification) { [unowned self] _ in self.wm.scheduleFocusCheck(appLevel: true) }
+        watch(NSWorkspace.didActivateApplicationNotification) { [unowned self] note in
+            if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
+                self.wm.appActivated(app.processIdentifier)
+            } else {
+                self.wm.scheduleFocusCheck(appLevel: true)
+            }
+        }
         watch(NSWorkspace.didHideApplicationNotification) { [unowned self] _ in self.wm.scheduleSync() }
-        watch(NSWorkspace.didUnhideApplicationNotification) { [unowned self] _ in self.wm.scheduleSync() }
+        watch(NSWorkspace.didUnhideApplicationNotification) { [unowned self] note in
+            if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
+                self.wm.appUnhidden(app.processIdentifier)
+            } else {
+                self.wm.scheduleSync()
+            }
+        }
         watch(NSWorkspace.activeSpaceDidChangeNotification) { [unowned self] _ in
             self.wm.handleSpacesChanged()
         }
@@ -479,7 +531,8 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         guard let session = Session.identity(), wm != nil else { return }
         let state = SavedState(session: session, tree: RingRender.snapshot(of: wm.tree), stages: wm.stages,
                                parked: wm.parked.mapValues(SavedParked.init), hints: wm.suspendHints,
-                               agents: wm.agents.mapValues(\.startedAt), mode: input.mode)
+                               agents: wm.agents.mapValues(\.startedAt), mode: input.mode,
+                               hiddenPIDs: wm.ringHiddenPIDs.sorted())
         if synchronous {
             saveQueue.sync { _ = self.stateFile.save(state) }
         } else {
@@ -515,6 +568,8 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         pendingSave = nil
         tapRetry?.cancel()
         tapRetry = nil
+        updateCheckTimer?.cancel()
+        updateCheckTimer = nil
         tapWaits = false
         pendingMode = nil
         unwatchTheSystem()
@@ -574,12 +629,17 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         }
         runState = .stopping
         statusItem?.refresh()
-        saveQueue.sync { self.stateFile.remove() }
+        let trusted = accessibility.isTrusted
+        if trusted {
+            saveQueue.sync { self.stateFile.remove() }
+        } else {
+            save()
+        }
         input.stop()
         overlays.removeAll()
         server.stop()
         ipc.stop()
-        wm.release { [unowned self] in
+        wm.release(restoreFrames: trusted) { [unowned self] in
             self.watchdog?.disarm()
             self.watchdog = nil
             self.accessibility.stop()
@@ -611,6 +671,22 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         leave { exit(0) }
     }
 
+    private func scheduleUpdateCheck(after delay: TimeInterval) {
+        updateCheckTimer?.cancel()
+        updateCheckTimer = scheduler.after(delay) { [weak self] in
+            guard let self else { return }
+            self.updater.checkInBackgroundIfDue()
+            self.scheduleUpdateCheck(after: Updater.checkInterval)
+        }
+    }
+
+    private func performUpdateAction() {
+        updater.handleMenuAction { [weak self] ready in
+            guard let self else { return }
+            self.leave(ready)
+        }
+    }
+
     /// Another ring is taking over (`ring --replace`). The tree goes to disk and the windows stay where they
     /// are, as for a restart; the socket is free for the other one once this is done.
     private func stepAside() {
@@ -624,18 +700,71 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         exit(0)
     }
 
-    /// Starts this same binary again in place. The tree is on disk and the windows stay where they are, so
-    /// nothing on screen moves.
+    static func relaunchArguments(
+        oldPID: pid_t,
+        bundleURL: URL?,
+        executablePath: String,
+        configPath: String?,
+        verbose: Bool
+    ) -> [String] {
+        var forward: [String] = []
+        if let configPath { forward += ["-c", ConfigLoader.absolute(configPath)] }
+        if verbose { forward.append("-V") }
+        forward.append("-a")
+
+        if let resolved = bundleURL?.resolvingSymlinksInPath(), resolved.pathExtension == "app" {
+            let script = """
+                trap '' HUP
+                old_pid="$1"
+                target="$2"
+                shift 2
+                i=0
+                while kill -0 "$old_pid" 2>/dev/null && [ "$i" -lt 100 ]; do
+                  sleep 0.05
+                  i=$((i + 1))
+                done
+                /usr/bin/open -n -g "$target" --args "$@"
+                """
+            return ["-c", script, "ring-restart", String(oldPID), resolved.path] + forward
+        }
+
+        let script = """
+            trap '' HUP
+            old_pid="$1"
+            exe="$2"
+            shift 2
+            i=0
+            while kill -0 "$old_pid" 2>/dev/null && [ "$i" -lt 100 ]; do
+              sleep 0.05
+              i=$((i + 1))
+            done
+            \(restartMarker)=1 exec "$exe" "$@"
+            """
+        return ["-c", script, "ring-restart", String(oldPID), executablePath] + forward
+    }
+
     private func restart() {
         Log.info("restarting")
         handOver(change: "restart")
-        setenv(Self.restartMarker, "1", 1)
-        let path = Bundle.main.executablePath ?? CommandLine.arguments[0]
-        var arguments = CommandLine.arguments.map { strdup($0) }
-        arguments.append(nil)
-        execv(path, arguments)
-        Log.error("restart failed: \(String(cString: strerror(errno)))")
-        exit(1)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = Self.relaunchArguments(
+            oldPID: getpid(),
+            bundleURL: Bundle.main.bundleURL,
+            executablePath: Bundle.main.executablePath ?? CommandLine.arguments[0],
+            configPath: configPath,
+            verbose: Log.verbose
+        )
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+            exit(0)
+        } catch {
+            Log.error("restart failed: \(error.localizedDescription)")
+            exit(1)
+        }
     }
 
     // MARK: The menu bar item
@@ -644,9 +773,9 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         if borderCustomizer == nil {
             borderCustomizer = BorderCustomizer(
                 onApply: { [weak self] updated, previous, updatedLoaded, restoreBorders in
-                    guard let self, self.wm != nil else { return }
+                    guard let self else { return }
                     self.loaded = updatedLoaded
-                    self.wm.applyBorders(updated, previous: previous, loaded: updatedLoaded, restoreBorders: restoreBorders)
+                    self.wm?.applyBorders(updated, previous: previous, loaded: updatedLoaded, restoreBorders: restoreBorders)
                 },
                 onWrite: { path, text in
                     do {
@@ -660,7 +789,7 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
             )
         }
         borderCustomizer?.present(
-            snapshot: BorderCustomizer.Snapshot(loaded: loaded, containerBorders: wm.captureContainerBorders()),
+            snapshot: BorderCustomizer.Snapshot(loaded: loaded, containerBorders: wm?.captureContainerBorders() ?? [:]),
             anchor: anchor
         )
     }
@@ -670,20 +799,24 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         snapshot.runState = runState
         snapshot.configPath = loaded.path
         snapshot.version = Self.version
+        snapshot.updateState = updater.state
         if let startError { snapshot.warnings = [startError] }
         guard runState == .running, let wm else { return snapshot }
         let tree = wm.tree
         let focused = tree.focusedWorkspace
-        for output in tree.outputs {
+        let focusedOutput = tree.focusedOutput
+        for (offset, output) in tree.orderedOutputs.enumerated() {
+            snapshot.outputs.append(.init(index: offset + 1, name: output.name, isFocused: output === focusedOutput))
             for workspace in output.nodes {
                 snapshot.workspaces.append(.init(name: workspace.name, output: output.name,
                                                  isVisible: tree.isVisible(workspace: workspace),
                                                  isFocused: workspace === focused, isUrgent: workspace.urgent))
             }
         }
-        snapshot.focusedOutput = tree.focusedOutput?.name ?? ""
+        snapshot.focusedOutput = focusedOutput?.name ?? ""
         snapshot.mode = input.mode
         snapshot.configErrors = loaded.problems + wm.bindingProblems
+        snapshot.needsAccessibility = !accessibility.isTrusted
         snapshot.warnings = warnings()
         return snapshot
     }
@@ -711,13 +844,28 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
     private func warnings() -> [String] {
         let now = scheduler.now
         if now - tilerCheckedAt >= 10 { refreshTilerWarning() }
-        if let checked = checkedWarnings, now - checked.at < 10 { return checked.warnings }
-        var warnings: [String] = []
-        if !accessibility.isTrusted { warnings.append("Accessibility is not granted: ring cannot move windows") }
-        if !input.isRunning { warnings.append("Key bindings are off until Accessibility is granted") }
-        if input.isSecureInput { warnings.append("A password field has the keyboard: key bindings are off for now") }
-        if let tilers = cachedTilerWarning { warnings.append(tilers) }
-        checkedWarnings = (now, warnings)
+        var warnings: [String]
+        if let checked = checkedWarnings, now - checked.at < 10 {
+            warnings = checked.warnings
+        } else {
+            warnings = []
+            let suffix = AXRegistry.grantsPerApp ? " for all apps" : ""
+            if !accessibility.isTrusted {
+                if AXRegistry.grantsPerApp, AXRegistry.accessLevel() == .perApp {
+                    warnings.append("\(AXRegistry.settingName) is limited to chosen apps")
+                } else {
+                    warnings.append("\(AXRegistry.settingName) is not granted\(suffix)")
+                }
+            } else if !input.isRunning {
+                warnings.append("Key bindings are off: event tap is inactive")
+            }
+            if input.isSecureInput { warnings.append("A password field has the keyboard: key bindings are off for now") }
+            if let tilers = cachedTilerWarning { warnings.append(tilers) }
+            checkedWarnings = (now, warnings)
+        }
+        if wm.hasWindowsOnOtherDesktops {
+            warnings.append(WindowManager.otherDesktopWindowsWarning)
+        }
         return warnings
     }
 
@@ -733,8 +881,17 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
 
     var version: [String: Any] {
         // i3 clients look at these numbers to decide what the window manager can do.
-        ["major": 4, "minor": 23, "patch": 0, "human_readable": "ring \(Self.version) (speaks i3 4.23)",
-         "loaded_config_file_name": loaded.path]
+        let accessLevel = AXRegistry.accessLevel()
+        return [
+            "major": 4, "minor": 23, "patch": 0, "human_readable": "ring \(Self.version) (speaks i3 4.23)",
+            "loaded_config_file_name": loaded.path,
+            "accessibility_granted": accessLevel == .allApps,
+            "accessibility_level": accessLevel.rawValue,
+            "event_tap_running": input.isRunning && input.isEnabled,
+            "secure_input": input.isSecureInput,
+            "hide_method": wm.activeHideMethod,
+            "paused_for_permission": wm.isPausedForPermission,
+        ]
     }
 
     var bindingModes: [String] { loaded.config.modes.map(\.name) }

@@ -8,6 +8,40 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         var containerBorders: [ConID: (BorderStyle, Int)]
     }
 
+    private struct ColorPreset {
+        let name: String
+        let focused: RingLang.Color
+        let unfocused: RingLang.Color
+    }
+
+    private static let presets: [ColorPreset] = [
+        ColorPreset(
+            name: "Teal",
+            focused: RingLang.Color(red: 0x00, green: 0x8c, blue: 0xb4),
+            unfocused: RingLang.Color(red: 0x44, green: 0x44, blue: 0x44)
+        ),
+        ColorPreset(
+            name: "Blue",
+            focused: RingLang.Color(red: 0x0a, green: 0x84, blue: 0xff),
+            unfocused: RingLang.Color(red: 0x3a, green: 0x3a, blue: 0x3c)
+        ),
+        ColorPreset(
+            name: "White",
+            focused: RingLang.Color(red: 0xff, green: 0xff, blue: 0xff),
+            unfocused: RingLang.Color(red: 0x48, green: 0x48, blue: 0x4a)
+        ),
+        ColorPreset(
+            name: "Amber",
+            focused: RingLang.Color(red: 0xff, green: 0x9f, blue: 0x0a),
+            unfocused: RingLang.Color(red: 0x3a, green: 0x3a, blue: 0x3c)
+        ),
+        ColorPreset(
+            name: "Mint",
+            focused: RingLang.Color(red: 0x30, green: 0xd1, blue: 0x58),
+            unfocused: RingLang.Color(red: 0x3a, green: 0x3a, blue: 0x3c)
+        ),
+    ]
+
     private let onApply: (
         _ updated: BorderCustomization,
         _ previous: BorderCustomization,
@@ -27,18 +61,26 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     private var pendingWrite: (path: String, text: String)?
     private var isSyncingControls = false
 
+    private let enableSwitch = NSSwitch()
     private let previewView = BorderPreviewView()
-    private let styleControl = NSSegmentedControl(labels: ["None", "Pixel", "Normal"], trackingMode: .selectOne, target: nil, action: nil)
-    private let widthSlider = NSSlider(value: 2, minValue: 1, maxValue: 12, target: nil, action: nil)
-    private let widthValueLabel = NSTextField(labelWithString: "2 pt")
+    private let tabControl = NSSegmentedControl(labels: ["Basic", "Advanced"], trackingMode: .selectOne, target: nil, action: nil)
+    private let tabContainer = NSView()
+    private let basicCard = InsetCardView()
+    private let advancedCard = InsetCardView()
+
+    private let thicknessControl = NSSegmentedControl(labels: ["1 pt", "2 pt", "3 pt", "4 pt"], trackingMode: .selectOne, target: nil, action: nil)
+    private let thicknessReadout = NSTextField(labelWithString: "")
+    private let thicknessStepper = NSStepper()
+    private var presetButtons: [PresetSwatchButton] = []
+
     private let floatingPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let floatingWidthStepper = NSStepper()
     private let floatingWidthLabel = NSTextField(labelWithString: "2 pt")
 
-    private let focusedWell = NSColorWell(style: .expanded)
-    private let unfocusedWell = NSColorWell(style: .expanded)
-    private let inactiveWell = NSColorWell(style: .expanded)
-    private let indicatorWell = NSColorWell(style: .expanded)
+    private let focusedWell = NSColorWell(style: .minimal)
+    private let unfocusedWell = NSColorWell(style: .minimal)
+    private let inactiveWell = NSColorWell(style: .minimal)
+    private let indicatorWell = NSColorWell(style: .minimal)
     private let focusedHexField = NSTextField()
     private let unfocusedHexField = NSTextField()
     private let inactiveHexField = NSTextField()
@@ -47,8 +89,9 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     private let smartBordersPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let edgeBordersPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let statusLabel = NSTextField(labelWithString: "")
-    private let revertButton = NSButton(title: "Revert", target: nil, action: nil)
+    private let undoButton = NSButton(title: "Undo", target: nil, action: nil)
     private let resetButton = NSButton(title: "Reset", target: nil, action: nil)
+    private let doneButton = NSButton(title: "Done", target: nil, action: nil)
 
     init(
         onApply: @escaping (
@@ -67,11 +110,13 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     func present(snapshot: Snapshot, anchor: NSView?) {
         let panel = ensurePanel()
         if !panel.isVisible {
+            selectTab(0)
             loadSession(snapshot)
             position(panel, relativeTo: anchor)
         }
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
+        panel.makeFirstResponder(nil)
     }
 
     func configReloaded(_ loaded: LoadedConfig, containerBorders: [ConID: (BorderStyle, Int)]) {
@@ -80,13 +125,15 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         loadSession(Snapshot(loaded: loaded, containerBorders: containerBorders))
     }
 
-    func flushAndClose() {
+    @objc func flushAndClose() {
+        panel?.makeFirstResponder(nil)
         flushPendingSave()
         deactivateColorWells()
         panel?.close()
     }
 
     func windowWillClose(_ notification: Notification) {
+        panel?.makeFirstResponder(nil)
         deactivateColorWells()
         flushPendingSave()
     }
@@ -102,6 +149,12 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         }
     }
 
+    private var savedStatusText: String {
+        guard !baselineLoaded.path.isEmpty else { return "Live preview only" }
+        let filename = URL(fileURLWithPath: baselineLoaded.path).lastPathComponent
+        return filename.isEmpty ? "Saved to config" : "Saved to \(filename)"
+    }
+
     private func loadSession(_ snapshot: Snapshot) {
         baselineLoaded = snapshot.loaded
         baseline = BorderCustomization(config: snapshot.loaded.config)
@@ -110,21 +163,25 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         lastTiledWidth = max(1, baseline.defaultBorder.width > 0 ? baseline.defaultBorder.width : 2)
         lastFloatingWidth = max(1, baseline.defaultFloatingBorder.width > 0 ? baseline.defaultFloatingBorder.width : 2)
         syncControls()
-        statusLabel.stringValue = baselineLoaded.path.isEmpty ? "Live preview only" : "Saved to config"
+        statusLabel.stringValue = savedStatusText
     }
 
-    private func ensurePanel() -> CustomizerPanel {
+    func ensurePanel() -> NSPanel {
         if let panel { return panel }
         NSColorPanel.shared.showsAlpha = true
         NSColorPanel.shared.isContinuous = true
 
+        let panelWidth: CGFloat = 368
+        let horizontalPadding: CGFloat = 16
+        let contentWidth = panelWidth - horizontalPadding * 2
+
         let created = CustomizerPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 320, height: 100),
+            contentRect: NSRect(x: 0, y: 0, width: panelWidth, height: 100),
             styleMask: [.titled, .closable, .utilityWindow, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
-        created.title = "Borders"
+        created.title = "Window Borders"
         created.titlebarAppearsTransparent = true
         created.isFloatingPanel = true
         created.hidesOnDeactivate = false
@@ -143,16 +200,23 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         let root = buildContent()
         backdrop.addSubview(root)
         NSLayoutConstraint.activate([
-            root.topAnchor.constraint(equalTo: backdrop.topAnchor, constant: 32),
-            root.leadingAnchor.constraint(equalTo: backdrop.leadingAnchor, constant: 16),
-            root.trailingAnchor.constraint(equalTo: backdrop.trailingAnchor, constant: -16),
+            root.topAnchor.constraint(equalTo: backdrop.topAnchor, constant: 34),
+            root.leadingAnchor.constraint(equalTo: backdrop.leadingAnchor, constant: horizontalPadding),
+            root.trailingAnchor.constraint(equalTo: backdrop.trailingAnchor, constant: -horizontalPadding),
             root.bottomAnchor.constraint(equalTo: backdrop.bottomAnchor, constant: -14),
-            root.widthAnchor.constraint(equalToConstant: 288),
+            root.widthAnchor.constraint(equalToConstant: contentWidth),
         ])
 
         created.contentView = backdrop
         backdrop.layoutSubtreeIfNeeded()
-        created.setContentSize(NSSize(width: 320, height: backdrop.fittingSize.height))
+
+        let tabHeight = ceil(max(basicCard.fittingSize.height, advancedCard.fittingSize.height))
+        tabContainer.heightAnchor.constraint(equalToConstant: tabHeight).isActive = true
+        selectTab(0)
+        syncControls()
+
+        backdrop.layoutSubtreeIfNeeded()
+        created.setContentSize(NSSize(width: panelWidth, height: ceil(backdrop.fittingSize.height)))
         panel = created
         return created
     }
@@ -160,59 +224,93 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     private func buildContent() -> NSStackView {
         configureControls()
 
-        previewView.translatesAutoresizingMaskIntoConstraints = false
-        previewView.heightAnchor.constraint(equalToConstant: 78).isActive = true
+        let titleLabel = NSTextField(labelWithString: "Enable Borders")
+        titleLabel.font = .systemFont(ofSize: 13, weight: .bold)
+        titleLabel.textColor = .labelColor
 
-        let widthRow = sliderRow(slider: widthSlider, readout: widthValueLabel)
+        let badge = ExperimentalBadgeView()
+        let headerSpacer = NSView()
+        headerSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let headerRow = NSStackView(views: [titleLabel, badge, headerSpacer, enableSwitch])
+        headerRow.orientation = .horizontal
+        headerRow.alignment = .centerY
+        headerRow.spacing = 8
+
+        previewView.translatesAutoresizingMaskIntoConstraints = false
+        previewView.heightAnchor.constraint(equalToConstant: 82).isActive = true
+
+        let thicknessControls = NSStackView(views: [thicknessControl, thicknessReadout, thicknessStepper])
+        thicknessControls.orientation = .horizontal
+        thicknessControls.distribution = .fill
+        thicknessControls.alignment = .centerY
+        thicknessControls.spacing = 6
+
+        let presetsStack = NSStackView(views: presetButtons)
+        presetsStack.orientation = .horizontal
+        presetsStack.alignment = .centerY
+        presetsStack.spacing = 8
+        let presetsSpacer = NSView()
+        presetsSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let presetsRow = NSStackView(views: [presetsStack, presetsSpacer])
+        presetsRow.orientation = .horizontal
+        presetsRow.alignment = .centerY
+        presetsRow.spacing = 0
+
+        populateCard(basicCard, rows: [
+            labeledRow("Thickness", thicknessControls),
+            labeledRow("Accent presets", presetsRow),
+            colorRow("Focused", well: focusedWell, hex: focusedHexField),
+            colorRow("Unfocused", well: unfocusedWell, hex: unfocusedHexField),
+        ])
 
         let floatingRow = NSStackView(views: [floatingPopup, floatingWidthLabel, floatingWidthStepper])
         floatingRow.orientation = .horizontal
         floatingRow.distribution = .fill
         floatingRow.alignment = .centerY
         floatingRow.spacing = 6
-        floatingPopup.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        let colorsHeading = NSTextField(labelWithString: "Colors")
-        colorsHeading.font = .systemFont(ofSize: 11, weight: .semibold)
-        colorsHeading.textColor = .secondaryLabelColor
-
-        let colorRows = NSStackView(views: [
-            colorsHeading,
-            colorRow("Focused", well: focusedWell, hex: focusedHexField),
-            colorRow("Unfocused", well: unfocusedWell, hex: unfocusedHexField),
-            colorRow("Inactive", well: inactiveWell, hex: inactiveHexField),
-            colorRow("Split Edge", well: indicatorWell, hex: indicatorHexField),
+        populateCard(advancedCard, rows: [
+            labeledRow("Floating windows", floatingRow),
+            labeledRow("Single window", smartBordersPopup),
+            labeledRow("Screen edges", edgeBordersPopup),
+            colorRow("Inactive split", well: inactiveWell, hex: inactiveHexField),
+            colorRow("Next split edge", well: indicatorWell, hex: indicatorHexField),
         ])
-        colorRows.orientation = .vertical
-        colorRows.alignment = .leading
-        colorRows.spacing = 8
-        for view in colorRows.arrangedSubviews {
-            view.widthAnchor.constraint(equalTo: colorRows.widthAnchor).isActive = true
-        }
 
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let footer = NSStackView(views: [statusLabel, spacer, revertButton, resetButton])
+        tabContainer.translatesAutoresizingMaskIntoConstraints = false
+        basicCard.translatesAutoresizingMaskIntoConstraints = false
+        advancedCard.translatesAutoresizingMaskIntoConstraints = false
+        tabContainer.addSubview(basicCard)
+        tabContainer.addSubview(advancedCard)
+        NSLayoutConstraint.activate([
+            basicCard.topAnchor.constraint(equalTo: tabContainer.topAnchor),
+            basicCard.leadingAnchor.constraint(equalTo: tabContainer.leadingAnchor),
+            basicCard.trailingAnchor.constraint(equalTo: tabContainer.trailingAnchor),
+            basicCard.bottomAnchor.constraint(lessThanOrEqualTo: tabContainer.bottomAnchor),
+
+            advancedCard.topAnchor.constraint(equalTo: tabContainer.topAnchor),
+            advancedCard.leadingAnchor.constraint(equalTo: tabContainer.leadingAnchor),
+            advancedCard.trailingAnchor.constraint(equalTo: tabContainer.trailingAnchor),
+            advancedCard.bottomAnchor.constraint(lessThanOrEqualTo: tabContainer.bottomAnchor),
+        ])
+
+        let footerSpacer = NSView()
+        footerSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let footer = NSStackView(views: [statusLabel, footerSpacer, undoButton, resetButton, doneButton])
         footer.orientation = .horizontal
         footer.alignment = .centerY
         footer.spacing = 6
 
         let stack = NSStackView(views: [
+            headerRow,
             previewView,
-            labeledRow("Style", styleControl),
-            labeledRow("Width", widthRow),
-            labeledRow("Floating", floatingRow),
-            separator(),
-            colorRows,
-            separator(),
-            labeledRow("Single Window", smartBordersPopup),
-            labeledRow("Screen Edges", edgeBordersPopup),
-            separator(),
+            tabControl,
+            tabContainer,
             footer,
         ])
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 10
+        stack.spacing = 12
         stack.translatesAutoresizingMaskIntoConstraints = false
         for view in stack.arrangedSubviews {
             view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
@@ -220,40 +318,99 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         return stack
     }
 
+    private func populateCard(_ card: InsetCardView, rows: [NSView]) {
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 0
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        for (index, row) in rows.enumerated() {
+            if index > 0 {
+                let divider = CardDividerView()
+                stack.addArrangedSubview(divider)
+                divider.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+            }
+            let wrapper = NSView()
+            wrapper.translatesAutoresizingMaskIntoConstraints = false
+            row.translatesAutoresizingMaskIntoConstraints = false
+            wrapper.addSubview(row)
+            NSLayoutConstraint.activate([
+                row.topAnchor.constraint(equalTo: wrapper.topAnchor, constant: 7),
+                row.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor, constant: -7),
+                row.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor, constant: 12),
+                row.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor, constant: -12),
+                wrapper.heightAnchor.constraint(greaterThanOrEqualToConstant: 36),
+            ])
+            stack.addArrangedSubview(wrapper)
+            wrapper.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        }
+
+        card.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: card.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+        ])
+    }
+
     private func configureControls() {
-        styleControl.segmentStyle = .rounded
-        styleControl.controlSize = .small
-        styleControl.segmentDistribution = .fillEqually
-        styleControl.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        styleControl.target = self
-        styleControl.action = #selector(styleChanged)
+        enableSwitch.controlSize = .small
+        enableSwitch.target = self
+        enableSwitch.action = #selector(enableSwitchChanged)
 
-        widthSlider.controlSize = .small
-        widthSlider.isContinuous = true
-        widthSlider.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        widthSlider.target = self
-        widthSlider.action = #selector(widthChanged)
+        tabControl.segmentStyle = .rounded
+        tabControl.controlSize = .regular
+        tabControl.segmentDistribution = .fillEqually
+        tabControl.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        tabControl.target = self
+        tabControl.action = #selector(tabChanged)
 
-        for label in [widthValueLabel, floatingWidthLabel] {
+        thicknessControl.segmentStyle = .rounded
+        thicknessControl.controlSize = .small
+        thicknessControl.segmentDistribution = .fillEqually
+        thicknessControl.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        thicknessControl.target = self
+        thicknessControl.action = #selector(thicknessSegmentChanged)
+
+        for label in [thicknessReadout, floatingWidthLabel] {
             label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
             label.textColor = .secondaryLabelColor
             label.alignment = .right
+            label.setContentCompressionResistancePriority(.required, for: .horizontal)
         }
-        widthValueLabel.widthAnchor.constraint(equalToConstant: 36).isActive = true
+        thicknessReadout.widthAnchor.constraint(equalToConstant: 32).isActive = true
         floatingWidthLabel.widthAnchor.constraint(equalToConstant: 32).isActive = true
 
+        for (stepper, action) in [
+            (thicknessStepper, #selector(thicknessStepperChanged)),
+            (floatingWidthStepper, #selector(floatingWidthChanged)),
+        ] {
+            stepper.controlSize = .small
+            stepper.minValue = 1
+            stepper.maxValue = 12
+            stepper.increment = 1
+            stepper.valueWraps = false
+            stepper.target = self
+            stepper.action = action
+        }
+
+        presetButtons = Self.presets.enumerated().map { index, preset in
+            let button = PresetSwatchButton(swatchColor: preset.focused.nsColor)
+            button.tag = index
+            button.toolTip = preset.name
+            button.setAccessibilityLabel(preset.name)
+            button.target = self
+            button.action = #selector(presetClicked(_:))
+            return button
+        }
+
         floatingPopup.controlSize = .small
-        floatingPopup.addItems(withTitles: ["Match Tiled", "None", "Pixel", "Normal"])
+        floatingPopup.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        floatingPopup.addItems(withTitles: ["Match Tiled", "Off", "Custom Width"])
         floatingPopup.target = self
         floatingPopup.action = #selector(floatingStyleChanged)
-
-        floatingWidthStepper.controlSize = .small
-        floatingWidthStepper.minValue = 0
-        floatingWidthStepper.maxValue = 12
-        floatingWidthStepper.increment = 1
-        floatingWidthStepper.valueWraps = false
-        floatingWidthStepper.target = self
-        floatingWidthStepper.action = #selector(floatingWidthChanged)
 
         for (well, action) in [
             (focusedWell, #selector(focusedColorChanged)),
@@ -296,20 +453,26 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         statusLabel.font = .systemFont(ofSize: 11)
         statusLabel.textColor = .secondaryLabelColor
         statusLabel.lineBreakMode = .byTruncatingTail
+        statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        for (button, action) in [(revertButton, #selector(revertClicked)), (resetButton, #selector(resetClicked))] {
+        for (button, action) in [
+            (undoButton, #selector(undoClicked)),
+            (resetButton, #selector(resetClicked)),
+            (doneButton, #selector(flushAndClose)),
+        ] {
             button.bezelStyle = .push
             button.controlSize = .small
             button.target = self
             button.action = action
         }
+        doneButton.bezelColor = .controlAccentColor
     }
 
     private func labeledRow(_ title: String, _ control: NSView) -> NSStackView {
         let label = NSTextField(labelWithString: title)
         label.font = .systemFont(ofSize: 12)
         label.textColor = .labelColor
-        label.widthAnchor.constraint(equalToConstant: 90).isActive = true
+        label.widthAnchor.constraint(equalToConstant: 104).isActive = true
         control.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let row = NSStackView(views: [label, control])
         row.orientation = .horizontal
@@ -319,19 +482,10 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         return row
     }
 
-    private func sliderRow(slider: NSSlider, readout: NSTextField) -> NSStackView {
-        let row = NSStackView(views: [slider, readout])
-        row.orientation = .horizontal
-        row.distribution = .fill
-        row.alignment = .centerY
-        row.spacing = 6
-        return row
-    }
-
     private func colorRow(_ title: String, well: NSColorWell, hex: NSTextField) -> NSStackView {
         well.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            well.widthAnchor.constraint(equalToConstant: 66),
+            well.widthAnchor.constraint(equalToConstant: 48),
             well.heightAnchor.constraint(equalToConstant: 22),
         ])
         hex.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -343,10 +497,11 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         return labeledRow(title, controls)
     }
 
-    private func separator() -> NSBox {
-        let box = NSBox()
-        box.boxType = .separator
-        return box
+    private func selectTab(_ index: Int) {
+        tabControl.selectedSegment = index
+        let showAdvanced = index == 1
+        basicCard.isHidden = showAdvanced
+        advancedCard.isHidden = !showAdvanced
     }
 
     private func position(_ panel: NSPanel, relativeTo anchor: NSView?) {
@@ -368,27 +523,34 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         panel.setFrameOrigin(NSPoint(x: x.rounded(), y: y.rounded()))
     }
 
+    private var isBordersEnabled: Bool {
+        current.defaultBorder.style != .none || current.defaultFloatingBorder.style != .none
+    }
+
     private func syncControls() {
         isSyncingControls = true
         defer { isSyncingControls = false }
 
-        switch current.defaultBorder.style {
-        case .none: styleControl.selectedSegment = 0
-        case .pixel: styleControl.selectedSegment = 1
-        case .normal: styleControl.selectedSegment = 2
-        }
+        let isEnabled = isBordersEnabled
+        enableSwitch.state = isEnabled ? .on : .off
 
-        let hasWidth = current.defaultBorder.style != .none
-        let maxWidth = max(12, current.defaultBorder.width)
-        widthSlider.minValue = current.defaultBorder.style == .normal ? 0 : 1
-        widthSlider.maxValue = Double(maxWidth)
-        widthSlider.isEnabled = hasWidth
-        if hasWidth {
-            widthSlider.doubleValue = Double(min(max(current.defaultBorder.width, Int(widthSlider.minValue)), maxWidth))
-            widthValueLabel.stringValue = "\(current.defaultBorder.width) pt"
+        let displayedWidth = current.defaultBorder.style != .none ? max(1, current.defaultBorder.width) : lastTiledWidth
+        if (1...4).contains(displayedWidth) {
+            thicknessControl.selectedSegment = displayedWidth - 1
+            thicknessReadout.isHidden = true
         } else {
-            widthSlider.doubleValue = Double(min(max(lastTiledWidth, 1), maxWidth))
-            widthValueLabel.stringValue = "—"
+            thicknessControl.selectedSegment = -1
+            thicknessReadout.stringValue = "\(displayedWidth) pt"
+            thicknessReadout.isHidden = false
+        }
+        let maxTiledWidth = max(12, displayedWidth)
+        thicknessStepper.maxValue = Double(maxTiledWidth)
+        thicknessStepper.doubleValue = Double(displayedWidth)
+
+        for (index, button) in presetButtons.enumerated() {
+            button.state = current.focused.childBorder == Self.presets[index].focused ? .on : .off
+            button.isEnabled = isEnabled
+            button.needsDisplay = true
         }
 
         let matchesTiled = current.defaultFloatingBorder == current.defaultBorder
@@ -397,16 +559,16 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         } else {
             switch current.defaultFloatingBorder.style {
             case .none: floatingPopup.selectItem(at: 1)
-            case .pixel: floatingPopup.selectItem(at: 2)
-            case .normal: floatingPopup.selectItem(at: 3)
+            case .pixel, .normal: floatingPopup.selectItem(at: 2)
             }
         }
         let showFloatingWidth = !matchesTiled && current.defaultFloatingBorder.style != .none
         floatingWidthLabel.isHidden = !showFloatingWidth
         floatingWidthStepper.isHidden = !showFloatingWidth
         if showFloatingWidth {
-            floatingWidthStepper.minValue = current.defaultFloatingBorder.style == .normal ? 0 : 1
-            floatingWidthStepper.doubleValue = Double(min(max(current.defaultFloatingBorder.width, Int(floatingWidthStepper.minValue)), 12))
+            let maxFloatingWidth = max(12, current.defaultFloatingBorder.width)
+            floatingWidthStepper.maxValue = Double(maxFloatingWidth)
+            floatingWidthStepper.doubleValue = Double(min(max(current.defaultFloatingBorder.width, 1), maxFloatingWidth))
             floatingWidthLabel.stringValue = "\(current.defaultFloatingBorder.width) pt"
         }
 
@@ -442,8 +604,30 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         case .both: edgeBordersPopup.selectItem(at: 3)
         }
 
+        let cardAlpha: CGFloat = isEnabled ? 1 : 0.45
+        basicCard.alphaValue = cardAlpha
+        advancedCard.alphaValue = cardAlpha
+        for control: NSControl in [
+            thicknessControl,
+            thicknessStepper,
+            focusedWell,
+            unfocusedWell,
+            focusedHexField,
+            unfocusedHexField,
+            floatingPopup,
+            floatingWidthStepper,
+            smartBordersPopup,
+            edgeBordersPopup,
+            inactiveWell,
+            indicatorWell,
+            inactiveHexField,
+            indicatorHexField,
+        ] {
+            control.isEnabled = isEnabled
+        }
+
         previewView.customization = current
-        revertButton.isEnabled = current != baseline
+        undoButton.isEnabled = current != baseline
         resetButton.isEnabled = current != BorderCustomization.defaults
     }
 
@@ -463,7 +647,7 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         }
         syncControls()
 
-        let patchedText = BorderConfigPatcher.patch(baselineLoaded.text, from: baseline, to: current)
+        let patchedText = BorderConfigPatcher.patch(baselineLoaded.text, path: baselineLoaded.path, from: baseline, to: current)
         var updatedLoaded = baselineLoaded
         updatedLoaded.text = patchedText
         updatedLoaded.config = current.applied(to: baselineLoaded.config)
@@ -501,7 +685,7 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         guard let write = pendingWrite else { return }
         pendingWrite = nil
         let saved = onWrite(write.path, write.text)
-        statusLabel.stringValue = saved ? "Saved to config" : "Could not save config"
+        statusLabel.stringValue = saved ? savedStatusText : "Could not save"
     }
 
     private func applyHexInput(from field: NSTextField) {
@@ -525,6 +709,66 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         } else {
             return
         }
+        if next == current {
+            syncControls()
+        } else {
+            applyChange(next)
+        }
+    }
+
+    private func setTiledWidth(_ width: Int) {
+        guard width != current.defaultBorder.width || current.defaultBorder.style == .none else { return }
+        var next = current
+        let floatingMatched = current.defaultFloatingBorder == current.defaultBorder
+        if next.defaultBorder.style == .none { next.defaultBorder.style = .pixel }
+        next.defaultBorder.width = width
+        if floatingMatched { next.defaultFloatingBorder = next.defaultBorder }
+        applyChange(next)
+    }
+
+    @objc private func enableSwitchChanged() {
+        guard !isSyncingControls else { return }
+        var next = current
+        if enableSwitch.state == .on {
+            let width = current.defaultBorder.width > 0 ? current.defaultBorder.width : lastTiledWidth
+            next.defaultBorder = BorderSetting(style: .pixel, width: max(1, width))
+            if current.defaultFloatingBorder == current.defaultBorder {
+                next.defaultFloatingBorder = next.defaultBorder
+            }
+        } else {
+            deactivateColorWells()
+            next.defaultBorder = BorderSetting(style: .none, width: 0)
+            next.defaultFloatingBorder = BorderSetting(style: .none, width: 0)
+        }
+        applyChange(next)
+    }
+
+    @objc private func tabChanged() {
+        selectTab(tabControl.selectedSegment)
+    }
+
+    @objc private func thicknessSegmentChanged() {
+        guard !isSyncingControls, isBordersEnabled else { return }
+        let selected = thicknessControl.selectedSegment
+        guard (0..<4).contains(selected) else { return }
+        setTiledWidth(selected + 1)
+    }
+
+    @objc private func thicknessStepperChanged() {
+        guard !isSyncingControls, isBordersEnabled else { return }
+        setTiledWidth(max(1, Int(thicknessStepper.doubleValue.rounded())))
+    }
+
+    @objc private func presetClicked(_ sender: NSButton) {
+        guard !isSyncingControls,
+              isBordersEnabled,
+              Self.presets.indices.contains(sender.tag)
+        else { return }
+        let preset = Self.presets[sender.tag]
+        var next = current
+        next.focused.childBorder = preset.focused
+        next.unfocused.childBorder = preset.unfocused
+        next.unfocused.indicator = preset.unfocused
         applyChange(next)
     }
 
@@ -533,69 +777,39 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         applyHexInput(from: sender)
     }
 
-    @objc private func styleChanged() {
-        guard !isSyncingControls else { return }
-        var next = current
-        let floatingMatched = current.defaultFloatingBorder == current.defaultBorder
-        switch styleControl.selectedSegment {
-        case 0:
-            next.defaultBorder = BorderSetting(style: .none, width: 0)
-        case 1:
-            let width = current.defaultBorder.width > 0 ? current.defaultBorder.width : lastTiledWidth
-            next.defaultBorder = BorderSetting(style: .pixel, width: max(1, width))
-        default:
-            let width = current.defaultBorder.style == .none ? lastTiledWidth : current.defaultBorder.width
-            next.defaultBorder = BorderSetting(style: .normal, width: max(0, width))
-        }
-        if floatingMatched { next.defaultFloatingBorder = next.defaultBorder }
-        applyChange(next)
-    }
-
-    @objc private func widthChanged() {
-        guard !isSyncingControls, current.defaultBorder.style != .none else { return }
-        let width = Int(widthSlider.doubleValue.rounded())
-        guard width != current.defaultBorder.width else { return }
-        var next = current
-        let floatingMatched = current.defaultFloatingBorder == current.defaultBorder
-        next.defaultBorder.width = width
-        if floatingMatched { next.defaultFloatingBorder = next.defaultBorder }
-        applyChange(next)
-    }
-
     @objc private func floatingStyleChanged() {
-        guard !isSyncingControls else { return }
+        guard !isSyncingControls, isBordersEnabled else { return }
         var next = current
         switch floatingPopup.indexOfSelectedItem {
         case 0:
             next.defaultFloatingBorder = next.defaultBorder
         case 1:
             next.defaultFloatingBorder = BorderSetting(style: .none, width: 0)
-        case 2:
+        default:
             let width = current.defaultFloatingBorder.width > 0 ? current.defaultFloatingBorder.width : lastFloatingWidth
             next.defaultFloatingBorder = BorderSetting(style: .pixel, width: max(1, width))
-        default:
-            let width = current.defaultFloatingBorder.style == .none ? lastFloatingWidth : current.defaultFloatingBorder.width
-            next.defaultFloatingBorder = BorderSetting(style: .normal, width: max(0, width))
         }
         applyChange(next)
     }
 
     @objc private func floatingWidthChanged() {
-        guard !isSyncingControls, current.defaultFloatingBorder.style != .none else { return }
+        guard !isSyncingControls,
+              current.defaultFloatingBorder.style != .none
+        else { return }
         var next = current
-        next.defaultFloatingBorder.width = Int(floatingWidthStepper.doubleValue.rounded())
+        next.defaultFloatingBorder.width = max(1, Int(floatingWidthStepper.doubleValue.rounded()))
         applyChange(next)
     }
 
     @objc private func focusedColorChanged() {
-        guard !isSyncingControls else { return }
+        guard !isSyncingControls, isBordersEnabled else { return }
         var next = current
         next.focused.childBorder = ringColor(focusedWell.color)
         applyChange(next)
     }
 
     @objc private func unfocusedColorChanged() {
-        guard !isSyncingControls else { return }
+        guard !isSyncingControls, isBordersEnabled else { return }
         let color = ringColor(unfocusedWell.color)
         var next = current
         next.unfocused.childBorder = color
@@ -604,7 +818,7 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     }
 
     @objc private func inactiveColorChanged() {
-        guard !isSyncingControls else { return }
+        guard !isSyncingControls, isBordersEnabled else { return }
         let color = ringColor(inactiveWell.color)
         var next = current
         next.focusedInactive.childBorder = color
@@ -613,14 +827,14 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     }
 
     @objc private func indicatorColorChanged() {
-        guard !isSyncingControls else { return }
+        guard !isSyncingControls, isBordersEnabled else { return }
         var next = current
         next.focused.indicator = ringColor(indicatorWell.color)
         applyChange(next)
     }
 
     @objc private func smartBordersChanged() {
-        guard !isSyncingControls else { return }
+        guard !isSyncingControls, isBordersEnabled else { return }
         var next = current
         switch smartBordersPopup.indexOfSelectedItem {
         case 1: next.smartBorders = .on
@@ -634,7 +848,7 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     }
 
     @objc private func edgeBordersChanged() {
-        guard !isSyncingControls else { return }
+        guard !isSyncingControls, isBordersEnabled else { return }
         var next = current
         switch edgeBordersPopup.indexOfSelectedItem {
         case 1: next.hideEdgeBorders = .vertical
@@ -645,7 +859,7 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         applyChange(next)
     }
 
-    @objc private func revertClicked() {
+    @objc private func undoClicked() {
         applyChange(baseline, immediateWrite: true, restoreBorders: savedContainerBorders)
     }
 
@@ -681,6 +895,144 @@ private extension RingLang.Color {
             blue: CGFloat(blue) / 255,
             alpha: CGFloat(alpha) / 255
         )
+    }
+}
+
+private final class ExperimentalBadgeView: NSView {
+    override var wantsUpdateLayer: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+
+        let label = NSTextField(labelWithString: "Experimental")
+        label.font = .systemFont(ofSize: 10, weight: .semibold)
+        label.textColor = .systemYellow
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+        NSLayoutConstraint.activate([
+            label.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 7),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -7),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError()
+    }
+
+    override func layout() {
+        super.layout()
+        layer?.cornerRadius = bounds.height / 2
+    }
+
+    override func updateLayer() {
+        guard let layer else { return }
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer.backgroundColor = NSColor.systemYellow.withAlphaComponent(0.16).cgColor
+            layer.borderColor = NSColor.systemYellow.withAlphaComponent(0.4).cgColor
+            layer.borderWidth = 1
+        }
+    }
+}
+
+private final class InsetCardView: NSView {
+    override var wantsUpdateLayer: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError()
+    }
+
+    override func updateLayer() {
+        guard let layer else { return }
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        layer.cornerRadius = 8
+        layer.borderWidth = 1
+        if isDark {
+            layer.backgroundColor = NSColor.white.withAlphaComponent(0.045).cgColor
+            layer.borderColor = NSColor.white.withAlphaComponent(0.10).cgColor
+        } else {
+            layer.backgroundColor = NSColor.white.withAlphaComponent(0.6).cgColor
+            layer.borderColor = NSColor.black.withAlphaComponent(0.10).cgColor
+        }
+    }
+}
+
+private final class CardDividerView: NSView {
+    override var wantsUpdateLayer: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        translatesAutoresizingMaskIntoConstraints = false
+        heightAnchor.constraint(equalToConstant: 1).isActive = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError()
+    }
+
+    override func updateLayer() {
+        guard let layer else { return }
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer.backgroundColor = NSColor.separatorColor.withAlphaComponent(0.55).cgColor
+        }
+    }
+}
+
+private final class PresetSwatchButton: NSButton {
+    let swatchColor: NSColor
+
+    init(swatchColor: NSColor) {
+        self.swatchColor = swatchColor
+        super.init(frame: NSRect(x: 0, y: 0, width: 24, height: 24))
+        setButtonType(.momentaryPushIn)
+        isBordered = false
+        title = ""
+        translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            widthAnchor.constraint(equalToConstant: 24),
+            heightAnchor.constraint(equalToConstant: 24),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        let swatchRect = bounds.insetBy(dx: 4, dy: 4)
+
+        context.saveGState()
+        context.setFillColor(swatchColor.cgColor)
+        context.fillEllipse(in: swatchRect)
+
+        context.setStrokeColor(NSColor.labelColor.withAlphaComponent(0.24).cgColor)
+        context.setLineWidth(1)
+        context.strokeEllipse(in: swatchRect.insetBy(dx: 0.5, dy: 0.5))
+
+        if state == .on {
+            context.setStrokeColor(NSColor.controlAccentColor.cgColor)
+            context.setLineWidth(2)
+            context.strokeEllipse(in: bounds.insetBy(dx: 1.5, dy: 1.5))
+        }
+        context.restoreGState()
     }
 }
 
@@ -735,14 +1087,13 @@ private final class BorderPreviewView: NSView {
         context.addPath(canvasPath)
         context.clip()
 
-        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let topColor = isDark
-            ? NSColor(srgbRed: 0.14, green: 0.16, blue: 0.21, alpha: 1).cgColor
-            : NSColor(srgbRed: 0.87, green: 0.90, blue: 0.94, alpha: 1).cgColor
-        let bottomColor = isDark
-            ? NSColor(srgbRed: 0.10, green: 0.12, blue: 0.16, alpha: 1).cgColor
-            : NSColor(srgbRed: 0.80, green: 0.84, blue: 0.90, alpha: 1).cgColor
-        if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: [topColor, bottomColor] as CFArray, locations: [0, 1]) {
+        let topColor = NSColor(srgbRed: 0.14, green: 0.16, blue: 0.21, alpha: 1).cgColor
+        let bottomColor = NSColor(srgbRed: 0.10, green: 0.12, blue: 0.16, alpha: 1).cgColor
+        if let gradient = CGGradient(
+            colorsSpace: CGColorSpaceCreateDeviceRGB(),
+            colors: [topColor, bottomColor] as CFArray,
+            locations: [0, 1]
+        ) {
             context.drawLinearGradient(
                 gradient,
                 start: CGPoint(x: bounds.midX, y: 0),
@@ -765,8 +1116,7 @@ private final class BorderPreviewView: NSView {
             colors: customization.focused,
             indicatorRight: true,
             outerLeft: true,
-            outerRight: false,
-            isDark: isDark
+            outerRight: false
         )
         drawWindow(
             in: context,
@@ -775,9 +1125,33 @@ private final class BorderPreviewView: NSView {
             colors: customization.unfocused,
             indicatorRight: false,
             outerLeft: false,
-            outerRight: true,
-            isDark: isDark
+            outerRight: true
         )
+
+        if customization.defaultBorder.style == .none && customization.defaultFloatingBorder.style == .none {
+            context.setFillColor(NSColor.black.withAlphaComponent(0.42).cgColor)
+            context.fill(bounds)
+
+            let pillWidth: CGFloat = 112
+            let pillHeight: CGFloat = 22
+            let pillRect = CGRect(
+                x: (bounds.width - pillWidth) / 2,
+                y: (bounds.height - pillHeight) / 2,
+                width: pillWidth,
+                height: pillHeight
+            )
+            let pillPath = CGPath(roundedRect: pillRect, cornerWidth: pillHeight / 2, cornerHeight: pillHeight / 2, transform: nil)
+            context.setFillColor(NSColor(srgbRed: 0.10, green: 0.11, blue: 0.14, alpha: 0.85).cgColor)
+            context.addPath(pillPath)
+            context.fillPath()
+            context.setStrokeColor(NSColor.white.withAlphaComponent(0.18).cgColor)
+            context.setLineWidth(1)
+            context.addPath(pillPath)
+            context.strokePath()
+
+            let labelRect = CGRect(x: pillRect.minX, y: pillRect.minY + 4, width: pillRect.width, height: 14)
+            drawText("Borders are off", in: labelRect, color: NSColor.white.withAlphaComponent(0.9), size: 11, weight: .medium)
+        }
         context.restoreGState()
 
         context.setStrokeColor(NSColor.separatorColor.withAlphaComponent(0.55).cgColor)
@@ -793,8 +1167,7 @@ private final class BorderPreviewView: NSView {
         colors: ColorClass,
         indicatorRight: Bool,
         outerLeft: Bool,
-        outerRight: Bool,
-        isDark: Bool
+        outerRight: Bool
     ) {
         let style = customization.defaultBorder.style
         let baseWidth = style == .none ? 0 : min(CGFloat(max(0, customization.defaultBorder.width)), 8)
@@ -802,7 +1175,7 @@ private final class BorderPreviewView: NSView {
         let hideHorizontal = hideEdges == .horizontal || hideEdges == .both
         let hideVertical = hideEdges == .vertical || hideEdges == .both
 
-        let topWidth = (style == .normal || hideHorizontal) ? 0 : baseWidth
+        let topWidth = hideHorizontal ? 0 : baseWidth
         let bottomWidth = hideHorizontal ? 0 : baseWidth
         let leftWidth = (hideVertical && outerLeft) ? 0 : baseWidth
         let rightWidth = (hideVertical && outerRight) ? 0 : baseWidth
@@ -841,52 +1214,33 @@ private final class BorderPreviewView: NSView {
         context.addPath(innerPath)
         context.clip()
 
-        let fill = isDark
-            ? NSColor(srgbRed: 0.21, green: 0.22, blue: 0.25, alpha: 1).cgColor
-            : NSColor(srgbRed: 0.98, green: 0.98, blue: 0.99, alpha: 1).cgColor
-        context.setFillColor(fill)
+        context.setFillColor(NSColor(srgbRed: 0.21, green: 0.22, blue: 0.25, alpha: 1).cgColor)
         context.fill(innerRect)
 
-        if style == .normal {
-            let titleRect = CGRect(x: innerRect.minX, y: innerRect.minY, width: innerRect.width, height: 14)
-            context.setFillColor(colors.background.cgColor)
-            context.fill(titleRect)
-            context.setStrokeColor(colors.border.cgColor)
-            context.setLineWidth(1)
-            context.stroke(titleRect.insetBy(dx: 0.5, dy: 0.5))
-            drawText(title, in: titleRect.insetBy(dx: 5, dy: 1), color: colors.text.nsColor, size: 8.5, weight: .medium)
-
-            let barColor = (isDark ? NSColor.white : NSColor.black).withAlphaComponent(0.10).cgColor
-            context.setFillColor(barColor)
-            let lineY = titleRect.maxY + 8
-            context.fill(CGRect(x: innerRect.minX + 8, y: lineY, width: max(0, innerRect.width * 0.58), height: 4))
-            context.fill(CGRect(x: innerRect.minX + 8, y: lineY + 8, width: max(0, innerRect.width * 0.40), height: 4))
-        } else {
-            let dotColors: [NSColor] = [
-                NSColor(srgbRed: 1, green: 0.37, blue: 0.34, alpha: indicatorRight ? 0.9 : 0.35),
-                NSColor(srgbRed: 1, green: 0.74, blue: 0.18, alpha: indicatorRight ? 0.9 : 0.35),
-                NSColor(srgbRed: 0.16, green: 0.79, blue: 0.25, alpha: indicatorRight ? 0.9 : 0.35),
-            ]
-            for (index, dotColor) in dotColors.enumerated() {
-                context.setFillColor(dotColor.cgColor)
-                context.fillEllipse(in: CGRect(x: innerRect.minX + 7 + CGFloat(index) * 8, y: innerRect.minY + 6, width: 5, height: 5))
-            }
-            let bodyTop = innerRect.minY + 14
-            let labelRect = CGRect(
-                x: innerRect.minX + 6,
-                y: bodyTop + (innerRect.maxY - bodyTop - 12) / 2,
-                width: innerRect.width - 12,
-                height: 12
-            )
-            let labelColor = indicatorRight ? NSColor.labelColor : NSColor.secondaryLabelColor
-            drawText(title, in: labelRect, color: labelColor, size: 9.5, weight: indicatorRight ? .medium : .regular, centered: true)
+        let dotColors: [NSColor] = [
+            NSColor(srgbRed: 1, green: 0.37, blue: 0.34, alpha: indicatorRight ? 0.9 : 0.35),
+            NSColor(srgbRed: 1, green: 0.74, blue: 0.18, alpha: indicatorRight ? 0.9 : 0.35),
+            NSColor(srgbRed: 0.16, green: 0.79, blue: 0.25, alpha: indicatorRight ? 0.9 : 0.35),
+        ]
+        for (index, dotColor) in dotColors.enumerated() {
+            context.setFillColor(dotColor.cgColor)
+            context.fillEllipse(in: CGRect(x: innerRect.minX + 7 + CGFloat(index) * 8, y: innerRect.minY + 6, width: 5, height: 5))
         }
+        let bodyTop = innerRect.minY + 14
+        let labelRect = CGRect(
+            x: innerRect.minX + 6,
+            y: bodyTop + (innerRect.maxY - bodyTop - 12) / 2,
+            width: innerRect.width - 12,
+            height: 12
+        )
+        let labelColor = NSColor.white.withAlphaComponent(indicatorRight ? 0.9 : 0.55)
+        drawText(title, in: labelRect, color: labelColor, size: 9.5, weight: indicatorRight ? .medium : .regular)
         context.restoreGState()
     }
 
-    private func drawText(_ text: String, in rect: CGRect, color: NSColor, size: CGFloat, weight: NSFont.Weight, centered: Bool = false) {
+    private func drawText(_ text: String, in rect: CGRect, color: NSColor, size: CGFloat, weight: NSFont.Weight) {
         let paragraph = NSMutableParagraphStyle()
-        paragraph.alignment = centered ? .center : .left
+        paragraph.alignment = .center
         paragraph.lineBreakMode = .byTruncatingTail
         let attributes: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: size, weight: weight),

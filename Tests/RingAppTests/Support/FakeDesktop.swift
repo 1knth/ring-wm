@@ -40,11 +40,13 @@ final class FakeDesktop {
         var pid: Int32
         var frame: CGRect
         var space: UInt64
+        var allSpaces = false
         var title: String
         var level = 0
         var parentID: UInt32 = 0
         var isDocument = true
         var orderedIn = true
+        var isAppHiddenOverride: Bool?
         var changingFullscreen = false
         var minimized = false
         var role = "AXWindow"
@@ -137,6 +139,10 @@ final class FakeDesktop {
     /// This macOS has no way to tell an app that: every window opens on the Space its display shows.
     var ignoresAssignments = false
     var announcesNewWindows = true
+    var refuseHidePIDs: Set<Int32> = []
+    var hideDelay: TimeInterval = 0
+    var unhideDelay: TimeInterval = 0
+    var focusDelay: TimeInterval = 0
 
     func clearLog() { log.removeAll() }
     fileprivate func record(_ entry: String) { log.append(entry) }
@@ -190,10 +196,11 @@ final class FakeDesktop {
         guard let window = windows[id], let app = apps[window.pid] else { return nil }
         let display = displayIndex(ofSpace: window.space)
         let kind = display.flatMap { index in displays[index].spaces.first { $0.id == window.space }?.kind }
+        let isAppHidden = window.isAppHiddenOverride ?? app.hidden
         return ServerFacts(exists: true, pid: window.pid, level: window.level, parentID: window.parentID,
                            isDocument: window.isDocument,
-                           isVisible: window.orderedIn && !window.minimized && !app.hidden,
-                           isMinimized: window.minimized, isAppHidden: app.hidden,
+                           isVisible: window.orderedIn && !window.minimized && !isAppHidden,
+                           isMinimized: window.minimized, isAppHidden: isAppHidden,
                            isChangingFullscreen: window.changingFullscreen, spaceID: window.space,
                            isOnFullscreenSpace: kind == .fullscreen, frame: window.frame)
     }
@@ -208,6 +215,15 @@ final class FakeDesktop {
     }
 
     func space(of id: UInt32) -> UInt64 { windows[id]?.space ?? 0 }
+
+    func spaces(of id: UInt32) -> [UInt64] {
+        guard let window = windows[id] else { return panels[id].map { [$0] } ?? [] }
+        guard window.space != 0 else { return [] }
+        guard window.allSpaces else { return [window.space] }
+        let display = displayIndex(ofSpace: window.space) ?? 0
+        let userSpaces = displays[display].spaces.filter { $0.kind == .user }.map(\.id)
+        return userSpaces.contains(window.space) ? userSpaces : [window.space] + userSpaces
+    }
 
     // MARK: ring's own windows
 
@@ -267,11 +283,17 @@ final class FakeDesktop {
 
     /// The user picks an app with Cmd-Tab or the Dock.
     func switchTo(_ pid: Int32) {
+        let wasHidden = apps[pid]?.hidden == true
+        if wasHidden { apps[pid]?.hidden = false }
         activate(pid)
         if autoSwoosh, let key = apps[pid]?.keyWindow, let window = windows[key], !isShown(window.space),
            !made.contains(window.space), let display = displayIndex(ofSpace: window.space) {
             dockGoes(to: window.space, display: display)
             emit(.spacesChanged)
+        }
+        if wasHidden {
+            emit(.windowsChanged)
+            emit(.appUnhidden(pid: pid))
         }
         focusChanged(pid)
     }
@@ -305,8 +327,42 @@ final class FakeDesktop {
     func unhide(_ pid: Int32) {
         apps[pid]?.hidden = false
         activate(pid)
-        windowsChanged(pid)
+        emit(.windowsChanged)
+        emit(.appUnhidden(pid: pid))
         focusChanged(pid)
+    }
+
+    fileprivate func setAppHidden(_ hidden: Bool, pid: Int32) -> Bool {
+        guard apps[pid] != nil else { return false }
+        record(hidden ? "hide app \(pid)" : "unhide app \(pid)")
+        if hidden, refuseHidePIDs.contains(pid) { return false }
+        let apply = { [weak self] in
+            guard let self, self.apps[pid] != nil else { return }
+            self.apps[pid]?.hidden = hidden
+            if hidden, self.frontPID == pid {
+                self.activation.removeAll { $0 == pid }
+                self.activation.append(pid)
+                self.frontPID = self.activation.first { self.apps[$0]?.hidden == false } ?? Self.finderPID
+                self.focusChanged(self.frontPID)
+            }
+            self.windowsChanged(pid)
+        }
+        if hidden, hideDelay > 0 {
+            scheduler.after(hideDelay, apply)
+            return true
+        }
+        if !hidden, unhideDelay > 0 {
+            scheduler.after(unhideDelay) { [weak self] in
+                guard let self, self.apps[pid] != nil else { return }
+                self.apps[pid]?.hidden = false
+                self.emit(.windowsChanged)
+                self.emit(.appUnhidden(pid: pid))
+            }
+            return true
+        }
+        guard apps[pid]?.hidden != hidden else { return true }
+        apply()
+        return true
     }
 
     // MARK: Windows
@@ -323,7 +379,12 @@ final class FakeDesktop {
         windows[window.id] = window
         order.insert(window.id, at: 0)
         if window.orderedIn, window.canBecomeKey { apps[pid]?.keyWindow = window.id }
-        if !inBackground { activate(pid) }
+        if !inBackground {
+            let wasHidden = apps[pid]?.hidden == true
+            if wasHidden { apps[pid]?.hidden = false }
+            activate(pid)
+            if wasHidden { emit(.appUnhidden(pid: pid)) }
+        }
         if window.orderedIn, announcesNewWindows { emit(.windowAppeared(window.id, pid: pid)) }
         windowsChanged(pid)
         if !inBackground { focusChanged(pid) }
@@ -408,6 +469,18 @@ final class FakeDesktop {
         guard let window = windows[id] else { return }
         windows[id]?.orderedIn = true
         windowsChanged(window.pid)
+    }
+
+    func setWindowOrderedIn(_ id: UInt32, _ orderedIn: Bool) {
+        windows[id]?.orderedIn = orderedIn
+    }
+
+    func setWindowAppHidden(_ id: UInt32, _ hidden: Bool?) {
+        windows[id]?.isAppHiddenOverride = hidden
+    }
+
+    func setWindowSpace(_ id: UInt32, _ space: UInt64) {
+        windows[id]?.space = space
     }
 
     /// The user clicks in a window.
@@ -704,13 +777,21 @@ final class FakeDesktop {
         if !isShown(window.space) { violation("focused window \(id), which is not on screen") }
         if window.changingFullscreen { violation("focused window \(id) while macOS changes its full screen") }
         record(raise ? "focus+raise \(id)" : "focus \(id)")
-        apps[pid]?.keyWindow = id
-        activate(pid)
-        if raise {
-            order.removeAll { $0 == id }
-            order.insert(id, at: 0)
+        let apply = { [weak self] in
+            guard let self, self.windows[id] != nil else { return }
+            self.apps[pid]?.keyWindow = id
+            self.activate(pid)
+            if raise {
+                self.order.removeAll { $0 == id }
+                self.order.insert(id, at: 0)
+            }
+            self.focusChanged(pid)
         }
-        focusChanged(pid)
+        if focusDelay > 0 {
+            scheduler.after(focusDelay, apply)
+        } else {
+            apply()
+        }
     }
 
     fileprivate func focusDesktop() {
@@ -782,6 +863,7 @@ final class FakeWindowServer: WindowServer {
     }
 
     func facts(_ window: UInt32) -> ServerFacts? { desktop.facts(window) }
+    func spaces(of window: UInt32) -> [UInt64] { desktop.spaces(of: window) }
 
     func windows(of pid: Int32) -> [UInt32: ServerFacts] {
         var shown: [UInt32: ServerFacts] = [:]
@@ -794,7 +876,7 @@ final class FakeWindowServer: WindowServer {
     func assign(_ pid: Int32, toSpace space: UInt64) { desktop.assigned[pid] = space == 0 ? nil : space }
     private(set) var watched: Set<UInt32> = []
     func watch(_ windows: Set<UInt32>) { watched = windows }
-    func cornerRadius(_ window: UInt32) -> CGFloat { 10 }
+    func cornerRadius(_ window: UInt32) -> CGFloat? { 10 }
     func move(_ windows: [UInt32], toSpace space: UInt64) -> Bool { desktop.moveWindows(windows, to: space) }
     func createSpace(forDisplay key: String) -> UInt64? { desktop.createSpace(display: key) }
     func destroySpace(_ space: UInt64) -> Bool { desktop.destroySpace(space) }
@@ -863,6 +945,8 @@ final class FakeAccessibility: Accessibility {
 
     /// How long an app takes to answer. Zero answers on the next turn of the run loop.
     var answerDelay: TimeInterval = 0
+    var frameCallbackDelay: TimeInterval = 0
+    var setFrameOverride: ((UInt32, CGRect) -> CGRect?)?
 
     /// Answers a turn of the run loop later, or with nothing after the timeout when the app is hung.
     private func ask<T>(_ pid: Int32, _ completion: @escaping (T?) -> Void, _ answer: @escaping () -> T?) {
@@ -899,7 +983,19 @@ final class FakeAccessibility: Accessibility {
     }
 
     func setFrame(_ window: UInt32, pid: Int32, to frame: CGRect, completion: @escaping (CGRect?) -> Void) {
-        ask(pid, completion) { [desktop] in desktop.write(frame: frame, to: window) }
+        let perform: () -> CGRect? = { [desktop] in
+            if let override = self.setFrameOverride {
+                return override(window, frame)
+            }
+            return desktop.write(frame: frame, to: window)
+        }
+        if frameCallbackDelay > 0, desktop.apps[pid]?.hung != true {
+            ask(pid, { [desktop] actual in
+                desktop.scheduler.after(self.frameCallbackDelay) { completion(actual) }
+            }, perform)
+        } else {
+            ask(pid, completion, perform)
+        }
     }
 
     func raise(_ window: UInt32, pid: Int32) { desktop.raise(window) }
@@ -914,25 +1010,25 @@ final class FakeAccessibility: Accessibility {
         if fullscreen { desktop.enterNativeFullscreen(window) }
     }
 
+    @discardableResult
+    func setHidden(_ hidden: Bool, for pid: Int32) -> Bool {
+        desktop.setAppHidden(hidden, pid: pid)
+    }
+
     func forget(_ window: UInt32, pid: Int32) {}
 }
 
 final class FakeOverlays: Overlays {
-    var onTitleBar: ((TitleBarEvent) -> Void)?
     private(set) var borders: [BorderDrawing] = []
-    private(set) var titleBars: [TitleBarDrawing] = []
     private(set) var isHidden = false
     private(set) var followed: [UInt32: CGRect] = [:]
     var pinsToSpaces = false
-    /// Where the border windows are windows like any other.
     weak var desktop: FakeDesktop?
-    /// A border's own window has the number of the window it surrounds plus this.
     static let borderOffset: UInt32 = 10_000
     var windows: [OverlayWindow] {
         borders.filter { $0.isOnScreen || up.contains($0.window) }
             .map { OverlayWindow(id: $0.window + Self.borderOffset, target: $0.window) }
     }
-    /// The windows whose border has been on screen.
     private var up: Set<UInt32> = []
     private var fresh: [UInt32] = []
     func takeFreshWindows() -> [UInt32] {
@@ -940,13 +1036,11 @@ final class FakeOverlays: Overlays {
         return fresh.map { $0 + Self.borderOffset }
     }
 
-    /// How often the overlays were asked to put every border next to its window again.
     private(set) var restacks = 0
 
-    func show(borders: [BorderDrawing], titleBars: [TitleBarDrawing], font: String, fontSize: CGFloat, restack: Bool) {
+    func show(borders: [BorderDrawing], restack: Bool) {
         if restack { restacks += 1 }
         self.borders = borders
-        self.titleBars = titleBars
         for gone in up.subtracting(borders.map(\.window)) { desktop?.panelDown(gone + Self.borderOffset) }
         up.formIntersection(borders.map(\.window))
         for border in borders where border.isOnScreen && up.insert(border.window).inserted {
@@ -956,10 +1050,6 @@ final class FakeOverlays: Overlays {
     }
 
     func follow(_ window: UInt32, to frame: CGRect) { followed[window] = frame }
-    func follow(_ bar: TitleBarDrawing) {
-        guard let index = titleBars.firstIndex(where: { $0.con == bar.con }) else { return }
-        titleBars[index] = bar
-    }
     func restack(_ window: UInt32) {}
     func setHidden(_ hidden: Bool) { isHidden = hidden }
 }

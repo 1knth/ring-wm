@@ -554,7 +554,7 @@ RNStatus rn_move_windows_to_space(const uint32_t *windowIDs, size_t count, uint6
     if (!windowIDs || count == 0 || count > INT32_MAX || spaceID == 0) return RNStatusInvalidArgument;
     RNAsyncDispatcher perform = rn_async_dispatcher();
     Class cls = rn_move_operation_class();
-    if (!perform || !cls) return RNStatusUnavailable;
+    if (!perform || !cls || !rn_capabilities().bridgedMove) return RNStatusUnavailable;
     @autoreleasepool {
         NSArray *windows = CFBridgingRelease(rn_create_window_array(windowIDs, count));
         if (!windows) return RNStatusNoMemory;
@@ -612,7 +612,7 @@ uint64_t rn_create_space(const char *display, RNStatus *status)
     Class cls = rn_create_operation_class();
     if (!display) {
         result = RNStatusInvalidArgument;
-    } else if (!perform || !cls) {
+    } else if (!perform || !cls || !rn_capabilities().spaceCreate) {
         result = RNStatusUnavailable;
     } else if (!NSApp) {
         result = RNStatusNeedsAppKit;
@@ -639,7 +639,7 @@ RNStatus rn_destroy_space(uint64_t spaceID)
 {
     if (!spaceID) return RNStatusInvalidArgument;
     Class cls = rn_destroy_operation_class();
-    if (!cls || !rn_capabilities().spaces) return RNStatusUnavailable;
+    if (!cls || !rn_capabilities().spaces || !rn_capabilities().spaceDestroy) return RNStatusUnavailable;
     if (!NSApp) return RNStatusNeedsAppKit;
 
     @autoreleasepool {

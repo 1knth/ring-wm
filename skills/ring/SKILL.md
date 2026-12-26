@@ -1,0 +1,136 @@
+---
+name: ring
+description: Control and configure Ring (macOS tiling window manager) via ring-msg, ring.toml / i3 config, ring doctor, and Ring's hidden agent workspace (launch, screenshot, click, type, key, scroll, drag, record) without moving the user's pointer, focus, or visible workspace.
+---
+
+# Ring (macOS tiling window manager)
+
+Ring is an i3-compatible tiling window manager for macOS 15+. It exposes an i3-compatible IPC socket via `ring-msg` and includes a hidden `agent` workspace so agents can launch, inspect, and drive macOS apps without moving the user's pointer, focus, or visible workspace.
+
+## CLI paths & safety
+
+`ring` and `ring-msg` live inside the app bundle (they may not be on `PATH`):
+
+```sh
+M=/Applications/ring.app/Contents/MacOS/ring-msg
+R=/Applications/ring.app/Contents/MacOS/ring
+```
+
+- Prefer `$M` (`ring-msg`, a standalone C binary) for IPC queries and commands. Use `$R` (`ring`) for `doctor`, `-C`, `list-*`, `update`, and `skill`.
+- If `$M` reports `ring is not running`, stop and tell the user. Do not start, restart, or quit Ring unless the user asked.
+- Never run `tccutil` while Ring is running: modifying Ring's Accessibility or event-tap grants mid-run can freeze input.
+
+## Inspecting & controlling windows, workspaces, and monitors
+
+Inspect state and diagnostics:
+
+```sh
+$M -t get_version
+$M -t get_outputs
+$M -t get_workspaces
+$M -t get_tree
+$R list-windows --all
+$R doctor
+```
+
+Common commands:
+
+```sh
+$M 'workspace 3'
+$M 'focus left'
+$M 'move right'
+$M 'layout tabbed'
+$M 'layout toggle split'
+$M 'floating toggle'
+$M 'fullscreen toggle'
+$M 'reload'
+$M 'restart'
+```
+
+Target specific windows with criteria (`id`, `app_id`, `class`, `title`, `pid`, `workspace`, `con_mark`):
+
+```sh
+$M '[app_id="com.apple.Terminal"] focus'
+$M '[id=1234] move container to workspace 2'
+```
+
+Per-monitor workspaces (`workspace_scope = "output"`): Monitor 1 uses `1`..`10`, Monitor 2 uses `2:1`..`2:10`, Monitor 3 uses `3:1`..`3:10`, and so on. Monitors are indexed 1-based (primary first, then left-to-right, top-to-bottom):
+
+```sh
+$M 'focus output 2'
+$M 'move container to output 2'
+$M 'move workspace to output next'
+```
+
+## Configuration
+
+- Default config path for new installs: `~/.config/ring/ring.toml` (or `$XDG_CONFIG_HOME/ring/ring.toml`).
+- Legacy i3-format `~/.config/ring/config` continues to work untouched when present.
+- Always validate before reloading:
+
+```sh
+$R -C && $M 'reload'
+```
+
+Key `ring.toml` options and sections:
+
+- `workspace_scope = "output"` (`"output"` for per-monitor workspaces, `"global"` for shared i3-style workspaces)
+- `hide_method = "auto"` (`auto` uses `space` on macOS 15–27.2 and falls back to `corner` + app hiding on macOS 27.3+; `stage`, `space`, and `corner` can also be set explicitly)
+- `[gaps]` — `inner`, `outer`, `top`, `right`, `bottom`, `left`
+- `[borders]` — experimental, off by default (`style = "none"`, `floating_style = "none"`; enable with `style = "pixel"` and `width = 2`)
+- `[output.<name>.reserve]` — reserve `top`/`right`/`bottom`/`left` pixels for status bars (`"*"`, `"primary"`, or a display name substring)
+- `[[rule]]` — match windows by `app_id`, `class`, `title`, `window_role`, or `window_type` to set `floating`, `workspace`, `output`, `border`, or `command`
+- `[keys]` — default mode keybindings (e.g. `"$mod+h" = "focus left"`)
+- `[mode.<name>]` — modal bindings (e.g. `[mode.resize]`, `[mode.monitor]`)
+
+## Hidden `agent` workspace (computer use)
+
+Ring holds Accessibility and Screen Recording permissions, so use `ring-msg` `agent` commands instead of AppleScript, System Events, `cliclick`, `CGEvent` scripts, or `screencapture`. Apps started with `agent launch` open on the hidden `agent` workspace while the user's pointer, front app, and visible workspace stay unchanged.
+
+### Core loop
+
+```sh
+F='--disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling --disable-features=CalculateNativeWinOcclusion'
+
+$M 'agent launch Calculator'
+$M "agent launch Chromium -- --user-data-dir=/tmp/ring-agent/profile --no-first-run $F https://example.com"
+$M 'agent windows'
+$M '[id=1234] agent shot /tmp/agent-1.png'
+$M '[id=1234] agent click 200 150'
+$M '[id=1234] agent click 200 150 right'
+$M '[id=1234] agent click 200 150 double'
+$M '[id=1234] agent type "hello, world"'
+$M '[id=1234] agent key Return'
+$M '[id=1234] agent key cmd+shift+p'
+$M '[id=1234] agent scroll 300 400 down 5'
+$M '[id=1234] agent drag 30 96 200 96'
+$M '[id=1234] agent shot native /tmp/agent-final.png'
+$M '[id=1234] agent record /tmp/agent.mov'
+$M '[id=1234] agent record stop'
+$M 'agent release'
+```
+
+### Practical rules
+
+- **Always launch via `agent launch <app> [-- <args>]`**, passing an app name, bundle ID, or `.app` path (never `open` or a bare executable). Ring isolates only apps it launched; reuse one instance instead of relaunching in a loop.
+- **Check `agent windows [pid]`** after launch to confirm every window reports `"visible": false`. Dialogs, sheets, dropdowns, and menus are separate windows (`level > 0`) with their own window IDs and local coordinates. Always target a single window with `[id=<w>]`.
+- **Chromium & Electron apps** always need the four occlusion flags in `$F` above; without them hidden windows stop painting, ignore scroll, and throttle timers. Always pass a throwaway `--user-data-dir=/tmp/...` profile — never touch the user's live profile.
+- **Resize hidden windows** if needed with `$M '[id=<w>] floating enable'` then `$M '[id=<w>] resize set <width> <height>'`.
+- **Key syntax:** modifiers first, joined with `+`, key last (`cmd+shift+p`, `alt+Tab`, `ctrl+alt+k`). Modifiers: `cmd` (`command`, `super`, `Mod4`), `ctrl`, `alt` (`option`), `shift`. Key names match `bindsym` (`Return`, `Escape`, `Tab`, `space`, `BackSpace`, `Delete`, `Left`, `Right`, `Up`, `Down`, `slash`, `comma`, `period`, `minus`, `equal`, or the character itself). Because `,` and `;` terminate a Ring command, use named keys (`cmd+comma`) or quote the argument (`agent key "cmd+,"`, `agent launch "MyApp -- --disable-features=A,B"`).
+- **Click before `type`:** `agent type` sends characters to whichever control has keyboard focus inside the window; use `agent key` for keybindings or when the app listens for key-up events.
+- **AppKit menus:** clicking an item directly in an AppKit menu closes it without selecting; right-click, then immediately send `agent key Down` and `agent key Return` to the main window in the same shell call.
+- **Two screenshot modes:**
+  - `agent shot /tmp/out.png` renders at 1 pixel per point — use these exact pixel coordinates for `click`, `scroll`, and `drag` without rescaling.
+  - `agent shot native /tmp/out@2x.png` captures full display resolution — use it for visual inspection and evidence, never for click coordinates.
+  - `shot` and `record` also work on windows you did not launch (`$M "agent windows <pid>"` then `[id=<w>] agent shot native /tmp/out.png`). If `shot` fails with a Screen Recording error, ask the user to grant Screen Recording to Ring in System Settings.
+- **Save files under `/tmp`** with absolute paths so macOS does not prompt for Desktop/Documents/Downloads access on Ring's behalf.
+- **Clean up when done:** run `$M 'agent release'`, terminate the PIDs you launched (unless asked to leave them open), and delete temporary profiles, screenshots, and recordings in `/tmp`.
+
+### Explicit limits & reporting
+
+- **No desktop-wide hotkeys or global monitors:** agent input is delivered to one process; `NSEvent` global monitors, event taps, and global shortcuts never see it.
+- **No hover:** `agent move` exists, but apps ignore synthetic hover (no tooltips or hover menus); click instead.
+- **No input to non-agent apps:** Ring refuses input to any app not started via `agent launch`.
+- **macOS 27.3+:** agent windows appear briefly before being corner-parked, and separate menu or popup windows can appear on screen.
+- **`"success": true` only means the event was sent**, not that the UI responded. Wait briefly and verify every important step with a screenshot or app state check (e.g. `agent windows` title or CDP).
+- **Report synthetic input honestly:** describe actions as synthetic input sent to a hidden window (never as physical user input), and state any behavior that hidden-window automation could not verify.

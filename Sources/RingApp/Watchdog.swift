@@ -130,6 +130,7 @@ enum Watchdog {
         limit: TimeInterval = 2.0,
         done: @escaping () -> Void
     ) {
+        guard server.capabilities.moveToSpace else { return done() }
         var stages = initialStages
         let hadCreated = !stages.created.isEmpty
         let dockStartedAt = stages.dockStartedAt

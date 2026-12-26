@@ -16,7 +16,14 @@ struct StatusSnapshot: Equatable {
         var isUrgent: Bool
     }
 
+    struct Output: Equatable {
+        var index: Int
+        var name: String
+        var isFocused: Bool
+    }
+
     var runState: RunState = .running
+    var outputs: [Output] = []
     var workspaces: [Workspace] = []
     var focusedOutput = ""
     /// The binding mode, "default" unless a `mode` command changed it.
@@ -25,7 +32,9 @@ struct StatusSnapshot: Equatable {
     var configErrors: [String] = []
     /// Things the user should know about: no Accessibility, another tiling window manager running, secure input.
     var warnings: [String] = []
+    var needsAccessibility = false
     var version = ""
+    var updateState: UpdateState = .idle
 }
 
 final class StatusItem: NSObject, NSMenuDelegate {
@@ -59,6 +68,9 @@ final class StatusItem: NSObject, NSMenuDelegate {
     private let run: (String) -> Void
     private let openBorders: (NSStatusBarButton?) -> Void
     private let toggleRunning: () -> Void
+    private let grantAccess: () -> Void
+    private let showShortcuts: () -> Void
+    private let updateAction: () -> Void
     private let quit: () -> Void
     private let defaults: UserDefaults
     private(set) var viewMode: ViewMode
@@ -70,6 +82,9 @@ final class StatusItem: NSObject, NSMenuDelegate {
         run: @escaping (String) -> Void,
         openBorders: @escaping (NSStatusBarButton?) -> Void,
         toggleRunning: @escaping () -> Void,
+        grantAccess: @escaping () -> Void = {},
+        showShortcuts: @escaping () -> Void = {},
+        updateAction: @escaping () -> Void = {},
         quit: @escaping () -> Void,
         defaults: UserDefaults = .standard,
         attachToStatusBar: Bool = true
@@ -78,6 +93,9 @@ final class StatusItem: NSObject, NSMenuDelegate {
         self.run = run
         self.openBorders = openBorders
         self.toggleRunning = toggleRunning
+        self.grantAccess = grantAccess
+        self.showShortcuts = showShortcuts
+        self.updateAction = updateAction
         self.quit = quit
         self.defaults = defaults
         self.viewMode = defaults.string(forKey: Self.viewModeKey).flatMap(ViewMode.init(rawValue:)) ?? .allWorkspaces
@@ -129,7 +147,7 @@ final class StatusItem: NSObject, NSMenuDelegate {
             case .workspaceBadge, .dots, .iconOnly:
                 image = dimmedRingIcon
             }
-            if !state.warnings.isEmpty {
+            if !state.warnings.isEmpty || state.needsAccessibility {
                 title.append(NSAttributedString(string: " !", attributes: [.font: bold, .foregroundColor: NSColor.systemRed]))
             }
             return Presentation(image: image, attributedTitle: title)
@@ -174,7 +192,7 @@ final class StatusItem: NSObject, NSMenuDelegate {
             let prefix = image == nil ? "  " : " "
             title.append(NSAttributedString(string: "\(prefix)\(state.mode)", attributes: [.font: bold, .foregroundColor: NSColor.systemOrange]))
         }
-        if !state.configErrors.isEmpty || !state.warnings.isEmpty {
+        if !state.configErrors.isEmpty || !state.warnings.isEmpty || state.needsAccessibility {
             title.append(NSAttributedString(string: " !", attributes: [.font: bold, .foregroundColor: NSColor.systemRed]))
         }
         return Presentation(image: image, attributedTitle: title)
@@ -262,60 +280,146 @@ final class StatusItem: NSObject, NSMenuDelegate {
         menu.removeAllItems()
         let state = snapshot()
 
-        for warning in state.warnings { menu.addItem(note(warning)) }
+        for warning in state.warnings { menu.addItem(wrappedNote(warning)) }
+        if state.needsAccessibility {
+            menu.addItem(action("Grant Access…", #selector(openGrantAccess)))
+        }
         if !state.configErrors.isEmpty {
             menu.addItem(note("\(state.configErrors.count) config \(state.configErrors.count == 1 ? "error" : "errors"):"))
-            for error in state.configErrors.prefix(8) { menu.addItem(note("  " + error)) }
+            for error in state.configErrors.prefix(8) { menu.addItem(wrappedNote("  " + error)) }
             if state.configErrors.count > 8 { menu.addItem(note("  and \(state.configErrors.count - 8) more, see `ring -C`")) }
         }
-        if !state.warnings.isEmpty || !state.configErrors.isEmpty { menu.addItem(.separator()) }
+        if !state.warnings.isEmpty || state.needsAccessibility || !state.configErrors.isEmpty { menu.addItem(.separator()) }
 
         if state.runState != .running {
             menu.addItem(state.runState == .stopped ? action("Start ring", #selector(toggleRing)) : note("Stopping ring…"))
             menu.addItem(.separator())
-            menu.addItem(viewModeMenu())
-            menu.addItem(action("Open Config", #selector(openConfig)))
-            menu.addItem(action("Show Log", #selector(openLog)))
+            menu.addItem(appearanceMenu(isRunning: false))
+            menu.addItem(miscMenu(for: state))
+            if let updateItem = activeUpdateMenuItem(for: state.updateState) {
+                menu.addItem(updateItem)
+            }
             menu.addItem(.separator())
-            menu.addItem(note(state.runState == .stopped ? "ring \(state.version) (stopped)" : "ring \(state.version)"))
             menu.addItem(action("Quit ring", #selector(quitRing)))
             return
         }
 
-        let multipleOutputs = Set(state.workspaces.map(\.output)).count > 1
-        for workspace in state.workspaces {
-            let title = multipleOutputs ? "\(workspace.name)  (\(workspace.output))" : workspace.name
-            let entry = command("Workspace \(title)", "workspace \(quoted(workspace.name))")
+        func addWorkspace(_ workspace: StatusSnapshot.Workspace, title: String, outputIndex: Int? = nil) {
+            let switchCommand = "workspace --no-auto-back-and-forth \(quoted(workspace.name))"
+            let fullCommand = outputIndex.map { "focus output \($0), \(switchCommand)" } ?? switchCommand
+            let entry = command("Workspace \(title)", fullCommand)
             entry.state = workspace.isFocused ? .on : workspace.isVisible ? .mixed : .off
             menu.addItem(entry)
         }
-        if !state.workspaces.isEmpty { menu.addItem(.separator()) }
+
+        if state.outputs.count > 1 {
+            for (offset, output) in state.outputs.enumerated() {
+                if offset > 0 { menu.addItem(.separator()) }
+                menu.addItem(note("Monitor \(output.index) — \(output.name)"))
+                for workspace in state.workspaces where workspace.output == output.name {
+                    addWorkspace(workspace, title: workspace.name, outputIndex: output.index)
+                }
+            }
+            menu.addItem(.separator())
+        } else {
+            let multipleOutputs = Set(state.workspaces.map(\.output)).count > 1
+            for workspace in state.workspaces {
+                addWorkspace(workspace, title: multipleOutputs ? "\(workspace.name)  (\(workspace.output))" : workspace.name)
+            }
+            if !state.workspaces.isEmpty { menu.addItem(.separator()) }
+        }
 
         menu.addItem(submenu("Layout", [
             ("Split Horizontally", "split h"), ("Split Vertically", "split v"), nil,
-            ("Tabbed", "layout tabbed"), ("Stacking", "layout stacking"), ("Toggle Split", "layout toggle split"),
+            ("Tabbed", "layout tabbed"), ("Toggle Split", "layout toggle split"),
         ]))
-        menu.addItem(submenu("Window", [
+        var windowEntries: [(String, String)?] = [
             ("Toggle Floating", "floating toggle"), ("Toggle Fullscreen", "fullscreen toggle"), ("Toggle Sticky", "sticky toggle"), nil,
             ("Move to Scratchpad", "move scratchpad"), ("Show Scratchpad", "scratchpad show"), nil,
             ("Focus Parent", "focus parent"), ("Focus Child", "focus child"), nil,
             ("Close", "kill"),
-        ]))
+        ]
+        if state.outputs.count > 1 {
+            windowEntries.append(nil)
+            for output in state.outputs {
+                windowEntries.append(("Move to Monitor \(output.index) (\(output.name))", "move container to output \(output.index)"))
+            }
+        }
+        menu.addItem(submenu("Window", windowEntries))
+        if state.outputs.count > 1 {
+            var monitorEntries: [(String, String)?] = state.outputs.map {
+                ("Focus Monitor \($0.index) (\($0.name))", "focus output \($0.index)")
+            }
+            monitorEntries.append(nil)
+            monitorEntries += state.outputs.map {
+                ("Move Workspace to Monitor \($0.index) (\($0.name))", "move workspace to output \($0.index)")
+            }
+            menu.addItem(submenu("Monitor", monitorEntries))
+        }
         if state.mode != "default" {
             menu.addItem(command("Leave Mode \"\(state.mode)\"", "mode \"default\""))
         }
         menu.addItem(.separator())
 
-        menu.addItem(action("Customize Borders…", #selector(customizeBorders)))
-        menu.addItem(viewModeMenu())
-        menu.addItem(action("Open Config", #selector(openConfig)))
-        menu.addItem(command("Reload Config", "reload"))
+        menu.addItem(appearanceMenu(isRunning: true))
+        menu.addItem(miscMenu(for: state))
+        if let updateItem = activeUpdateMenuItem(for: state.updateState) {
+            menu.addItem(updateItem)
+        }
+        menu.addItem(.separator())
+        menu.addItem(action("Pause Tiling", #selector(toggleRing)))
         menu.addItem(command("Restart ring", "restart"))
-        menu.addItem(action("Stop ring", #selector(toggleRing)))
+        menu.addItem(action("Quit ring", #selector(quitRing)))
+    }
+
+    private func appearanceMenu(isRunning: Bool) -> NSMenuItem {
+        let menu = NSMenu()
+        menu.addItem(action("Borders (Experimental)…", #selector(customizeBorders)))
+        menu.addItem(viewModeMenu())
+        menu.addItem(.separator())
+        menu.addItem(action("Open Config", #selector(openConfig)))
+        if isRunning {
+            menu.addItem(command("Reload Config", "reload"))
+        }
+        menu.addItem(action("Keyboard Shortcuts…", #selector(openShortcuts)))
+        let parent = NSMenuItem(title: "Appearance", action: nil, keyEquivalent: "")
+        parent.submenu = menu
+        return parent
+    }
+
+    private func miscMenu(for state: StatusSnapshot) -> NSMenuItem {
+        let menu = NSMenu()
+        menu.addItem(updateMenuItem(for: state.updateState))
         menu.addItem(action("Show Log", #selector(openLog)))
         menu.addItem(.separator())
-        menu.addItem(note("ring \(state.version)"))
-        menu.addItem(action("Quit ring", #selector(quitRing)))
+        menu.addItem(note(state.runState == .stopped ? "ring \(state.version) (stopped)" : "ring \(state.version)"))
+        let parent = NSMenuItem(title: "Misc", action: nil, keyEquivalent: "")
+        parent.submenu = menu
+        return parent
+    }
+
+    private func updateMenuItem(for updateState: UpdateState) -> NSMenuItem {
+        switch updateState {
+        case .checking:
+            return note("Checking for Updates…")
+        case .available(let release):
+            return action("Update to \(release.tagName)…", #selector(performUpdate))
+        case .downloading(let release):
+            return note("Downloading \(release.tagName)…")
+        case .installing(let release):
+            return note("Installing \(release.tagName)…")
+        case .idle, .upToDate, .failed:
+            return action("Check for Updates…", #selector(performUpdate))
+        }
+    }
+
+    private func activeUpdateMenuItem(for updateState: UpdateState) -> NSMenuItem? {
+        switch updateState {
+        case .available, .downloading, .installing:
+            return updateMenuItem(for: updateState)
+        case .idle, .checking, .upToDate, .failed:
+            return nil
+        }
     }
 
     // MARK: Items
@@ -323,6 +427,29 @@ final class StatusItem: NSObject, NSMenuDelegate {
     private func note(_ text: String) -> NSMenuItem {
         let entry = NSMenuItem(title: text, action: nil, keyEquivalent: "")
         entry.isEnabled = false
+        return entry
+    }
+
+    private func wrappedNote(_ text: String) -> NSMenuItem {
+        let entry = note(text)
+        let width: CGFloat = 260
+        let horizontalInset: CGFloat = 14
+        let verticalInset: CGFloat = 4
+        let contentWidth = width - horizontalInset * 2
+
+        let label = NSTextField(wrappingLabelWithString: text)
+        label.font = NSFont.menuFont(ofSize: NSFont.smallSystemFontSize)
+        label.textColor = .secondaryLabelColor
+        label.lineBreakMode = .byWordWrapping
+        label.maximumNumberOfLines = 0
+        label.preferredMaxLayoutWidth = contentWidth
+
+        let textHeight = ceil(label.sizeThatFits(NSSize(width: contentWidth, height: .greatestFiniteMagnitude)).height)
+        label.frame = NSRect(x: horizontalInset, y: verticalInset, width: contentWidth, height: textHeight)
+
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: width, height: textHeight + verticalInset * 2))
+        container.addSubview(label)
+        entry.view = container
         return entry
     }
 
@@ -386,6 +513,18 @@ final class StatusItem: NSObject, NSMenuDelegate {
 
     @objc private func toggleRing() {
         toggleRunning()
+    }
+
+    @objc private func openGrantAccess() {
+        grantAccess()
+    }
+
+    @objc private func openShortcuts() {
+        showShortcuts()
+    }
+
+    @objc private func performUpdate() {
+        updateAction()
     }
 
     @objc private func quitRing() {

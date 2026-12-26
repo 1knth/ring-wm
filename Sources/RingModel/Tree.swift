@@ -38,6 +38,7 @@ public struct TreeSettings: Sendable, Equatable {
     public var defaultOrientation: DefaultOrientation = .auto
     /// `workspace_layout`.
     public var workspaceLayout: WorkspaceLayout = .default
+    public var workspaceScope: WorkspaceScope = .global
     /// `default_border` and `default_floating_border`.
     public var defaultBorderStyle: BorderStyle = .pixel
     public var defaultBorderWidth: Int = 2

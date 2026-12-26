@@ -232,32 +232,11 @@ func hasAdjacentContainer(_ con: Con, _ direction: Direction, fullscreen: Con?) 
     return isStrictDescendant(con, of: fullscreen) && isStrictDescendant(second, of: fullscreen)
 }
 
-/// i3's `con_border_style` for a container that is not fullscreen: inside a tabbed or stacked container
-/// every child has a title and therefore a `normal` border, whatever its own style.
-///
-/// i3 makes one exception that ring does not: it hides the title of an only child whose style is `pixel`
-/// or `none`. ring always draws a tabbed or stacked container's titles, unless `tab_bars` is off: then
-/// the child's title is not drawn and the border takes its place along the top, so every child of a tabbed
-/// or stacked container is drawn as `pixel`, at its own width.
-func effectiveBorderStyle(of con: Con, settings: TreeSettings) -> BorderStyle {
-    if let parent = con.parent, isStackedOrTabbed(parent) { return settings.tabBars ? .normal : .pixel }
-    return con.borderStyle
-}
-
 /// The border width a container is drawn with: its own, or for -1 the configured default for a floating
 /// or a tiling container (i3's `current_border_width` and `default_(floating_)border_width`).
 func resolvedBorderWidth(of con: Con, settings: TreeSettings) -> Int {
     if con.borderWidth >= 0 { return con.borderWidth }
     return max(con.isInsideFloating ? settings.defaultFloatingBorderWidth : settings.defaultBorderWidth, 0)
-}
-
-/// i3's `con_draw_decoration_into_frame`: a window whose title bar is part of its own rect, because it has
-/// a `normal` border and sits in a split container (or floats) rather than in a tabbed or stacked one, and
-/// is not fullscreen.
-func drawsOwnTitleBar(_ con: Con) -> Bool {
-    guard con.window != nil, con.nodes.isEmpty, con.fullscreenMode == .none else { return false }
-    if let parent = con.parent, isStackedOrTabbed(parent) { return false }
-    return con.borderStyle == .normal
 }
 
 /// A container's urgency as i3 shows it in decorations and IPC. A window carries its own flag. A split

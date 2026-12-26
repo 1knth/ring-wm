@@ -14,9 +14,6 @@ import Foundation
 ///   the output's id negated (`contentID(for:)`), so it is stable and never one of the tree's own ids.
 /// - A window's `class` is its app's name and its `instance` the bundle identifier. Window nodes also carry
 ///   `app_id` (the bundle identifier, as in sway) and `pid`.
-/// - `deco_rect` is relative to the parent's rect and `window_rect` to the node's own, as in i3. A window
-///   whose title bar is part of its own rect (a `normal` border in a split container) also has i3's
-///   `actual_deco_rect`, relative to its own rect.
 /// - `current_border_width` of a window is the width it is drawn with, the configured default when the
 ///   container has none of its own, as i3 stores it; other containers report -1 when they have none.
 /// - `urgent` of a split container, a floating wrapper or a workspace says whether anything inside it is
@@ -84,16 +81,6 @@ public enum I3JSON {
         }
         if let format = con.titleFormat {
             node["title_format"] = format
-        }
-        if drawsOwnTitleBar(con) {
-            // i3 reports the title bar as if it sat in the parent, where it was before i3 4.21 drew it into
-            // the window's frame, and where it really is relative to the window's own rect.
-            let parentOrigin = con.parent?.rect.origin ?? con.rect.origin
-            node["deco_rect"] = rect(CGRect(x: con.rect.minX - parentOrigin.x, y: con.rect.minY - parentOrigin.y,
-                                            width: con.decoRect.width, height: con.decoRect.height))
-            node["actual_deco_rect"] = rect(CGRect(x: con.decoRect.minX - con.rect.minX,
-                                                   y: con.decoRect.minY - con.rect.minY,
-                                                   width: con.decoRect.width, height: con.decoRect.height))
         }
         if let window = con.window {
             node["window_properties"] = [
@@ -652,36 +639,19 @@ public enum I3JSON {
     private static func writeNode(_ con: Con, in tree: Tree, outputName: String?, anyUrgent: Bool,
                                   into writer: inout ByteWriter) {
         let window = con.window
-        let ownTitleBar = window != nil && con.borderStyle == .normal && drawsOwnTitleBar(con)
         writer.append(0x7B)
-        var needComma = false
-        if ownTitleBar {
-            writer.appendStatic("\"actual_deco_rect\":")
-            writeRect(CGRect(x: con.decoRect.minX - con.rect.minX,
-                             y: con.decoRect.minY - con.rect.minY,
-                             width: con.decoRect.width, height: con.decoRect.height), into: &writer)
-            needComma = true
-        }
         if let window {
-            if needComma { writer.append(0x2C) }
             writer.appendStatic("\"app_id\":")
             writer.appendJSONString(window.bundleID)
-            needComma = true
+            writer.append(0x2C)
         }
-        if needComma { writer.append(0x2C) }
         writer.appendStatic("\"border\":")
         writer.appendStatic(borderLiteral(con.borderStyle))
         writer.appendStatic(",\"current_border_width\":")
         let borderWidth = window != nil ? resolvedBorderWidth(of: con, settings: tree.settings) : con.borderWidth
         writer.appendInt(borderWidth)
         writer.appendStatic(",\"deco_rect\":")
-        if ownTitleBar {
-            let parentOrigin = con.parent?.rect.origin ?? con.rect.origin
-            writeRect(CGRect(x: con.rect.minX - parentOrigin.x, y: con.rect.minY - parentOrigin.y,
-                             width: con.decoRect.width, height: con.decoRect.height), into: &writer)
-        } else {
-            writeRect(relativeDecoRect(of: con), into: &writer)
-        }
+        writeRect(relativeDecoRect(of: con), into: &writer)
         writer.appendStatic(",\"floating\":")
         writer.appendStatic(floatingLiteral(con.floating))
         writer.appendStatic(",\"floating_nodes\":[")

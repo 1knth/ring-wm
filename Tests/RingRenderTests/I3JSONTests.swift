@@ -259,31 +259,34 @@ private let optionalKeys: Set<String> = [
     let sample = sample()
     let dump = I3JSON.tree(sample.tree)
 
-    // A normal border in a split: the title bar is part of the window's rect (i3 4.21 and later).
     #expect(sample.a.rect == rect(7, 32, 491, 561))
     let a = try! #require(dumpedNode(sample.a.id, in: dump))
     #expect(ipcRect(a["rect"]) == rect(7, 32, 491, 561))
-    #expect(ipcRect(a["deco_rect"]) == rect(5, 5, 491, 22))
-    #expect(ipcRect(a["actual_deco_rect"]) == rect(0, 0, 491, 22))
-    #expect(ipcRect(a["window_rect"]) == rect(2, 22, 487, 537))
+    #expect(ipcRect(a["deco_rect"]) == .zero)
+    #expect(a["actual_deco_rect"] == nil)
+    #expect(ipcRect(a["window_rect"]) == rect(2, 2, 487, 557))
 
-    // Tabs are relative to the tabbed container, windows to their own rect.
     #expect(sample.tabs.rect == rect(502, 32, 491, 561))
     let b = try! #require(dumpedNode(sample.b.id, in: dump))
-    #expect(ipcRect(b["rect"]) == rect(502, 54, 491, 539))
-    #expect(ipcRect(b["deco_rect"]) == rect(0, 0, 245, 22))
-    #expect(ipcRect(b["window_rect"]) == rect(2, 0, 487, 537))
+    #expect(ipcRect(b["rect"]) == rect(502, 32, 491, 561))
+    #expect(ipcRect(b["deco_rect"]) == .zero)
+    #expect(ipcRect(b["window_rect"]) == rect(2, 2, 487, 557))
     #expect(b["actual_deco_rect"] == nil)
-    #expect(ipcRect(dumpedNode(sample.c.id, in: dump)?["deco_rect"]) == rect(245, 0, 246, 22))
+    #expect(ipcRect(dumpedNode(sample.c.id, in: dump)?["deco_rect"]) == .zero)
 
     let floating = try! #require(dumpedNode(sample.floating.id, in: dump))
     #expect(ipcRect(floating["rect"]) == rect(300, 200, 200, 300))
     #expect(ipcRect(floating["window_rect"]) == rect(2, 2, 196, 296))
     #expect(ipcRect(floating["deco_rect"]) == .zero)
+    #expect(floating["actual_deco_rect"] == nil)
 
     let one = try! #require(dumpedNode(sample.one.id, in: dump))
     #expect(ipcRect(one["deco_rect"]) == .zero)
     #expect(ipcRect(one["window_rect"]) == .zero)
+
+    for node in allNodes(dump) {
+        #expect(node["actual_deco_rect"] == nil)
+    }
 }
 
 @Test func urgencyAndFullscreenModesAreReportedAsI3KeepsThem() {

@@ -61,6 +61,16 @@ public extension Tree {
             guard let workspace = existingWorkspace(named: assignment.workspace), workspace.parent !== output else { continue }
             moveWorkspace(workspace, toOutput: output)
         }
+        if settings.workspaceScope == .output, let index = monitorIndex(of: output), index >= 2 {
+            let adopted = workspaces.filter { workspace in
+                workspace.parent !== output
+                    && Self.monitorPrefixIndex(workspace.name) == index
+                    && assignedOutput(forWorkspace: workspace.name, number: -1) !== workspace.parent
+            }
+            for workspace in adopted {
+                moveWorkspace(workspace, toOutput: output)
+            }
+        }
         if output.nodes.isEmpty {
             // The first assigned workspace that does not exist yet, else the next free one.
             let assigned = settings.workspaceAssignments.first { assignment in

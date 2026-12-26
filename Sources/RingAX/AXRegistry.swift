@@ -1,6 +1,12 @@
 import AppKit
 import ApplicationServices
 
+public enum AXAccessLevel: String, Equatable, Sendable {
+    case none
+    case perApp = "per-app"
+    case allApps = "all-apps"
+}
+
 /// Owns one `AXApplication`, with its worker and its notification observer, for each app the window manager
 /// talks to. Used on the main thread.
 ///
@@ -9,11 +15,40 @@ import ApplicationServices
 /// it returns.
 @MainActor
 public final class AXRegistry {
-    /// Whether this process may use Accessibility. With `prompt`, the system asks the user to allow it when it
-    /// may not; the answer arrives later, so this still returns false then.
+    /// Whether this process may use Accessibility.
     public nonisolated static func isTrusted(prompt: Bool = false) -> Bool {
-        AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": prompt] as CFDictionary)
+        var options: [String: Any] = ["AXTrustedCheckOptionPrompt": prompt]
+        if let allAppsTarget { options[allAppsTarget.key] = allAppsTarget.value }
+        return AXIsProcessTrustedWithOptions(options as CFDictionary)
     }
+
+    public nonisolated static func accessLevel() -> AXAccessLevel {
+        if isTrusted() { return .allApps }
+        guard grantsPerApp else { return .none }
+        return AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": false] as CFDictionary) ? .perApp : .none
+    }
+
+    public nonisolated static var grantsPerApp: Bool { allAppsTarget != nil }
+
+    public nonisolated static var settingName: String {
+        settingName(grantsPerApp: grantsPerApp, osMajor: ProcessInfo.processInfo.operatingSystemVersion.majorVersion)
+    }
+
+    public nonisolated static func settingName(grantsPerApp: Bool, osMajor: Int) -> String {
+        if grantsPerApp { return "System & App Protection Override" }
+        if osMajor == 17 || osMajor >= 27 { return "Device Control and Data Access" }
+        return "Accessibility"
+    }
+
+    private nonisolated static let allAppsTarget: (key: String, value: CFString)? = {
+        func constant(_ name: String) -> CFString? {
+            guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), name) else { return nil }
+            return symbol.assumingMemoryBound(to: CFString?.self).pointee
+        }
+        guard let key = constant("kAXTrustedCheckOptionTargetBundleIdentifier"),
+              let value = constant("kAXTrustedCheckTargetAllApplications") else { return nil }
+        return (key as String, value)
+    }()
 
     public let configuration: AXConfiguration
     /// Receives every app's events, on the main thread.

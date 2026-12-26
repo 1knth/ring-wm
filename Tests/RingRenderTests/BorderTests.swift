@@ -49,28 +49,18 @@ private func lone(_ configure: (inout TreeSettings) -> Void = { _ in }) -> (Con,
     let result = fixture.render()
     #expect(a.windowRect == rect(0, 0, 1000, 600))
     #expect(result.border(of: a) == nil)
-    #expect(result.titleBar(of: a.id) == nil)
 }
 
-@Test func normalBorderPutsATitleBarAboveTheWindow() {
+@Test func normalBorderMatchesPixelBorderWithNoTitleBarGap() {
     let (_, a, b, result) = pair(border: .normal)
 
     #expect(a.rect == rect(0, 0, 500, 600))
-    #expect(a.decoRect == rect(0, 0, 500, 22))
-    #expect(a.windowRect == rect(2, 22, 496, 576))
-    #expect(b.decoRect == rect(500, 0, 500, 22))
+    #expect(a.decoRect == .zero)
+    #expect(a.windowRect == rect(2, 2, 496, 596))
+    #expect(b.decoRect == .zero)
     let border = try! #require(result.border(of: a))
-    #expect(border.rect == rect(0, 22, 500, 578))
-    #expect(border.widths == EdgeWidths(top: 0, right: 2, bottom: 2, left: 2))
-
-    let bar = try! #require(result.titleBar(of: a.id))
-    #expect(bar.kind == .window)
-    #expect(bar.rect == a.decoRect)
-    #expect(bar.tabs.count == 1)
-    #expect(bar.tabs[0].con == a.id)
-    #expect(bar.tabs[0].window == a.windowID)
-    #expect(bar.tabs[0].rect == a.decoRect)
-    #expect(bar.tabs[0].title == "A window")
+    #expect(border.rect == rect(0, 0, 500, 600))
+    #expect(border.widths == EdgeWidths(top: 2, right: 2, bottom: 2, left: 2))
 }
 
 @Test func hideEdgeBordersNoneKeepsEveryEdge() {
@@ -111,10 +101,10 @@ private func lone(_ configure: (inout TreeSettings) -> Void = { _ in }) -> (Con,
     #expect(result.border(of: d)?.widths == EdgeWidths(top: 2, right: 0, bottom: 0, left: 2))
 }
 
-@Test func hideEdgeBordersNeverRemovesTheTopOfANormalBorder() {
+@Test func hideEdgeBordersAppliesToNormalBordersLikePixel() {
     let (_, a, _, result) = pair({ $0.hideEdgeBorders = .both }, border: .normal)
     #expect(result.border(of: a)?.widths == EdgeWidths(top: 0, right: 2, bottom: 0, left: 0))
-    #expect(a.windowRect == rect(0, 22, 498, 578))
+    #expect(a.windowRect == rect(0, 0, 498, 600))
 }
 
 @Test func hideEdgeBordersFindsNoEdgeWhenGapsSeparateWindowsFromIt() {
@@ -177,7 +167,7 @@ private func lone(_ configure: (inout TreeSettings) -> Void = { _ in }) -> (Con,
     let result = fixture.render()
 
     #expect(result.border(of: a) == nil)
-    #expect(a.windowRect == rect(0, 22, 1000, 578))
+    #expect(a.windowRect == rect(0, 0, 1000, 600))
     // A floating window always keeps its border.
     #expect(result.border(of: floating)?.widths == EdgeWidths(top: 2, right: 2, bottom: 2, left: 2))
 }

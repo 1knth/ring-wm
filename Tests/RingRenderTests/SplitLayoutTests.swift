@@ -199,3 +199,24 @@ import Testing
     #expect(first == second)
     #expect(fixture.tree.allCons.map { [$0.rect, $0.windowRect, $0.decoRect] } == rects)
 }
+
+@Test func horizontalSplitWithGapsAndBordersStaysStrictFiftyFifty() {
+    let fixture = Fixture {
+        $0.gaps = Gaps(inner: 8)
+        $0.defaultBorderWidth = 4
+    }
+    let output = fixture.output(frame: rect(0, 0, 1512, 982))
+    let workspace = fixture.workspace("1", on: output, layout: .splith)
+    let chrome = fixture.window("Chrome", in: workspace, percent: 0.5)
+    let roblox = fixture.window("Roblox", in: workspace, percent: 0.5)
+
+    let result = fixture.render()
+    let chromeFrame = result.placement(of: chrome)!.frame
+    let robloxFrame = result.placement(of: roblox)!.frame
+
+    #expect(chromeFrame.width == 736)
+    #expect(robloxFrame.width == 736)
+    #expect(chrome.rect.maxX + 8 == roblox.rect.minX)
+    #expect(chrome.percent == 0.5)
+    #expect(roblox.percent == 0.5)
+}

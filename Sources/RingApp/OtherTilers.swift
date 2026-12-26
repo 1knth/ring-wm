@@ -6,7 +6,7 @@ import Darwin
 
 enum OtherTilers {
     /// By lowercased process name, the name to show. Process names cover apps and plain daemons (yabai) alike.
-    private static let known = ["aerospace": "AeroSpace", "amethyst": "Amethyst", "yabai": "yabai", "kiwidesk": "KiwiDesk"]
+    private static let known = ["aerospace": "AeroSpace", "amethyst": "Amethyst", "dinky": "Dinky", "yabai": "yabai", "kiwidesk": "KiwiDesk"]
 
     /// The other tiling window managers running now.
     static func running() -> [String] {

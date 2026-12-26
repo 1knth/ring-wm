@@ -176,6 +176,7 @@ import Testing
         output * reserve top 30
         focus_wrapping no
         workspace_auto_back_and_forth yes
+        workspace_scope output
         popup_during_fullscreen ignore
         floating_minimum_size 100 x 50
         floating_maximum_size 1000 x 800
@@ -197,6 +198,7 @@ import Testing
     #expect(settings.reserved == ["*": Gaps(top: 30)])
     #expect(settings.focusWrapping == .no)
     #expect(settings.workspaceAutoBackAndForth)
+    #expect(settings.workspaceScope == .output)
     #expect(settings.popupDuringFullscreen == .ignore)
     #expect(settings.floatingMinimumSize == CGSize(width: 100, height: 50))
     #expect(settings.floatingMaximumSize == CGSize(width: 1000, height: 800))
@@ -249,10 +251,13 @@ import Testing
     let config = result.config
     #expect(config.floatingModifier == [.option])
     #expect(config.gaps.inner == 8)
-    #expect(config.defaultBorder == BorderSetting(style: .pixel, width: 2))
+    #expect(config.defaultBorder == BorderSetting(style: .none, width: 0))
+    #expect(config.defaultFloatingBorder == BorderSetting(style: .none, width: 0))
     #expect(!config.focusFollowsMouse)
-    #expect(config.modes.map(\.name) == ["default", "resize"])
+    #expect(config.workspaceScope == .output)
+    #expect(config.modes.map(\.name) == ["default", "resize", "monitor"])
     #expect(config.mode(named: "resize")?.bindings.count == 11)
+    #expect(config.mode(named: "monitor")?.bindings.count == 29)
     #expect(config.treeSettings.bindingWorkspaceNames == (1...10).map(String.init))
     let byKey = Dictionary(config.bindings.map { ($0.keyDescription, $0.commands.commands) },
                            uniquingKeysWith: { first, _ in first })
@@ -262,18 +267,32 @@ import Testing
     #expect(byKey["Mod1+Shift+Right"] == [.moveDirection(.right, nil)])
     #expect(byKey["Mod1+b"] == [.split(.horizontal)])
     #expect(byKey["Mod1+v"] == [.split(.vertical)])
-    #expect(byKey["Mod1+s"] == [.layout(.stacked)])
-    #expect(byKey["Mod1+w"] == [.layout(.tabbed)])
-    #expect(byKey["Mod1+e"] == [.layoutToggle(.split)])
+    #expect(byKey["Mod1+comma"] == [.layout(.tabbed)])
+    #expect(byKey["Mod1+slash"] == [.layoutToggle(.split)])
+    #expect(byKey["Mod1+e"] == nil)
     #expect(byKey["Mod1+f"] == [.fullscreen(.toggle, global: false)])
     #expect(byKey["Mod1+Shift+space"] == [.floating(.toggle)])
     #expect(byKey["Mod1+space"] == [.focus(.modeToggle)])
     #expect(byKey["Mod1+a"] == [.focus(.parent)])
     #expect(byKey["Mod1+0"] == [.workspace(.number("10"), noAutoBackAndForth: false)])
     #expect(byKey["Mod1+Shift+0"] == [.moveToWorkspace(.number("10"), noAutoBackAndForth: false)])
+    #expect(byKey["Mod1+Tab"] == [.workspace(.backAndForth, noAutoBackAndForth: false)])
     #expect(byKey["Mod1+Shift+minus"] == [.moveToScratchpad])
     #expect(byKey["Mod1+minus"] == [.scratchpadShow])
     #expect(byKey["Mod1+r"] == [.mode("resize")])
+    #expect(byKey["Mod1+grave"] == [.mode("monitor")])
+    let monitorByKey = Dictionary((config.mode(named: "monitor")?.bindings ?? []).map { ($0.keyDescription, $0.commands.commands) },
+                                  uniquingKeysWith: { first, _ in first })
+    #expect(monitorByKey["1"] == [.focus(.output([.name("1")])), .mode("default")])
+    #expect(monitorByKey["4"] == [.focus(.output([.name("4")])), .mode("default")])
+    #expect(monitorByKey["Shift+2"] == [.moveToOutput([.name("2")]), .mode("default")])
+    #expect(monitorByKey["Tab"] == [.focus(.output([.next])), .mode("default")])
+    #expect(monitorByKey["Shift+Tab"] == [.moveWorkspaceToOutput([.next]), .mode("default")])
+    #expect(monitorByKey["h"] == [.focus(.output([.direction(.left)])), .mode("default")])
+    #expect(monitorByKey["Shift+Right"] == [.moveToOutput([.direction(.right)]), .mode("default")])
+    #expect(monitorByKey["Escape"] == [.mode("default")])
+    #expect(monitorByKey["Return"] == [.mode("default")])
+    #expect(monitorByKey["Mod1+grave"] == [.mode("default")])
     #expect(byKey["Mod1+Shift+c"] == [.reload])
     #expect(byKey["Mod1+Shift+r"] == [.restart])
     #expect(byKey["Mod1+Shift+e"] == [.exit])

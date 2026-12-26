@@ -2,12 +2,14 @@
 
 A fast, i3-compatible tiling window manager for macOS 15+ that works with System Integrity Protection (SIP) enabled.
 
-`ring` speaks i3's config language and IPC protocol, places each workspace on its own native macOS Space ("stage") for sub-frame workspace switching, ships a pure-C `ring-msg` client for ~2 ms bar and script queries, and includes a live menu bar border customizer.
+> **Note:** macOS 15 and macOS 27.3+ have been live-tested on hardware; macOS 26 has not been tested on a real Mac yet. Issues and PRs are appreciated.
+
+`ring` speaks i3's config language and IPC protocol, hides inactive workspaces on a native macOS Space by default (with opt-in per-workspace `stage` Spaces for sub-frame multi-window switching up to macOS 27.2), ships a pure-C `ring-msg` client for ~2 ms bar and script queries, and includes a live menu bar border customizer.
 
 ## Highlights
 
-- **i3 config and IPC**: familiar `bindsym`, `mode`, `for_window`, `assign`, `scratchpad`, `gaps`, `smart_borders`, `i3-ipc` socket (`$RINGSOCK` / `$I3SOCK`), and event hooks.
-- **Instant workspace switching**: per-workspace native Spaces slide in one WindowServer call regardless of window count, keeping System Integrity Protection enabled.
+- **Native TOML & i3 config + IPC**: clean `~/.config/ring/ring.toml` config out of the box alongside full compatibility with existing `~/.config/ring/config` i3 files (`bindsym`, `mode`, `for_window`, `assign`, `scratchpad`, `gaps`, `smart_borders`), `i3-ipc` socket (`$RINGSOCK` / `$I3SOCK`), and event hooks.
+- **Fast workspace switching**: moves hidden workspaces to a native macOS Space by default (`hide_method auto` defaults to `space` to avoid menu bar tint/flicker), with opt-in `hide_method stage` for single-call per-workspace Space sliding regardless of window count, all with System Integrity Protection enabled. macOS 27.3 blocks private Space operations, so there `ring` [parks hidden windows at the screen corner](docs/usage.md#macos-273-and-later) instead.
 - **Fast scripting & bars**: `ring-msg` is written in plain C with no Swift or AppKit startup overhead (~2 ms end-to-end CLI round-trip).
 - **Live border customization**: adjust border style, width, floating rules, edge rules, and colors from the menu bar with instant preview and lossless config patching.
 - **Session persistence**: restarting `ring` (`ring restart` or `ring --replace`) restores your tiling tree, workspaces, and parked windows in place.
@@ -31,7 +33,7 @@ Measured on an **Apple M2 MacBook Air (macOS 15.7.7)** against upstream Dinky `0
 | **150-window state JSON dump** (`Release -O`) | **0.19 ms** | 3.06 ms† | 1.20 ms† | **16.3×** vs dinky/main · **6.4×** vs AeroSpace |
 
 - **60 Hz frame budget**: a single display refresh is `16.7 ms` (`8.3 ms` at 120 Hz). `ring` completes 2-window and 6-window workspace switches inside a single frame.
-- **Measurement notes**: CLI query (`1.97 ms` median over 40 runs; full `get_tree` is `2.13 ms`), idle memory (`11.97 MB` footprint / `7.27 MB` RSS, `0.00/s` package-idle wakeups), and the 150-window `Release -O` microbenchmark (`188.3 µs`) were measured live on installed `ring` (`5c7fb2f`). \*Live desktop window timings come from the M2 `stages-2` `wmbench` capture taken before PR #2 slimmed `ring`'s AX open/close paths, so current `main` is at least as fast on switches and faster on open/close. †150-window microbenchmark baselines use `dinky/main` (`5dfcaca`) and AeroSpace `v0.19.2-Beta` compiled in `Release -O` on Swift 6.1.2.
+- **Measurement notes**: CLI query (`1.97 ms` median over 40 runs; full `get_tree` is `2.13 ms`), idle memory (`11.97 MB` footprint / `7.27 MB` RSS, `0.00/s` package-idle wakeups), and the 150-window `Release -O` microbenchmark (`188.3 µs`) were measured live on installed `ring` (`5c7fb2f`). \*Live desktop window timings come from the M2 `stages-2` `wmbench` capture (`hide_method stage`) taken before PR #2 slimmed `ring`'s AX open/close paths, so current `main` is at least as fast on switches and faster on open/close. †150-window microbenchmark baselines use `dinky/main` (`5dfcaca`) and AeroSpace `v0.19.2-Beta` compiled in `Release -O` on Swift 6.1.2.
 
 ## Getting Started
 
@@ -42,7 +44,7 @@ Needs macOS 15.0 or later, on Apple silicon or Intel. Quit any other tiling wind
 1. Download the DMG from the [latest release](https://github.com/1knth/ring-wm/releases/latest), open it and drag **ring** into **Applications**.
 2. Eject the DMG, so only one copy of `ring.app` is on your system.
 3. Open ring. The release is not notarized by Apple, so macOS blocks the first launch: go to **System Settings → Privacy & Security**, click **Open Anyway** and confirm.
-4. Grant **Accessibility** access when asked, in **System Settings → Privacy & Security → Accessibility**.
+4. Grant **Accessibility** access when asked, in **System Settings → Privacy & Security → Accessibility** (**Device Control and Data Access** on macOS 27.0 to 27.2). On macOS 27.3 or later the setting is **System & App Protection Override**: add ring there and choose **Override System Protections**, not **Choose Apps**.
 
 ### First keys
 
@@ -64,10 +66,10 @@ The rest are in the [usage guide](docs/usage.md#default-keybindings).
 
 ### Make it yours
 
-On first launch, `ring` writes a starter config to `~/.config/ring/config`, in i3's format. Edit it, then press `⌥ ⇧ C` to reload. To start ring at login, add:
+On first launch, `ring` writes a starter config to `~/.config/ring/ring.toml` (existing i3-format `~/.config/ring/config` files continue to work untouched). Edit it, then press `⌥ ⇧ C` to reload. To start ring at login, add:
 
-```conf
-start_at_login yes
+```toml
+start_at_login = true
 ```
 
 For the command line, link the bundled tools into a directory on your `PATH` and check your setup:
@@ -78,6 +80,8 @@ ln -sf /Applications/ring.app/Contents/MacOS/ring ~/.local/bin/ring
 ln -sf /Applications/ring.app/Contents/MacOS/ring-msg ~/.local/bin/ring-msg
 ring doctor
 ```
+
+To install the bundled agent skill for coding agents (`~/.agents/skills/ring`, plus `~/.claude/skills/ring` and `~/.codex/skills/ring` when present), run `ring skill install`.
 
 ### Build from source
 

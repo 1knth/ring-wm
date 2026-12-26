@@ -52,9 +52,8 @@ extension WindowManager {
         }
         guard let record = records[wanted], let placement = result.placement(of: wanted) else { return }
         noteFront(record.pid, on: placement.outputUUID)
-        // Tiled windows do not overlap, so focusing one need not raise it, and not raising it keeps floating
-        // windows above the tiled ones as in i3. Floating and fullscreen windows come to the front.
-        let raise = (placement.isFloating || placement.isFullscreen) && unraisedFocus != wanted
+        let raise = (placement.isFloating || placement.isFullscreen
+            || overlapsVisibleTiled(wanted, placement: placement, in: result)) && unraisedFocus != wanted
         // Within one app the window that is key now is told it lost the keyboard, hidden or not.
         var previous: UInt32?
         switch observedFocus {
@@ -67,6 +66,24 @@ extension WindowManager {
             apps.raise(wanted, pid: record.pid)
             overlays.restack(wanted)
         }
+    }
+
+    private func overlapsVisibleTiled(_ window: UInt32, placement: WindowPlacement, in result: RenderResult) -> Bool {
+        guard !placement.isFloating, !placement.isFullscreen else { return false }
+        let wantedFrame = actualFrame(of: window) ?? placement.frame
+        for other in result.windows where other.window != window {
+            if other.isVisible, !other.isFloating, !other.isFullscreen, other.workspace == placement.workspace {
+                let otherFrame = actualFrame(of: other.window) ?? records[other.window]?.facts.frame ?? other.frame
+                let overlap = wantedFrame.intersection(otherFrame)
+                if !overlap.isNull && overlap.width > 1 && overlap.height > 1 { return true }
+            } else if cornerParked.contains(other.window) {
+                let otherFrame = actualFrame(of: other.window) ?? ledger.requested(other.window)
+                    ?? records[other.window]?.facts.frame ?? other.frame
+                let overlap = wantedFrame.intersection(otherFrame)
+                if !overlap.isNull && overlap.width > 0 && overlap.height > 0 { return true }
+            }
+        }
+        return false
     }
 
     private func noteFront(_ pid: Int32, on outputUUID: String?) {
@@ -104,7 +121,7 @@ extension WindowManager {
 
     func checkFocus() {
         focusCheckScheduled = false
-        guard isRunning, !isStartingUp, !isMissionControlActive else { return }
+        guard isRunning, !isPausedForPermission, !isStartingUp, !isMissionControlActive else { return }
         focusRecheck?.cancel()
         focusRecheck = nil
         let front = server.frontPID()
@@ -119,7 +136,7 @@ extension WindowManager {
         apps.focusedWindow(pid: front) { [weak self] window in
             guard let self else { return }
             if generation == self.focusGeneration { self.inFlightFocusPID = nil }
-            guard self.isRunning, generation == self.focusGeneration, self.server.frontPID() == front else { return }
+            guard self.isRunning, !self.isPausedForPermission, generation == self.focusGeneration, self.server.frontPID() == front else { return }
             self.observed(self.classify(front: front, window: window))
         }
     }
@@ -172,9 +189,27 @@ extension WindowManager {
         let requestInFlight = pendingFocus != nil && pendingAge < FocusPolicy.grace
 
         if let wanted, focus != .visible(wanted),
-           server.facts(wanted).map({ WindowClassifier.presence($0, ownPID: ownPID) != .present }) ?? true {
+           server.facts(wanted).map({ presence(of: $0, record: records[wanted]) != .present }) ?? true {
             scheduleSync()
             return
+        }
+
+        if let wanted, focus != .visible(wanted),
+           let pid = records[wanted]?.pid, let grace = unhidingPIDs[pid], scheduler.now < grace.deadline {
+            let stillHidden = server.facts(wanted).map { $0.isAppHidden || !$0.isVisible } ?? true
+            if stillHidden {
+                recheckFocus(after: FocusPolicy.grace)
+                return
+            }
+            if pendingFocus?.window == wanted {
+                if scheduler.now >= grace.earliestClear {
+                    scheduleSync()
+                    recheckFocus(after: FocusPolicy.grace)
+                } else {
+                    recheckFocus(after: max(grace.earliestClear - scheduler.now, FocusPolicy.grace - pendingAge))
+                }
+                return
+            }
         }
 
         if case .hidden(let window) = focus, window == keyWhenHidden {
@@ -270,6 +305,10 @@ extension WindowManager {
         pendingFocus = nil
         focusedWindowWentAway = false
         reassertions = 0
+        if !deferredHidePIDs.isEmpty {
+            deferredHidePIDs.removeAll()
+            scheduleCommit()
+        }
     }
 
     /// Puts focus back where the tree wants it. If macOS does not come round after a few tries (an app that
@@ -278,6 +317,10 @@ extension WindowManager {
         guard reassertions < 3 else {
             pendingFocus = nil
             focusedWindowWentAway = false
+            if !deferredHidePIDs.isEmpty {
+                deferredHidePIDs.removeAll()
+                scheduleCommit()
+            }
             return
         }
         reassertions += 1

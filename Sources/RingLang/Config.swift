@@ -274,7 +274,6 @@ public enum TilingDragMode: String, Sendable, Equatable, CaseIterable {
 
 /// ring's `hide_method`: how windows of hidden workspaces are taken off screen.
 public enum HideMethod: String, Sendable, Equatable, CaseIterable {
-    /// `stage` where macOS allows it, then `space`, then `corner`.
     case auto
     /// Every workspace on a Space of its own; a switch slides two Spaces.
     case stage
@@ -410,6 +409,7 @@ public struct Config: Sendable, Equatable {
     public var floatingMaximumSize = SizeSetting(width: 0, height: 0)
     public var defaultOrientation: TreeSettings.DefaultOrientation = .auto
     public var workspaceLayout: WorkspaceLayout = .default
+    public var workspaceScope: WorkspaceScope = .global
     public var titleAlign: TreeSettings.TitleAlign = .left
     /// `default_border`. ring's default is `pixel 2` (i3's is `normal 2`).
     public var defaultBorder = BorderSetting(style: .pixel, width: 2)

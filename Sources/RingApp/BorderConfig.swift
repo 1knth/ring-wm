@@ -11,7 +11,12 @@ struct BorderCustomization: Equatable {
     var focusedInactive: ColorClass
     var unfocused: ColorClass
 
-    static let defaults = BorderCustomization(config: Config())
+    static let defaults: BorderCustomization = {
+        var value = BorderCustomization(config: Config())
+        value.defaultBorder = BorderSetting(style: .none, width: 0)
+        value.defaultFloatingBorder = BorderSetting(style: .none, width: 0)
+        return value
+    }()
 
     init(config: Config) {
         defaultBorder = config.defaultBorder
@@ -97,7 +102,19 @@ enum BorderConfigPatcher {
         var indent: String
     }
 
-    static func patch(_ text: String, from original: BorderCustomization, to updated: BorderCustomization) -> String {
+    static func patch(
+        _ text: String,
+        path: String = "",
+        from original: BorderCustomization,
+        to updated: BorderCustomization
+    ) -> String {
+        if ConfigLoader.isTomlPath(path) {
+            return patchToml(text, from: original, to: updated)
+        }
+        return patchI3(text, from: original, to: updated)
+    }
+
+    private static func patchI3(_ text: String, from original: BorderCustomization, to updated: BorderCustomization) -> String {
         let changed = Directive.allCases.filter { $0.changed(from: original, to: updated) }
         guard !changed.isEmpty else { return text }
 
@@ -276,5 +293,301 @@ enum BorderConfigPatcher {
         [colors.border, colors.background, colors.text, colors.indicator, colors.childBorder]
             .map(\.description)
             .joined(separator: " ")
+    }
+
+    private static func formatBorderStyle(_ style: BorderStyle) -> String {
+        switch style {
+        case .none: "none"
+        case .pixel: "pixel"
+        case .normal: "normal"
+        }
+    }
+
+    private static func patchToml(_ text: String, from original: BorderCustomization, to updated: BorderCustomization) -> String {
+        struct TomlUpdate {
+            var key: String
+            var value: String
+            var insertIfMissing: Bool
+        }
+
+        var updates: [TomlUpdate] = []
+        if original.defaultBorder != updated.defaultBorder {
+            if original.defaultBorder.style != updated.defaultBorder.style {
+                updates.append(TomlUpdate(key: "style", value: "\"\(formatBorderStyle(updated.defaultBorder.style))\"", insertIfMissing: true))
+            }
+            if updated.defaultBorder.style != .none {
+                updates.append(TomlUpdate(key: "width", value: "\(max(0, updated.defaultBorder.width))", insertIfMissing: true))
+            } else {
+                updates.append(TomlUpdate(key: "width", value: "0", insertIfMissing: false))
+            }
+        }
+        if original.defaultFloatingBorder != updated.defaultFloatingBorder {
+            if original.defaultFloatingBorder.style != updated.defaultFloatingBorder.style {
+                updates.append(
+                    TomlUpdate(key: "floating_style", value: "\"\(formatBorderStyle(updated.defaultFloatingBorder.style))\"", insertIfMissing: true)
+                )
+            }
+            if updated.defaultFloatingBorder.style != .none {
+                updates.append(TomlUpdate(key: "floating_width", value: "\(max(0, updated.defaultFloatingBorder.width))", insertIfMissing: true))
+            } else {
+                updates.append(TomlUpdate(key: "floating_width", value: "0", insertIfMissing: false))
+            }
+        }
+        if original.smartBorders != updated.smartBorders {
+            updates.append(TomlUpdate(key: "smart", value: "\"\(formatSmartBorders(updated.smartBorders))\"", insertIfMissing: true))
+        }
+        if original.hideEdgeBorders != updated.hideEdgeBorders {
+            updates.append(TomlUpdate(key: "hide_edge", value: "\"\(updated.hideEdgeBorders.rawValue)\"", insertIfMissing: true))
+        }
+        if original.focused.childBorder != updated.focused.childBorder {
+            updates.append(TomlUpdate(key: "focused", value: "\"\(updated.focused.childBorder.description)\"", insertIfMissing: true))
+        }
+        if original.unfocused.childBorder != updated.unfocused.childBorder {
+            updates.append(TomlUpdate(key: "unfocused", value: "\"\(updated.unfocused.childBorder.description)\"", insertIfMissing: true))
+        }
+        if original.focusedInactive.childBorder != updated.focusedInactive.childBorder {
+            updates.append(TomlUpdate(key: "inactive", value: "\"\(updated.focusedInactive.childBorder.description)\"", insertIfMissing: true))
+        }
+        if original.focused.indicator != updated.focused.indicator {
+            updates.append(TomlUpdate(key: "indicator", value: "\"\(updated.focused.indicator.description)\"", insertIfMissing: true))
+        }
+        guard !updates.isEmpty else { return text }
+
+        let hasTrailingNewline = text.hasSuffix("\n")
+        var physical = text.components(separatedBy: "\n")
+        if hasTrailingNewline { physical.removeLast() }
+        let lineEnding = physical.first?.hasSuffix("\r") == true ? "\r\n" : "\n"
+        var output = physical.map { $0.hasSuffix("\r") ? String($0.dropLast()) : $0 }
+
+        var migrated: [(key: String, value: String)] = []
+        var topLevelRemovals: [Int] = []
+        var topLevelArrayDepth = 0
+
+        for (index, line) in output.enumerated() {
+            let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
+            if topLevelArrayDepth == 0 {
+                if trimmed.hasPrefix("[") { break }
+                if !trimmed.isEmpty, !trimmed.hasPrefix("#"), let (path, value) = parseTomlAssignment(trimmed) {
+                    var extracted: [(key: String, value: String)]?
+                    if path.count == 2, path[0] == "borders" {
+                        extracted = [(path[1], value)]
+                    } else if path == ["borders"] {
+                        extracted = parseTomlInlineTableEntries(value)
+                    }
+                    if let extracted {
+                        for entry in extracted {
+                            if let existing = migrated.firstIndex(where: { $0.key == entry.key }) {
+                                migrated[existing].value = entry.value
+                            } else {
+                                migrated.append(entry)
+                            }
+                        }
+                        topLevelRemovals.append(index)
+                    }
+                }
+            }
+            topLevelArrayDepth = max(0, topLevelArrayDepth + bracketDelta(in: line))
+        }
+
+        for index in topLevelRemovals.reversed() {
+            output.remove(at: index)
+        }
+
+        var arrayDepth = 0
+        var inBorders = false
+        var bordersHeaderIndex: Int?
+        var bordersLastContentIndex: Int?
+        var sectionIndent: String?
+        var existingKeys: [String: (index: Int, indent: String)] = [:]
+
+        for (index, line) in output.enumerated() {
+            let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
+            if arrayDepth == 0 {
+                if trimmed.hasPrefix("[[") {
+                    inBorders = false
+                } else if let header = parseTomlTableHeader(trimmed) {
+                    if header == "borders" {
+                        inBorders = true
+                        bordersHeaderIndex = index
+                        bordersLastContentIndex = index
+                    } else {
+                        inBorders = false
+                    }
+                } else if inBorders, !trimmed.isEmpty, !trimmed.hasPrefix("#") {
+                    bordersLastContentIndex = index
+                    let indent = String(line.prefix(while: { $0 == " " || $0 == "\t" }))
+                    if sectionIndent == nil { sectionIndent = indent }
+                    if let (path, _) = parseTomlAssignment(trimmed), path.count == 1 {
+                        existingKeys[path[0]] = (index, indent)
+                    }
+                }
+            }
+            arrayDepth = max(0, arrayDepth + bracketDelta(in: line))
+        }
+
+        if let headerIndex = bordersHeaderIndex {
+            var insertions: [String] = []
+            var handledUpdates: Set<String> = []
+            let indent = sectionIndent ?? ""
+            for entry in migrated where existingKeys[entry.key] == nil {
+                if let update = updates.first(where: { $0.key == entry.key }) {
+                    insertions.append("\(indent)\(entry.key) = \(update.value)")
+                    handledUpdates.insert(entry.key)
+                } else {
+                    insertions.append("\(indent)\(entry.key) = \(entry.value)")
+                }
+            }
+            for update in updates where !handledUpdates.contains(update.key) {
+                if let existing = existingKeys[update.key] {
+                    output[existing.index] = "\(existing.indent)\(update.key) = \(update.value)"
+                } else if update.insertIfMissing {
+                    insertions.append("\(indent)\(update.key) = \(update.value)")
+                }
+            }
+            if !insertions.isEmpty {
+                let insertAt = (bordersLastContentIndex ?? headerIndex) + 1
+                output.insert(contentsOf: insertions, at: min(insertAt, output.count))
+            }
+        } else {
+            var entries = migrated
+            for update in updates {
+                if let existingIndex = entries.firstIndex(where: { $0.key == update.key }) {
+                    entries[existingIndex].value = update.value
+                } else if update.insertIfMissing {
+                    entries.append((update.key, update.value))
+                }
+            }
+            if !entries.isEmpty {
+                if let last = output.last, !last.trimmingCharacters(in: .whitespaces).isEmpty {
+                    output.append("")
+                }
+                output.append("[borders]")
+                for entry in entries {
+                    output.append("\(entry.key) = \(entry.value)")
+                }
+            }
+        }
+
+        if output.isEmpty { return "" }
+        let joined = output.joined(separator: lineEnding)
+        return hasTrailingNewline || text.isEmpty ? joined + lineEnding : joined
+    }
+
+    private static func parseTomlTableHeader(_ trimmed: Substring) -> String? {
+        guard trimmed.hasPrefix("["), !trimmed.hasPrefix("[[") else { return nil }
+        let content = stripTomlComment(trimmed)
+        guard content.hasSuffix("]") else { return nil }
+        let inner = content.dropFirst().dropLast().trimmingCharacters(in: .whitespaces)
+        return unquoteTomlKey(inner)
+    }
+
+    private static func parseTomlAssignment(_ trimmed: Substring) -> (path: [String], value: String)? {
+        var equalsIndex: Substring.Index?
+        scanUnquoted(trimmed) { index, ch in
+            if ch == "#" { return false }
+            if ch == "=" {
+                equalsIndex = index
+                return false
+            }
+            return true
+        }
+        guard let equalsIndex else { return nil }
+        let rawKey = trimmed[..<equalsIndex]
+        var path: [String] = []
+        var start = rawKey.startIndex
+        scanUnquoted(rawKey) { index, ch in
+            if ch == "." {
+                path.append(unquoteTomlKey(rawKey[start..<index].trimmingCharacters(in: .whitespaces)))
+                start = rawKey.index(after: index)
+            }
+            return true
+        }
+        path.append(unquoteTomlKey(rawKey[start..<rawKey.endIndex].trimmingCharacters(in: .whitespaces)))
+        guard path.allSatisfy({ !$0.isEmpty }) else { return nil }
+        let value = String(stripTomlComment(trimmed[trimmed.index(after: equalsIndex)...]))
+        return (path, value)
+    }
+
+    private static func parseTomlInlineTableEntries(_ rawValue: String) -> [(key: String, value: String)]? {
+        guard rawValue.hasPrefix("{"), rawValue.hasSuffix("}") else { return nil }
+        let inner = rawValue.dropFirst().dropLast()
+        var segments: [Substring] = []
+        var start = inner.startIndex
+        var depth = 0
+        scanUnquoted(inner) { index, ch in
+            if ch == "[" || ch == "{" {
+                depth += 1
+            } else if ch == "]" || ch == "}" {
+                depth = max(0, depth - 1)
+            } else if ch == "," && depth == 0 {
+                segments.append(inner[start..<index])
+                start = inner.index(after: index)
+            }
+            return true
+        }
+        segments.append(inner[start..<inner.endIndex])
+
+        var entries: [(key: String, value: String)] = []
+        for segment in segments {
+            let trimmed = segment.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty { continue }
+            guard let (path, value) = parseTomlAssignment(Substring(trimmed)), path.count == 1 else { continue }
+            entries.append((path[0], value))
+        }
+        return entries
+    }
+
+    private static func unquoteTomlKey(_ raw: String) -> String {
+        if raw.count >= 2, (raw.hasPrefix("\"") && raw.hasSuffix("\"")) || (raw.hasPrefix("'") && raw.hasSuffix("'")) {
+            return String(raw.dropFirst().dropLast())
+        }
+        return raw
+    }
+
+    private static func stripTomlComment(_ text: Substring) -> Substring {
+        var end = text.endIndex
+        scanUnquoted(text) { index, ch in
+            if ch == "#" {
+                end = index
+                return false
+            }
+            return true
+        }
+        return Substring(text[..<end].trimmingCharacters(in: .whitespaces))
+    }
+
+    private static func bracketDelta(in line: String) -> Int {
+        var delta = 0
+        scanUnquoted(Substring(line)) { _, ch in
+            if ch == "#" { return false }
+            if ch == "[" { delta += 1 }
+            else if ch == "]" { delta -= 1 }
+            return true
+        }
+        return delta
+    }
+
+    private static func scanUnquoted(_ text: Substring, _ visit: (Substring.Index, Character) -> Bool) {
+        var inDouble = false
+        var inSingle = false
+        var escaped = false
+        for index in text.indices {
+            let ch = text[index]
+            if escaped {
+                escaped = false
+                continue
+            }
+            if ch == "\\" && inDouble {
+                escaped = true
+                continue
+            }
+            if ch == "\"" && !inSingle {
+                inDouble.toggle()
+            } else if ch == "'" && !inDouble {
+                inSingle.toggle()
+            } else if !inDouble && !inSingle, !visit(index, ch) {
+                return
+            }
+        }
     }
 }

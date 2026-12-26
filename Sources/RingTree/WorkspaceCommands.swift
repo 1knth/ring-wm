@@ -25,10 +25,17 @@ public extension Tree {
     func workspace(_ selector: WorkspaceSelector) -> Con? {
         switch selector {
         case .name(let name):
+            if settings.workspaceScope == .output {
+                return existingWorkspace(named: scopedWorkspaceName(text: name, on: focusedOutput ?? outputs.first))
+            }
             return existingWorkspace(named: name)
         case .number(let text):
             let number = Self.workspaceNumber(ofName: text)
-            return number == -1 ? nil : existingWorkspace(number: number)
+            guard number != -1 else { return nil }
+            if settings.workspaceScope == .output {
+                return existingScopedWorkspace(forNumberText: text, on: focusedOutput ?? outputs.first)
+            }
+            return existingWorkspace(number: number)
         case .current:
             return focusedWorkspace
         case .backAndForth:
@@ -215,10 +222,27 @@ public extension Tree {
         }
         switch selector {
         case .name(let name):
+            if settings.workspaceScope == .output {
+                let resolved = resolveScopedTarget(name: name, on: focusedOutput ?? outputs.first)
+                if !noAutoBackAndForth, maybeBackAndForth(to: resolved.name) { return }
+                if let workspace = workspace(named: resolved.name, on: resolved.output) { show(workspace: workspace) }
+                return
+            }
             if !noAutoBackAndForth, maybeBackAndForth(to: name) { return }
             if let workspace = workspace(named: name) { show(workspace: workspace) }
         case .number(let text):
             let number = try Self.parseWorkspaceNumber(text)
+            if settings.workspaceScope == .output {
+                let targetOutput = focusedOutput ?? outputs.first
+                if let existing = existingScopedWorkspace(forNumberText: text, on: targetOutput) {
+                    if !noAutoBackAndForth, maybeBackAndForth(to: existing.name) { return }
+                    show(workspace: existing)
+                    return
+                }
+                let resolved = resolveScopedTarget(name: text, on: targetOutput)
+                if let workspace = workspace(named: resolved.name, on: resolved.output) { show(workspace: workspace) }
+                return
+            }
             guard let existing = existingWorkspace(number: number) else {
                 if let workspace = workspace(named: text) { show(workspace: workspace) }
                 return
@@ -263,6 +287,30 @@ private extension Tree {
         guard let name = previousWorkspaceName else { return nil }
         return workspace(named: name)
     }
+
+    func resolveScopedTarget(name: String, on output: Con?) -> (name: String, output: Con?) {
+        if Self.hasMonitorPrefix(name) {
+            return (name, nil)
+        }
+        return (scopedWorkspaceName(text: name, on: output), output)
+    }
+
+    func existingScopedWorkspace(forNumberText text: String, on output: Con?) -> Con? {
+        if let parts = Self.monitorPrefixParts(text) {
+            if let exact = existingWorkspace(named: text) { return exact }
+            let number = Self.workspaceNumber(ofName: String(parts.remainder))
+            return workspaces.first { Self.monitorPrefixIndex($0.name) == parts.index && $0.num == number }
+        }
+        let number = Self.workspaceNumber(ofName: text)
+        guard number != -1 else { return nil }
+        guard let output else { return existingWorkspace(number: number) }
+        let index = monitorIndex(of: output) ?? 1
+        if index > 1 {
+            return workspaces.first { Self.monitorPrefixIndex($0.name) == index && $0.num == number }
+        }
+        let home = assignedOutput(forWorkspace: text, number: number) ?? output
+        return home.nodes.first { $0.kind == .workspace && !Self.hasMonitorPrefix($0.name) && $0.num == number }
+    }
 }
 
 // MARK: Moving a container to a workspace
@@ -277,16 +325,32 @@ public extension Tree {
     /// i3's `cmd_move_con_to_workspace`, `cmd_move_con_to_workspace_name`, `cmd_move_con_to_workspace_number`
     /// and `cmd_move_con_to_workspace_back_and_forth`.
     func move(_ con: Con, to selector: WorkspaceSelector, noAutoBackAndForth: Bool = false) throws(TreeError) {
+        let conOutput = con.workspace?.outputCon
+        let targetOutput = (conOutput?.isInternal == false ? conOutput : nil) ?? focusedOutput ?? outputs.first
         var candidates: [Con] = []
         switch selector {
         case .name(let name):
             if Self.isInternalWorkspaceName(name) {
                 throw TreeError("You cannot move containers to i3-internal workspaces (\"\(name)\").")
             }
-            if let workspace = workspace(named: name) { candidates.append(workspace) }
+            if settings.workspaceScope == .output {
+                let resolved = resolveScopedTarget(name: name, on: targetOutput)
+                if let workspace = workspace(named: resolved.name, on: resolved.output) { candidates.append(workspace) }
+            } else if let workspace = workspace(named: name) {
+                candidates.append(workspace)
+            }
         case .number(let text):
             let number = try Self.parseWorkspaceNumber(text)
-            if let workspace = existingWorkspace(number: number) ?? workspace(named: text) { candidates.append(workspace) }
+            if settings.workspaceScope == .output {
+                if let existing = existingScopedWorkspace(forNumberText: text, on: targetOutput) {
+                    candidates.append(existing)
+                } else {
+                    let resolved = resolveScopedTarget(name: text, on: targetOutput)
+                    if let workspace = workspace(named: resolved.name, on: resolved.output) { candidates.append(workspace) }
+                }
+            } else if let workspace = existingWorkspace(number: number) ?? workspace(named: text) {
+                candidates.append(workspace)
+            }
         case .next, .prev, .nextOnOutput, .prevOnOutput:
             if let workspace = turn(selector) { candidates.append(workspace) }
         case .current:
@@ -334,7 +398,7 @@ public extension Tree {
             throw TreeError("New workspace \"\(new)\" already exists")
         }
         workspace.name = new
-        workspace.num = Self.workspaceNumber(ofName: new)
+        workspace.num = effectiveWorkspaceNumber(ofName: new)
 
         // Back to its sorted place among the output's workspaces. What the output shows does not change: the
         // focus order is left alone.
@@ -351,7 +415,8 @@ public extension Tree {
         events.append(.workspace(.rename, current: workspace, old: nil))
 
         let previouslyFocused = focused
-        if let assigned = assignedOutput(forWorkspace: workspace.name, number: workspace.num), assigned !== workspace.parent {
+        let assignmentNumber = (settings.workspaceScope == .output && Self.hasMonitorPrefix(workspace.name)) ? -1 : workspace.num
+        if let assigned = assignedOutput(forWorkspace: workspace.name, number: assignmentNumber), assigned !== workspace.parent {
             moveWorkspace(workspace, toOutput: assigned)
         }
         if focused !== previouslyFocused, previouslyFocused.parent != nil, previouslyFocused.kind != .root {

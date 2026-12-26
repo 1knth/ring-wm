@@ -77,7 +77,7 @@ extension WindowManager {
     }
 
     func hideNewAgentWindow(_ window: UInt32, pid: Int32) {
-        guard isRunning, agents[pid] != nil, let space = spaceOfManagedWindows(pid),
+        guard isRunning, !isPausedForPermission, agents[pid] != nil, let space = spaceOfManagedWindows(pid),
               let facts = server.facts(window), isStray(window, facts, from: space) else { return }
         hide([window], of: pid, on: space)
     }

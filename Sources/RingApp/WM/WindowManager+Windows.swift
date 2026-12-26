@@ -12,7 +12,7 @@ import Foundation
 extension WindowManager {
     func sync() {
         syncScheduled = false
-        guard isRunning else { return }
+        guard isRunning, !isPausedForPermission else { return }
         forgetEndedAgents()
         movedToVerify.removeAll()
         let decorations = usesStages ? overlays.windows.map(\.id) : []
@@ -20,12 +20,34 @@ extension WindowManager {
             return read(.windows, answered: false)
         }
         read(.windows, answered: true)
-        checkHold()
         var needsCommit = lastRender == nil
+        if !unhidingPIDs.isEmpty {
+            let now = scheduler.now
+            unhidingPIDs = unhidingPIDs.filter { $0.value.deadline > now }
+            for (pid, grace) in unhidingPIDs where now >= grace.earliestClear {
+                let managed = records.values.filter { $0.pid == pid && $0.stage == .managed }
+                guard !managed.isEmpty else { continue }
+                if managed.allSatisfy({ seen[$0.id].map { !$0.isAppHidden && $0.isVisible } ?? false }) {
+                    unhidingPIDs[pid] = nil
+                    needsCommit = true
+                    if let render = lastRender {
+                        if let focused = render.focusedWindow, records[focused]?.pid == pid,
+                           observedFocus != .visible(focused) || pendingFocus?.window == focused {
+                            mustApplyFocus = true
+                        }
+                        for placement in render.windows where placement.isVisible {
+                            guard records[placement.window]?.pid == pid, let workspace = placement.workspace else { continue }
+                            drawnStacking[workspace] = nil
+                        }
+                    }
+                }
+            }
+        }
+        checkHold()
         if noteOverlaySpaces(decorations, in: seen) { needsCommit = true }
         leavingHints = [:]
         for record in records.values where record.stage == .managed {
-            let stays = seen[record.id].map { WindowClassifier.presence($0, ownPID: ownPID) == .present } ?? false
+            let stays = seen[record.id].map { presence(of: $0, record: record) == .present } ?? false
             if !stays, let con = tree.con(window: record.id) { leavingHints[record.id] = treeHint(for: con) }
         }
         for record in records.values where seen[record.id] == nil {
@@ -71,22 +93,44 @@ extension WindowManager {
             guard let window = con.window, records[window.id]?.stage != .managed else { continue }
             changed = true
             if let record = records[window.id],
-               case .suspended(let reason) = WindowClassifier.presence(record.facts, ownPID: ownPID) {
+               case .suspended(let reason) = presence(of: record.facts, record: record) {
                 record.stage = .suspended(reason)
                 park(con, window: window.id)
             } else {
                 treeUnmanage(con)
+                pruneRingHiddenPID(window.pid)
             }
         }
         for id in parked.keys where records[id] == nil { parked[id] = nil }
         return changed
     }
 
+    func presence(of facts: ServerFacts, id: UInt32? = nil, record: WindowRecord?) -> Presence {
+        let base = WindowClassifier.presence(facts, ownPID: ownPID)
+        let isManaged = record?.stage == .managed || (record == nil && id.flatMap { tree.con(window: $0) } != nil)
+        let ringManagedHide = ringHiddenPIDs.contains(facts.pid) || isUnhiding(facts.pid, at: scheduler.now)
+        guard isManaged, ringManagedHide else { return base }
+        if base == .suspended(.appHidden)
+            || (!usesSpaces && facts.exists && !facts.isMinimized && (base == .absent || base == .offSpace)) {
+            if facts.spaceID != 0, facts.isOnFullscreenSpace { return .suspended(.nativeFullscreen) }
+            return .present
+        }
+        return base
+    }
+
+    private func pruneRingHiddenPID(_ pid: Int32) {
+        guard ringHiddenPIDs.contains(pid),
+              !records.values.contains(where: { $0.pid == pid && $0.stage == .managed }) else { return }
+        ringHiddenPIDs.remove(pid)
+        unhidingPIDs[pid] = nil
+        if processStart(pid) != nil { apps.setHidden(false, for: pid) }
+    }
+
     // MARK: One window
 
     private func update(_ id: UInt32, _ facts: ServerFacts, describeQueue: inout [WindowRecord],
                         reacquaintQueue: inout [WindowRecord]) -> Bool {
-        let presence = WindowClassifier.presence(facts, ownPID: ownPID)
+        let presence = presence(of: facts, id: id, record: records[id])
         guard let record = records[id] else {
             guard presence != .absent else { return false }
             let identity = appIdentity(facts.pid)
@@ -97,6 +141,7 @@ extension WindowManager {
             if let con = tree.con(window: id), presence == .present {
                 record.stage = .managed
                 record.floats = con.isInsideFloating
+                if !facts.isAppHidden { ringHiddenPIDs.remove(facts.pid) }
                 ledger.adopt(id, facts.frame)
                 reacquaintQueue.append(record)
                 return true
@@ -143,6 +188,26 @@ extension WindowManager {
         }
         if record.stage != previousStage { return true }
         if record.stage == .managed {
+            var relaxedMinSize = false
+            if !record.isDragged, !facts.isChangingFullscreen, modifierDrag?.window != id,
+               facts.isVisible, !facts.isMinimized, !facts.isAppHidden, !cornerParked.contains(id) {
+                relaxedMinSize = relaxMinSize(for: id, observed: facts.frame.size)
+            }
+            if ringHiddenPIDs.contains(facts.pid), previous.isAppHidden, !facts.isAppHidden, facts.isVisible {
+                ringHiddenPIDs.remove(facts.pid)
+                if server.frontPID() == facts.pid {
+                    scheduleFocusCheck()
+                } else {
+                    return true
+                }
+            }
+            if !usesSpaces, lastRender?.placement(of: id)?.isVisible == true,
+               facts.isAppHidden != previous.isAppHidden || facts.isVisible != previous.isVisible {
+                return true
+            }
+            if relaxedMinSize { return true }
+            if !record.isDragged, !facts.isChangingFullscreen, modifierDrag?.window != id,
+               ledger.reconcile(id, at: facts.frame) { return true }
             if facts.isChangingFullscreen != previous.isChangingFullscreen { return true }
             if facts.spaceID != previous.spaceID || facts.frame != previous.frame { return true }
             if let wanted = wantedSpaces[id], facts.spaceID != wanted { return true }
@@ -160,9 +225,12 @@ extension WindowManager {
         suspendHints[record.id] = nil
         tabs.forget(record.id)
         ledger.forget(record.id)
+        windowMinSizes[record.id] = nil
+        clearTrailingReassert(record.id)
         dragged.remove(record.id)
         apps.forget(record.id, pid: record.pid)
         records[record.id] = nil
+        pruneRingHiddenPID(record.pid)
         if !records.values.contains(where: { $0.pid == record.pid }), processStart(record.pid) == nil {
             apps.untrack(pid: record.pid)
         }
@@ -193,6 +261,7 @@ extension WindowManager {
     }
 
     private func describe(_ record: WindowRecord) {
+        guard isRunning, !isPausedForPermission else { return }
         record.stage = .describing
         record.generation += 1
         let generation = record.generation
@@ -206,7 +275,7 @@ extension WindowManager {
     }
 
     private func handleDescribed(_ id: UInt32, generation: Int, description: WindowDescription?) {
-        guard isRunning, let record = records[id], record.stage == .describing,
+        guard isRunning, !isPausedForPermission, let record = records[id], record.stage == .describing,
               record.generation == generation else { return }
         guard let description else {
             record.describeAttempts = bringOnScreenIfStranded(record) ? 0 : record.describeAttempts + 1
@@ -258,6 +327,7 @@ extension WindowManager {
     }
 
     private func reacquaint(_ record: WindowRecord, attempt: Int = 0) {
+        guard isRunning, !isPausedForPermission else { return }
         let id = record.id
         let checkFullscreen = !WindowClassifier.titleBarOptional.contains(record.bundleID)
         apps.describe([id], pid: record.pid, checkFullscreenButton: checkFullscreen) { [weak self] descriptions in
@@ -266,11 +336,11 @@ extension WindowManager {
     }
 
     private func handleReacquainted(_ id: UInt32, description: WindowDescription?, attempt: Int) {
-        guard isRunning, let record = records[id], record.stage == .managed else { return }
+        guard isRunning, !isPausedForPermission, let record = records[id], record.stage == .managed else { return }
         guard let description else {
             guard attempt < 8 else { return }
             scheduler.after(min(0.5 * Double(1 << attempt), 30)) { [weak self] in
-                guard let self, let record = self.records[id], record.stage == .managed else { return }
+                guard let self, let record = self.records[id], record.stage == .managed, record.description == nil else { return }
                 self.reacquaint(record, attempt: attempt + 1)
             }
             return
@@ -349,7 +419,7 @@ extension WindowManager {
             // Only a window with a tab bar can be a tab. Most windows that open at another's frame have none
             // and need not wait.
             apps.isTabbed(id, pid: record.pid) { [weak self] tabbed in
-                guard let self, self.isRunning, !tabbed, let record = self.records[id], record.stage == .held,
+                guard let self, self.isRunning, !self.isPausedForPermission, !tabbed, let record = self.records[id], record.stage == .held,
                       self.tabs.release(id) else { return }
                 self.manage(record, hint: nil)
                 self.scheduleCommit()
@@ -387,6 +457,14 @@ extension WindowManager {
                 // An import: the window goes to its Space's workspace, on the display the Space belongs to.
                 workspace = importWorkspaces[record.facts.spaceID]
                 output = outputName(forSpace: record.facts.spaceID)
+            case nil where tree.outputs.count > 1 && !record.facts.frame.isEmpty:
+                let center = CGPoint(x: record.facts.frame.midX, y: record.facts.frame.midY)
+                let cursor = server.cursor
+                if let targetOutput = tree.outputs.first(where: {
+                    $0.output?.frame.contains(center) == true && $0.output?.frame.contains(cursor) == true
+                }), targetOutput !== tree.focusedOutput {
+                    output = targetOutput.name
+                }
             case nil:
                 break
             }
@@ -398,7 +476,9 @@ extension WindowManager {
         let denied = isAgents || !returning && config.deniesFocus(to: candidate, focused: focused)
             && tree.focusedWorkspace.map { !$0.nodes.isEmpty || !$0.floatingNodes.isEmpty } == true
         let takesFocus = !isStartingUp && hint?.hadFocus != false && server.frontPID() == record.pid && !denied
-        guard let con = treeManage(info, geometry: record.facts.frame, floating: record.floats, workspace: workspace,
+        let screens = tree.outputs.compactMap(\.output).map { ScreenArea(frame: $0.frame, visibleFrame: $0.visibleFrame) }
+        let geometry = Placement.rescueFloatingFrame(record.facts.frame, on: screens)
+        guard let con = treeManage(info, geometry: geometry, floating: record.floats, workspace: workspace,
                                    output: output, hint: hint, atEnd: isStartingUp, focus: takesFocus) else {
             Log.warn("window \(record.id) of \(record.appName) could not be placed in the tree")
             record.stage = .ignored
@@ -407,6 +487,12 @@ extension WindowManager {
         record.stage = .managed
         record.deniedFocusAt = denied ? scheduler.now : nil
         ledger.invalidate(record.id)
+        if !isStartingUp, server.isLeftMouseDown, !record.floats,
+           record.facts.frame.insetBy(dx: -Self.grabMargin, dy: -Self.grabMargin).contains(server.cursor) {
+            record.isDragged = true
+            dragged.insert(record.id)
+            held = (held ?? []).union([record.id])
+        }
         if !returning {
             let matched = Candidates.candidate(con)
             for commands in config.forWindowCommands(for: matched, focused: focused) { run?(commands, con) }
@@ -425,6 +511,9 @@ extension WindowManager {
         record.isDragged = false
         dragged.remove(id)
         ledger.forget(id)
+        windowMinSizes[id] = nil
+        clearTrailingReassert(id)
+        pruneRingHiddenPID(record.pid)
         guard let con = tree.con(window: id) else { return }
         if keyWhenHidden == id { keyWhenHidden = nil }
         let tile = TabTracker.Tile(id: id, pid: record.pid, frame: frame)
@@ -447,6 +536,7 @@ extension WindowManager {
         record.stage = .suspended(reason)
         record.isDragged = false
         dragged.remove(record.id)
+        clearTrailingReassert(record.id)
         guard let con = tree.con(window: record.id) else { return }
         park(con, window: record.id)
     }
@@ -521,6 +611,22 @@ extension WindowManager {
         treeUnmanage(con)
     }
 
+    func resumeAfterPermission() {
+        var reacquaint: [WindowRecord] = []
+        for record in records.values {
+            if record.stage == .describing {
+                record.stage = .dormant
+                record.describeAttempts = 0
+            } else if record.stage == .managed, record.description == nil {
+                reacquaint.append(record)
+            }
+        }
+        reacquaintBatch(reacquaint)
+        scheduleTabDeadline()
+        look()
+        scheduleFocusCheck()
+    }
+
     // MARK: Tabs
 
     func scheduleTabDeadline() {
@@ -531,7 +637,7 @@ extension WindowManager {
     }
 
     private func settleTabs() {
-        guard isRunning else { return }
+        guard isRunning, !isPausedForPermission else { return }
         let now = scheduler.now
         for id in tabs.settle(now: now) {
             guard let record = records[id], record.stage == .held else { continue }

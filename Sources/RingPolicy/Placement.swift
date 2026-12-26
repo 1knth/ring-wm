@@ -10,6 +10,21 @@ import Foundation
 // refuses to put a window entirely off every display, and a corner is the place where that last point matters
 // least.
 
+public struct ScreenArea: Equatable, Sendable {
+    public var frame: CGRect
+    public var visibleFrame: CGRect
+
+    public init(frame: CGRect, visibleFrame: CGRect? = nil) {
+        self.frame = frame
+        self.visibleFrame = visibleFrame ?? frame
+    }
+
+    var area: CGRect {
+        let clipped = visibleFrame.intersection(frame)
+        return clipped.isNull || clipped.isEmpty ? frame : clipped
+    }
+}
+
 public struct WindowTarget: Equatable, Sendable {
     public var id: UInt32
     /// The frame the layout gives the window.
@@ -18,15 +33,19 @@ public struct WindowTarget: Equatable, Sendable {
     public var visible: Bool
     /// The Space it belongs on, nil when there is none for it.
     public var space: UInt64?
-    /// The frame of the screen it belongs to, for parking it at a corner. Nil when there is no screen.
-    public var screen: CGRect?
+    public var screen: ScreenArea?
+    public var actualSize: CGSize?
+    public var minSize: CGSize?
 
-    public init(id: UInt32, frame: CGRect, visible: Bool, space: UInt64?, screen: CGRect?) {
+    public init(id: UInt32, frame: CGRect, visible: Bool, space: UInt64?, screen: ScreenArea?,
+                actualSize: CGSize? = nil, minSize: CGSize? = nil) {
         self.id = id
         self.frame = frame
         self.visible = visible
         self.space = space
         self.screen = screen
+        self.actualSize = actualSize
+        self.minSize = minSize
     }
 }
 
@@ -45,19 +64,23 @@ public enum Placement {
     /// - Parameters:
     ///   - spaces: the Space each window is on now, as WindowServer reports it. A window missing here is moved
     ///     if it has a destination.
-    ///   - screens: every screen's frame, to choose a corner no other screen is next to.
-    public static func plan(targets: [WindowTarget], spaces: [UInt32: UInt64], screens: [CGRect]) -> PlacementPlan {
+    ///   - screens: every screen's bounds, to choose a corner no other screen is next to.
+    public static func plan(targets: [WindowTarget], spaces: [UInt32: UInt64], screens: [ScreenArea]) -> PlacementPlan {
         var plan = PlacementPlan()
         for target in targets {
             if let destination = target.space {
                 if spaces[target.id] != destination { plan.moves[destination, default: []].append(target.id) }
-                plan.frames[target.id] = target.frame
+                plan.frames[target.id] = clampOrigin(target.frame, minSize: target.minSize, to: target.screen)
             } else if target.visible {
                 // On screen with no Space of ring's choosing: it stays on the Space it is on.
-                plan.frames[target.id] = target.frame
+                plan.frames[target.id] = clampOrigin(target.frame, minSize: target.minSize, to: target.screen)
             } else if let screen = target.screen {
-                let origin = parkedOrigin(size: target.frame.size, on: screen, others: screens.filter { $0 != screen })
-                plan.frames[target.id] = CGRect(origin: origin, size: target.frame.size)
+                let effectiveSize = CGSize(
+                    width: max(target.frame.width, target.actualSize?.width ?? 0, target.minSize?.width ?? 0),
+                    height: max(target.frame.height, target.actualSize?.height ?? 0, target.minSize?.height ?? 0)
+                )
+                let origin = parkedOrigin(size: effectiveSize, on: screen, screens: screens)
+                plan.frames[target.id] = CGRect(origin: origin, size: effectiveSize)
                 plan.parked.insert(target.id)
             } else {
                 plan.frames[target.id] = target.frame
@@ -66,32 +89,69 @@ public enum Placement {
         return plan
     }
 
-    /// Where the top-left of a hidden window of `size` goes on `screen`: a corner, one point of the window
-    /// inside. The bottom right is preferred. When another screen lies beside or below so that the rest of the
-    /// window would show up there, the corner that shows least of it on other screens is used.
-    public static func parkedOrigin(size: CGSize, on screen: CGRect, others: [CGRect]) -> CGPoint {
-        let candidates = [
-            CGPoint(x: screen.maxX - 1, y: screen.maxY - 1),
-            CGPoint(x: screen.minX + 1 - size.width, y: screen.maxY - 1),
-            CGPoint(x: screen.maxX - 1, y: screen.minY + 1 - size.height),
-            CGPoint(x: screen.minX + 1 - size.width, y: screen.minY + 1 - size.height),
-        ]
-        func exposed(_ origin: CGPoint) -> CGFloat {
-            let window = CGRect(origin: origin, size: size)
-            return others.reduce(0) { total, other in
-                let overlap = other.intersection(window)
-                return overlap.isNull ? total : total + overlap.width * overlap.height
+    private static func clampOrigin(_ frame: CGRect, minSize: CGSize?, to screen: ScreenArea?) -> CGRect {
+        guard let minSize, let area = screen?.area else { return frame }
+        var clamped = frame
+        let effectiveWidth = max(frame.width, minSize.width)
+        if frame.minX + effectiveWidth > area.maxX {
+            clamped.origin.x = max(area.minX, area.maxX - effectiveWidth)
+        }
+        let effectiveHeight = max(frame.height, minSize.height)
+        if frame.minY + effectiveHeight > area.maxY {
+            clamped.origin.y = max(area.minY, area.maxY - effectiveHeight)
+        }
+        return clamped
+    }
+
+    public static func parkedOrigin(size: CGSize, on screen: ScreenArea, screens: [ScreenArea] = []) -> CGPoint {
+        let ordered = [screen] + screens.filter { $0 != screen }
+        var best: CGPoint?
+        var least = (actual: CGFloat.infinity, clamped: CGFloat.infinity)
+        for display in ordered {
+            let area = display.area
+            let others = ordered.filter { $0 != display }.map(\.frame)
+            let headroom = min(CGFloat(64), area.height)
+            let candidates = [
+                CGPoint(x: area.maxX - 1, y: area.maxY - 1),
+                CGPoint(x: area.minX + 1 - size.width, y: area.maxY - 1),
+            ]
+            for candidate in candidates {
+                let window = CGRect(origin: candidate, size: size)
+                let clamped = CGRect(x: candidate.x, y: candidate.y - headroom, width: size.width, height: size.height + headroom)
+                var actualExposed: CGFloat = 0
+                var clampedExposed: CGFloat = 0
+                for other in others {
+                    let overlap = other.intersection(window)
+                    if !overlap.isEmpty { actualExposed += overlap.width * overlap.height }
+                    let clampedOverlap = other.intersection(clamped)
+                    if !clampedOverlap.isEmpty { clampedExposed += clampedOverlap.width * clampedOverlap.height }
+                }
+                if clampedExposed == 0 { return candidate }
+                let score = (actual: actualExposed, clamped: clampedExposed)
+                if score < least {
+                    least = score
+                    best = candidate
+                }
             }
         }
-        var best = candidates[0]
-        var least = exposed(best)
-        for candidate in candidates.dropFirst() where least > 0 {
-            let area = exposed(candidate)
-            if area < least {
-                best = candidate
-                least = area
-            }
+        return best ?? CGPoint(x: screen.area.maxX - 1, y: screen.area.maxY - 1)
+    }
+
+    public static func rescueFloatingFrame(_ frame: CGRect, on screens: [ScreenArea]) -> CGRect {
+        guard !screens.isEmpty, frame.width >= 1, frame.height >= 1 else { return frame }
+        let areas = screens.map(\.area)
+        let onScreen = areas.contains { area in
+            let overlap = area.intersection(frame)
+            return !overlap.isNull && overlap.width > 8 && overlap.height > 8
         }
-        return best
+        guard !onScreen else { return frame }
+        let area = areas.first { !$0.intersection(frame).isEmpty }
+            ?? screens.first { !$0.frame.intersection(frame).isEmpty }?.area
+            ?? areas[0]
+        let width = min(frame.width, area.width)
+        let height = min(frame.height, area.height)
+        let x = min(max(frame.minX, area.minX), area.maxX - width)
+        let y = min(max(frame.minY, area.minY), area.maxY - height)
+        return CGRect(x: x, y: y, width: width, height: height)
     }
 }
