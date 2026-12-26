@@ -989,6 +989,7 @@ final class FakeAccessibility: Accessibility {
     var answerDelay: TimeInterval = 0
     var frameCallbackDelay: TimeInterval = 0
     var setFrameOverride: ((UInt32, CGRect) -> CGRect?)?
+    var dropFocusedWindowForPIDs: Set<Int32> = []
 
     /// Answers a turn of the run loop later, or with nothing after the timeout when the app is hung.
     private func ask<T>(_ pid: Int32, _ completion: @escaping (T?) -> Void, _ answer: @escaping () -> T?) {
@@ -1021,6 +1022,7 @@ final class FakeAccessibility: Accessibility {
     }
 
     func focusedWindow(pid: Int32, completion: @escaping (UInt32?) -> Void) {
+        if dropFocusedWindowForPIDs.contains(pid) { return }
         ask(pid, completion) { [desktop] in desktop.apps[pid]?.keyWindow }
     }
 

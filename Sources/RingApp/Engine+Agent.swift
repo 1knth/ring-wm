@@ -6,6 +6,31 @@ import Foundation
 
 private typealias TargetWindow = (id: UInt32, pid: Int32)
 
+private final class KeyboardWait {
+    private var settled = false
+    var poll: ScheduledWork?
+    var deadline: ScheduledWork?
+    private var completion: ((String?) -> Void)?
+
+    init(completion: @escaping (String?) -> Void) {
+        self.completion = completion
+    }
+
+    var isSettled: Bool { settled }
+
+    func finish(_ error: String?) {
+        guard !settled else { return }
+        settled = true
+        poll?.cancel()
+        poll = nil
+        deadline?.cancel()
+        deadline = nil
+        let done = completion
+        completion = nil
+        done?(error)
+    }
+}
+
 extension Engine {
     func agent(_ command: AgentCommand, targets: [Con]?) -> CommandOutcome {
         switch command {
@@ -33,14 +58,25 @@ extension Engine {
             return CommandOutcome(success: true, error: nil, windows: wm.windows(ofApps: pids, borrowedIDs: borrowedIDs))
         case .borrow(let slot):
             wm.forgetEndedAgents()
+            guard targets != nil else {
+                return .failed("agent borrow requires explicit window criteria such as [id=<window>]")
+            }
             return withOneWindow(targets, for: command) { window in
-                if wm.agents[window.pid] != nil { return .ok }
+                if let agent = wm.agents[window.pid] {
+                    if agent.slot == slot { return .ok }
+                    let owner = agent.slot.map { "@\($0)" } ?? "the default agent session"
+                    return .failed("window \(window.id) belongs to \(owner)")
+                }
                 if let existing = wm.borrowedWindows[window.id] {
                     if existing.pid == window.pid && existing.slot == slot { return .ok }
                     let owner = existing.slot.map { "@\($0)" } ?? "the default slot"
                     return .failed("window \(window.id) is already borrowed by \(owner)")
                 }
                 wm.borrowedWindows[window.id] = BorrowedWindow(pid: window.pid, slot: slot)
+                if !wm.usesSpaces, wm.ringHiddenPIDs.remove(window.pid) != nil {
+                    wm.beginUnhide(window.pid, at: wm.scheduler.now)
+                    wm.scheduleCommit()
+                }
                 return .ok
             }
         case .release(let target):
@@ -49,13 +85,19 @@ extension Engine {
                 guard let agent = wm.agents[record.pid], matchesRelease(target, slot: agent.slot) else { continue }
                 wm.server.post(.active(false), to: record.id, pid: record.pid)
             }
-            let frontPID = wm.server.frontPID()
-            for (window, borrowed) in wm.borrowedWindows.sorted(by: { $0.key < $1.key }) {
-                guard matchesRelease(target, slot: borrowed.slot) else { continue }
-                if borrowed.pid != frontPID && wm.agents[borrowed.pid] == nil && wm.server.facts(window) != nil {
-                    wm.server.post(.active(false), to: window, pid: borrowed.pid)
-                }
+            let released = wm.borrowedWindows
+                .filter { matchesRelease(target, slot: $0.value.slot) }
+                .sorted { $0.key < $1.key }
+            for (window, _) in released {
                 wm.borrowedWindows[window] = nil
+            }
+            let frontPID = wm.server.frontPID()
+            for (window, borrowed) in released {
+                guard borrowed.pid != frontPID,
+                      wm.agents[borrowed.pid] == nil,
+                      wm.server.facts(window) != nil,
+                      !wm.borrowedWindows.values.contains(where: { $0.pid == borrowed.pid }) else { continue }
+                wm.server.post(.active(false), to: window, pid: borrowed.pid)
             }
             return .ok
         case .sessions:
@@ -84,7 +126,9 @@ extension Engine {
     }
 
     private func finishLaunch(_ app: String, pid: Int32, slot: String?, done: @escaping (CommandOutcome) -> Void) {
-        guard wm.adoptAgent(pid, slot: slot) else { return done(.failed("\(app) quit as soon as it started")) }
+        guard wm.adoptAgent(pid, slot: slot), let startedAt = wm.agents[pid]?.startedAt else {
+            return done(.failed("\(app) quit as soon as it started"))
+        }
         let workspace = WorkspaceTarget.name(WindowManager.agentWorkspace(for: slot))
         run(CommandList([CommandGroup(criteria: Criteria([.pid(pid)]),
                                       commands: [.moveToWorkspace(workspace, noAutoBackAndForth: true)])]))
@@ -92,11 +136,14 @@ extension Engine {
         let launched = CommandOutcome(success: true, error: nil, pid: pid)
         guard hasAnotherCopyRunning(pid) else { return done(launched) }
         wm.scheduler.after(2) { [weak self] in
-            guard let self, self.wm.processStart(pid) == nil else { return done(launched) }
-            self.wm.agents[pid] = nil
-            let borrow = slot.map { "[id=<window>] agent @\($0) borrow" } ?? "[id=<window>] agent borrow"
-            done(.failed("\(app) was already running and took over the launch, so any window it opened is the user's. "
-                + "To work in a window of the running \(app), use \(borrow)"))
+            guard let self else { return done(launched) }
+            guard self.wm.processStart(pid) == startedAt, self.wm.agents[pid]?.startedAt == startedAt else {
+                if self.wm.agents[pid]?.startedAt == startedAt { self.wm.agents[pid] = nil }
+                let borrow = slot.map { "[id=<window>] agent @\($0) borrow" } ?? "[id=<window>] agent borrow"
+                return done(.failed("\(app) was already running and took over the launch, so any window it opened is the user's. "
+                    + "To work in a window of the running \(app), use \(borrow)"))
+            }
+            done(launched)
         }
     }
 
@@ -210,22 +257,21 @@ extension Engine {
     private func send(_ input: AgentInput, to window: TargetWindow, completion: @escaping (String?) -> Void) {
         if let problem = preflight(window) { return completion(problem) }
         let multiWindow = otherTopLevelWindows(of: window)
+        let hasOthers = !multiWindow.others.isEmpty
         let needsKeyboard: Bool
         switch input {
-        case .text, .key: needsKeyboard = multiWindow.canSwitchKeyboard
+        case .text, .key: needsKeyboard = hasOthers && multiWindow.isTopLevel
         default: needsKeyboard = false
         }
         if needsKeyboard {
-            giveKeyboard(to: window, others: multiWindow.others) { [weak self] hasKeyboard in
+            giveKeyboard(to: window, others: multiWindow.others, isMenuOpen: multiWindow.isMenuOpen) { [weak self] error in
                 guard let self else { return }
                 if let problem = self.preflight(window) { return completion(problem) }
-                guard hasKeyboard else {
-                    return completion("\(self.wm.appIdentity(window.pid).name) did not give window \(window.id) the keyboard, so nothing was typed")
-                }
-                self.post(input, to: window, settleAfter: multiWindow.hasOthers, completion: completion)
+                if let error { return completion(error) }
+                self.post(input, to: window, settleAfter: hasOthers, completion: completion)
             }
         } else {
-            post(input, to: window, settleAfter: multiWindow.hasOthers, completion: completion)
+            post(input, to: window, settleAfter: hasOthers, completion: completion)
         }
     }
 
@@ -250,57 +296,115 @@ extension Engine {
         return 0.1 + 0.001 * Double(text.count)
     }
 
-    private func otherTopLevelWindows(of window: TargetWindow) -> (hasOthers: Bool, others: [UInt32], canSwitchKeyboard: Bool) {
+    private func otherTopLevelWindows(of window: TargetWindow) -> (others: [UInt32], isTopLevel: Bool, isMenuOpen: Bool) {
         let windows = wm.server.windows(of: window.pid)
         let others = windows.filter { $0.key != window.id && $0.value.level == 0 && $0.value.parentID == 0 }.keys.sorted()
         let menuLevel = Int(CGWindowLevelForKey(.popUpMenuWindow))
         let isMenuOpen = windows.values.contains { $0.level >= menuLevel }
         let isTopLevel = windows[window.id].map { $0.level == 0 && $0.parentID == 0 } ?? false
-        return (!others.isEmpty, others, !others.isEmpty && !isMenuOpen && isTopLevel)
+        return (others, isTopLevel, isMenuOpen)
     }
 
-    private func giveKeyboard(to window: TargetWindow, others: [UInt32], completion: @escaping (Bool) -> Void) {
+    private func giveKeyboard(to window: TargetWindow, others: [UInt32], isMenuOpen: Bool,
+                              completion: @escaping (String?) -> Void) {
+        let app = wm.appIdentity(window.pid).name
+        let refusal = isMenuOpen
+            ? "a menu is open in \(app)"
+            : "\(app) did not give window \(window.id) the keyboard, so nothing was typed"
+        guard wm.processStart(window.pid) != nil else { return completion(refusal) }
+        let wait = KeyboardWait(completion: completion)
+        wait.deadline = wm.scheduler.after(2) {
+            wait.finish(refusal)
+        }
         wm.apps.focusedWindow(pid: window.pid) { [weak self] focused in
-            guard let self else { return }
-            if focused == window.id || self.preflight(window) != nil { return completion(true) }
+            guard !wait.isSettled else { return }
+            guard let self else { return wait.finish(refusal) }
+            if focused == window.id || self.preflight(window) != nil {
+                return wait.finish(nil)
+            }
+            if isMenuOpen || self.wm.processStart(window.pid) == nil {
+                return wait.finish(refusal)
+            }
             for other in others {
                 self.wm.server.post(.active(false), to: other, pid: window.pid)
             }
             self.wm.server.post(.active(true), to: window.id, pid: window.pid)
-            self.waitForKeyboard(in: window, until: self.wm.scheduler.now + 2, completion: completion)
+            self.waitForKeyboard(in: window, refusal: refusal, wait: wait)
         }
     }
 
-    private func waitForKeyboard(in window: TargetWindow, until deadline: TimeInterval,
-                                 completion: @escaping (Bool) -> Void) {
+    private func waitForKeyboard(in window: TargetWindow, refusal: String, wait: KeyboardWait) {
+        guard !wait.isSettled else { return }
+        if preflight(window) != nil { return wait.finish(nil) }
+        guard wm.processStart(window.pid) != nil else { return wait.finish(refusal) }
         wm.apps.focusedWindow(pid: window.pid) { [weak self] focused in
-            guard let self else { return }
-            if focused == window.id || self.preflight(window) != nil { return completion(true) }
-            if self.wm.scheduler.now >= deadline { return completion(false) }
-            self.scheduleKeyboardPoll(in: window, until: deadline, completion: completion)
+            guard !wait.isSettled else { return }
+            guard let self else { return wait.finish(refusal) }
+            if focused == window.id || self.preflight(window) != nil {
+                return wait.finish(nil)
+            }
+            guard self.wm.processStart(window.pid) != nil else {
+                return wait.finish(refusal)
+            }
+            self.scheduleKeyboardPoll(in: window, refusal: refusal, wait: wait)
         }
     }
 
-    private func scheduleKeyboardPoll(in window: TargetWindow, until deadline: TimeInterval,
-                                      completion: @escaping (Bool) -> Void) {
-        wm.scheduler.after(0.02) { [weak self] in
-            self?.waitForKeyboard(in: window, until: deadline, completion: completion)
+    private func scheduleKeyboardPoll(in window: TargetWindow, refusal: String, wait: KeyboardWait) {
+        wait.poll = wm.scheduler.after(0.02) { [weak self] in
+            guard !wait.isSettled else { return }
+            guard let self else { return wait.finish(refusal) }
+            self.waitForKeyboard(in: window, refusal: refusal, wait: wait)
         }
+    }
+
+    private func isPopupOfBorrowedApp(window: UInt32, pid: Int32) -> Bool {
+        guard tree.con(window: window) == nil else { return false }
+        if let stage = wm.records[window]?.stage {
+            switch stage {
+            case .dormant, .held, .managed, .suspended:
+                return false
+            case .describing, .ignored:
+                break
+            }
+        }
+        guard let facts = wm.server.facts(window),
+              facts.pid == pid,
+              !facts.isMinimized,
+              !facts.isAppHidden else {
+            return false
+        }
+        if facts.level > 0,
+           wm.borrowedWindows.contains(where: { $0.value.pid == pid && tree.con(window: $0.key) != nil }) {
+            return true
+        }
+        var current = facts
+        var visited: Set<UInt32> = [window]
+        while current.parentID != 0, visited.count <= 16 {
+            let parentID = current.parentID
+            guard visited.insert(parentID).inserted else { return false }
+            if wm.borrowedWindows[parentID]?.pid == pid { return true }
+            guard let parentFacts = wm.server.facts(parentID) else { return false }
+            current = parentFacts
+        }
+        return false
     }
 
     func refusalToAct(window: UInt32, pid: Int32) -> String? {
         wm.forgetEndedAgents()
         if wm.agents[pid] != nil { return nil }
         let app = wm.appIdentity(pid).name
-        let isPopupOfBorrowedApp = tree.con(window: window) == nil
-            && wm.borrowedWindows.contains { $0.value.pid == pid && tree.con(window: $0.key) != nil }
-        guard wm.borrowedWindows[window]?.pid == pid || isPopupOfBorrowedApp else {
+        let isPopup = isPopupOfBorrowedApp(window: window, pid: pid)
+        guard wm.borrowedWindows[window]?.pid == pid || isPopup else {
             return "window \(window) belongs to \(app), which agent launch did not start. "
                 + "If the user agreed to it, [id=\(window)] agent borrow lets input into this window"
         }
-        if wm.server.frontPID() == pid, let focused = tree.focused.window, focused.pid == pid,
-           wm.borrowedWindows[focused.id] == nil {
-            return "the user is working in another window of \(app)"
+        if wm.server.frontPID() == pid {
+            guard let focused = tree.focused.window,
+                  focused.pid == pid,
+                  focused.id == window || (isPopup && wm.borrowedWindows[focused.id]?.pid == pid) else {
+                return "the user is working in another window of \(app)"
+            }
         }
         return nil
     }

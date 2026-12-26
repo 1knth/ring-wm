@@ -1381,6 +1381,16 @@ private let noSpaceCapabilities = ServerCapabilities(
     #expect(h.run("[id=\(w1)] move container to workspace 2; [id=\(w2)] move container to workspace 3"))
     h.wait(0.5)
 
+    let bareBorrow = h.reply(to: "agent borrow")
+    #expect(bareBorrow[0]["success"] as? Bool == false)
+    #expect(bareBorrow[0]["error"] as? String == "agent borrow requires explicit window criteria such as [id=<window>]")
+    let bareSlottedBorrow = h.reply(to: "agent @alpha borrow")
+    #expect(bareSlottedBorrow[0]["success"] as? Bool == false)
+    #expect(bareSlottedBorrow[0]["error"] as? String == "agent borrow requires explicit window criteria such as [id=<window>]")
+    #expect(h.wm.borrowedWindows.isEmpty)
+
+    let defaultPID = Int32(try #require(h.reply(to: "agent launch Safari")[0]["pid"] as? Int))
+    let safari = h.desktop.open(defaultPID, "safari", inBackground: true)
     let calcPID = Int32(try #require(h.reply(to: "agent @alpha launch Calculator")[0]["pid"] as? Int))
     let calc = h.desktop.open(calcPID, "calc", inBackground: true)
     h.wait(0.5)
@@ -1390,6 +1400,17 @@ private let noSpaceCapabilities = ServerCapabilities(
     #expect(h.run("[id=\(w2)] agent borrow"))
     #expect(h.run("[id=\(calc)] agent @alpha borrow"))
     #expect(h.wm.borrowedWindows[calc] == nil)
+
+    let crossSlotLaunched = h.reply(to: "[id=\(calc)] agent @beta borrow")
+    #expect(crossSlotLaunched[0]["success"] as? Bool == false)
+    #expect(crossSlotLaunched[0]["error"] as? String == "window \(calc) belongs to @alpha")
+
+    let crossDefaultLaunched = h.reply(to: "[id=\(safari)] agent @alpha borrow")
+    #expect(crossDefaultLaunched[0]["success"] as? Bool == false)
+    #expect(crossDefaultLaunched[0]["error"] as? String == "window \(safari) belongs to the default agent session")
+
+    h.desktop.quit(defaultPID)
+    h.wait(0.5)
 
     let conflictBeta = h.reply(to: "[id=\(w1)] agent @beta borrow")
     #expect(conflictBeta[0]["success"] as? Bool == false)
@@ -1419,7 +1440,8 @@ private let noSpaceCapabilities = ServerCapabilities(
     #expect(sessions.count == 2)
     #expect(sessions[0]["slot"] is NSNull)
     #expect(sessions[0]["workspace"] as? String == "3")
-    #expect(sessions[0]["pids"] as? [Int] == [Int(zen)])
+    #expect(sessions[0]["pids"] as? [Int] == [])
+    #expect(sessions[0]["borrowed_pids"] as? [Int] == [Int(zen)])
     #expect(sessions[0]["window_ids"] as? [Int] == [Int(w2)])
     #expect(sessions[0]["borrowed_window_ids"] as? [Int] == [Int(w2)])
     #expect(sessions[0]["visible"] as? Bool == false)
@@ -1427,7 +1449,8 @@ private let noSpaceCapabilities = ServerCapabilities(
 
     #expect(sessions[1]["slot"] as? String == "alpha")
     #expect(sessions[1]["workspace"] as? String == "agent-alpha")
-    #expect(sessions[1]["pids"] as? [Int] == [Int(zen), Int(calcPID)].sorted())
+    #expect(sessions[1]["pids"] as? [Int] == [Int(calcPID)])
+    #expect(sessions[1]["borrowed_pids"] as? [Int] == [Int(zen)])
     #expect(sessions[1]["window_ids"] as? [Int] == [Int(w1), Int(calc)].sorted())
     #expect(sessions[1]["borrowed_window_ids"] as? [Int] == [Int(w1)])
     #expect(sessions[1]["visible"] as? Bool == false)
@@ -1445,7 +1468,7 @@ private let noSpaceCapabilities = ServerCapabilities(
     #expect(h.run("agent @alpha release"))
     let alphaReleased = h.desktop.posted.dropFirst(beforeAlphaRelease)
     #expect(alphaReleased.allSatisfy { $0.input == .active(false) })
-    #expect(alphaReleased.map(\.window).sorted() == [calc, w1].sorted())
+    #expect(alphaReleased.map(\.window) == [calc])
     #expect(!h.run("[id=\(w1)] agent type nope"))
     #expect(h.run("[id=\(w2)] agent type still-mine"))
 
@@ -1579,4 +1602,271 @@ private let noSpaceCapabilities = ServerCapabilities(
     #expect((slottedReply?[0]["error"] as? String)?.contains("[id=<window>] agent @demo borrow") == true)
     #expect(h.wm.agents.isEmpty)
     #expect(h.con(users).workspace?.name == "1")
+
+    h.engine.launch = { [unowned h] _, _, done in
+        let pid = h.desktop.launch("Zen")
+        done(pid, nil)
+        h.desktop.scheduler.after(0.7) { h.desktop.reusePID(pid, for: "Other") }
+    }
+    var recycledReply: [[String: Any]]?
+    h.engine.run("agent launch Zen") { recycledReply = $0 }
+    h.wait(3)
+    #expect(recycledReply?[0]["success"] as? Bool == false)
+    #expect((recycledReply?[0]["error"] as? String)?.contains("already running") == true)
+    #expect(h.wm.agents.isEmpty)
+}
+
+@Test func activeUserGuardRefusesOtherBorrowedSlotAndStaleFocus() {
+    let h = Harness(config: plain)
+    let zen = h.desktop.launch("Zen")
+    let w1 = h.desktop.open(zen, "alpha-win")
+    let w2 = h.desktop.open(zen, "beta-win")
+    let other = h.desktop.open(zen, "private")
+    let ghostty = h.desktop.open(h.desktop.launch("Ghostty"), "t")
+    h.start()
+
+    #expect(h.run("[id=\(w1)] agent @alpha borrow"))
+    #expect(h.run("[id=\(w2)] agent @beta borrow"))
+
+    h.desktop.click(w1)
+    h.wait(0.5)
+    let crossSlot = h.reply(to: "[id=\(w2)] agent type nope")
+    #expect(crossSlot[0]["success"] as? Bool == false)
+    #expect(crossSlot[0]["error"] as? String == "the user is working in another window of Zen")
+    #expect(h.desktop.posted.isEmpty)
+
+    #expect(h.run("[id=\(w1)] agent type ok"))
+    #expect(h.desktop.posted.last?.window == w1)
+    #expect(h.desktop.posted.last?.input == .text("ok"))
+
+    let menu = h.desktop.open(zen, frame: CGRect(x: 300, y: 200, width: 134, height: 98), inBackground: true) {
+        $0.level = 101
+        $0.isDocument = false
+        $0.canBecomeKey = false
+    }
+    h.wait(0.5)
+    #expect(h.run("[id=\(menu)] agent click 10 10"))
+
+    h.desktop.click(other)
+    h.wait(0.5)
+    let popupWhileUnborrowedFocused = h.reply(to: "[id=\(menu)] agent click 10 10")
+    #expect(popupWhileUnborrowedFocused[0]["success"] as? Bool == false)
+    #expect(popupWhileUnborrowedFocused[0]["error"] as? String == "the user is working in another window of Zen")
+
+    h.desktop.click(ghostty)
+    h.wait(0.5)
+    #expect(h.tree.focused === h.con(ghostty))
+    h.desktop.accessibility.answerDelay = 0.5
+    h.desktop.click(w1)
+    h.settle()
+    #expect(h.desktop.frontPID == zen)
+    #expect(h.tree.focused === h.con(ghostty))
+
+    let beforeStale = h.desktop.posted.count
+    var staleReply: [[String: Any]]?
+    h.engine.run("[id=\(w1)] agent type stale") { staleReply = $0 }
+    h.settle()
+    #expect(staleReply?[0]["success"] as? Bool == false)
+    #expect(staleReply?[0]["error"] as? String == "the user is working in another window of Zen")
+    #expect(h.desktop.posted.count == beforeStale)
+
+    h.wait(1)
+    h.expectSound()
+}
+
+@Test func popupDetectionRefusesSuspendedDormantPrivateWindowsAndAllowsElevatedOrChildPopups() {
+    let h = Harness(config: plain)
+    let zen = h.desktop.launch("Zen")
+    let w1 = h.desktop.open(zen, "borrowed")
+    let minimizedWin = h.desktop.open(zen, "minimized")
+    let dormantWin = h.desktop.open(zen, "dormant")
+    let privateWin = h.desktop.open(zen, "private")
+    let ghostty = h.desktop.open(h.desktop.launch("Ghostty"), "t")
+    h.start()
+
+    #expect(h.run("[id=\(w1)] agent borrow"))
+    h.desktop.minimize(minimizedWin)
+    h.desktop.orderOut(dormantWin)
+    h.desktop.click(ghostty)
+    h.wait(0.5)
+
+    #expect(h.wm.records[minimizedWin]?.stage == .suspended(.minimized))
+    #expect(h.wm.records[dormantWin]?.stage == .dormant)
+
+    let before = h.desktop.posted.count
+    let refusedMinimized = h.reply(to: "[id=\(minimizedWin)] agent click 10 10")
+    #expect(refusedMinimized[0]["success"] as? Bool == false)
+    #expect((refusedMinimized[0]["error"] as? String)?.contains("agent launch did not start") == true)
+
+    let refusedDormant = h.reply(to: "[id=\(dormantWin)] agent click 10 10")
+    #expect(refusedDormant[0]["success"] as? Bool == false)
+    #expect((refusedDormant[0]["error"] as? String)?.contains("agent launch did not start") == true)
+
+    let unattachedPanel = h.desktop.open(zen, "panel", inBackground: true) {
+        $0.movable = false
+        $0.canBecomeKey = false
+    }
+    let privateSheet = h.desktop.open(zen, "private-sheet", inBackground: true) {
+        $0.movable = false
+        $0.canBecomeKey = false
+        $0.parentID = privateWin
+    }
+    let selfCycle = h.desktop.open(zen, "cycle", inBackground: true) {
+        $0.movable = false
+        $0.canBecomeKey = false
+        $0.parentID = $0.id
+    }
+    let elevatedPopup = h.desktop.open(zen, frame: CGRect(x: 300, y: 200, width: 134, height: 98), inBackground: true) {
+        $0.level = 101
+        $0.isDocument = false
+        $0.canBecomeKey = false
+    }
+    let childSheet = h.desktop.open(zen, "sheet", inBackground: true) {
+        $0.movable = false
+        $0.canBecomeKey = false
+        $0.parentID = w1
+    }
+    h.wait(0.5)
+
+    #expect(!h.run("[id=\(unattachedPanel)] agent click 10 10"))
+    #expect(!h.run("[id=\(privateSheet)] agent click 10 10"))
+    #expect(!h.run("[id=\(selfCycle)] agent click 10 10"))
+    #expect(h.desktop.posted.count == before)
+
+    #expect(h.run("[id=\(elevatedPopup)] agent click 20 20"))
+    #expect(h.desktop.posted.last?.window == elevatedPopup)
+    #expect(h.run("[id=\(childSheet)] agent click 30 30"))
+    #expect(h.desktop.posted.last?.window == childSheet)
+    h.expectSound()
+}
+
+@Test func openMenuRefusesUnfocusedTopLevelTypingAndAllowsFocusedWindowMenuNavigation() {
+    let (h, t, pid) = agentDesktop()
+    let w1 = h.desktop.open(pid, "one", inBackground: true)
+    let w2 = h.desktop.open(pid, "two", inBackground: true)
+    h.wait(0.5)
+
+    #expect(h.run("[id=\(w2)] agent type focus-two"))
+    let menu = h.desktop.open(pid, frame: CGRect(x: 300, y: 200, width: 134, height: 98), inBackground: true) {
+        $0.level = 101
+        $0.isDocument = false
+        $0.canBecomeKey = false
+    }
+    h.wait(0.5)
+    #expect(h.desktop.apps[pid]?.keyWindow == w2)
+
+    let beforeRefused = h.desktop.posted.count
+    var refusedReply: [[String: Any]]?
+    h.engine.run("[id=\(w1)] agent type leak") { refusedReply = $0 }
+    h.wait(0.5)
+    #expect(refusedReply?[0]["success"] as? Bool == false)
+    #expect(refusedReply?[0]["error"] as? String == "a menu is open in Calculator")
+    #expect(h.desktop.posted.count == beforeRefused)
+
+    let beforeNav = h.desktop.posted.count
+    var navReply: [[String: Any]]?
+    h.engine.run("[id=\(w2)] agent key Down") { navReply = $0 }
+    h.wait(0.5)
+    #expect(navReply?[0]["success"] as? Bool == true)
+    let navPosted = h.desktop.posted.dropFirst(beforeNav)
+    #expect(navPosted.count == 1)
+    #expect(navPosted.first?.window == w2)
+    #expect(navPosted.first?.input == .key(125, []))
+
+    h.desktop.close(menu)
+    h.wait(0.5)
+    expectUndisturbed(h, t)
+    h.expectSound()
+}
+
+@Test func partialSlotReleaseDoesNotDeactivateSharedPIDUntilLastSlotReleases() {
+    let h = Harness(config: plain)
+    let zen = h.desktop.launch("Zen")
+    let w1 = h.desktop.open(zen, "alpha")
+    let w2 = h.desktop.open(zen, "beta")
+    let ghostty = h.desktop.open(h.desktop.launch("Ghostty"), "t")
+    h.start()
+    h.desktop.click(ghostty)
+    h.wait(0.5)
+
+    #expect(h.run("[id=\(w1)] agent @alpha borrow"))
+    #expect(h.run("[id=\(w2)] agent @beta borrow"))
+
+    let beforeAlpha = h.desktop.posted.count
+    #expect(h.run("agent @alpha release"))
+    #expect(h.desktop.posted.count == beforeAlpha)
+    #expect(!h.run("[id=\(w1)] agent type nope"))
+    #expect(h.run("[id=\(w2)] agent type still-borrowed"))
+
+    let beforeBeta = h.desktop.posted.count
+    #expect(h.run("agent @beta release"))
+    let betaPosted = h.desktop.posted.dropFirst(beforeBeta)
+    #expect(betaPosted.count == 1)
+    #expect(betaPosted.first?.window == w2)
+    #expect(betaPosted.first?.input == .active(false))
+    h.expectSound()
+}
+
+@Test func droppedFocusedWindowCompletionTimesOutIndependentlyAndUnblocksQueue() {
+    let (h, t, pid) = agentDesktop()
+    let one = h.desktop.open(pid, "one", inBackground: true)
+    let two = h.desktop.open(pid, "two", inBackground: true)
+    h.wait(0.5)
+
+    #expect(h.run("[id=\(one)] agent type ready"))
+    h.desktop.accessibility.dropFocusedWindowForPIDs.insert(pid)
+
+    var reply: [[String: Any]]?
+    h.engine.run("[id=\(two)] agent type stuck") { reply = $0 }
+    h.wait(1.9)
+    #expect(reply == nil)
+
+    h.wait(0.2)
+    #expect(reply?[0]["success"] as? Bool == false)
+    #expect((reply?[0]["error"] as? String)?.contains("so nothing was typed") == true)
+
+    h.desktop.accessibility.dropFocusedWindowForPIDs.remove(pid)
+    #expect(h.run("[id=\(two)] agent click 5 6"))
+    #expect(h.desktop.posted.last?.window == two)
+    #expect(h.desktop.posted.last?.input == .click(CGPoint(x: 5, y: 6), right: false, count: 1))
+    expectUndisturbed(h, t)
+    h.expectSound()
+}
+
+@Test func borrowedWindowsWithoutSpacesUnhideOnBorrowAndCornerParkInsteadOfAppHiding() {
+    let h = Harness(config: plain)
+    h.desktop.capabilities = noSpaceCapabilities
+    let zen = h.desktop.launch("Zen")
+    let w = h.desktop.open(zen, "tab")
+    h.start()
+
+    h.show("2")
+    let ghostty = h.desktop.open(h.desktop.launch("Ghostty"), "t")
+    h.wait(1)
+    #expect(h.wm.ringHiddenPIDs.contains(zen))
+    #expect(h.desktop.apps[zen]?.hidden == true)
+    #expect(!h.wm.cornerParked.contains(w))
+
+    #expect(h.run("[id=\(w)] agent @demo borrow"))
+    h.wait(0.5)
+    #expect(!h.wm.ringHiddenPIDs.contains(zen))
+    #expect(h.desktop.apps[zen]?.hidden == false)
+    #expect(h.wm.cornerParked.contains(w))
+    #expect(h.tree.focused === h.con(ghostty))
+    #expect(h.desktop.keyWindow == ghostty)
+
+    h.show("1")
+    h.wait(0.5)
+    #expect(!h.wm.cornerParked.contains(w))
+    h.show("2")
+    h.wait(0.5)
+    #expect(!h.wm.ringHiddenPIDs.contains(zen))
+    #expect(h.desktop.apps[zen]?.hidden == false)
+    #expect(h.wm.cornerParked.contains(w))
+
+    #expect(h.run("agent @demo release"))
+    h.wait(0.5)
+    #expect(h.wm.ringHiddenPIDs.contains(zen))
+    #expect(h.desktop.apps[zen]?.hidden == true)
+    h.expectSound()
 }

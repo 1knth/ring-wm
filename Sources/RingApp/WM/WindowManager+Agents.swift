@@ -24,6 +24,7 @@ struct AgentSession: Equatable {
     var slot: String?
     var workspace: String?
     var pids: [Int32]
+    var borrowedPIDs: [Int32]
     var windowIDs: [UInt32]
     var borrowedWindowIDs: [UInt32]
     var recording: Bool
@@ -34,6 +35,7 @@ struct AgentSession: Equatable {
             "slot": slot ?? NSNull(),
             "workspace": workspace ?? NSNull(),
             "pids": pids.map(Int.init),
+            "borrowed_pids": borrowedPIDs.map(Int.init),
             "window_ids": windowIDs.map(Int.init),
             "borrowed_window_ids": borrowedWindowIDs.map(Int.init),
             "recording": recording,
@@ -113,7 +115,7 @@ extension WindowManager {
         }
         return ordered.map { slot, entry in
             let launchedPIDs = entry.launchedPIDs.sorted()
-            let pids = Set(launchedPIDs).union(entry.borrowed.map(\.pid)).sorted()
+            let borrowedPIDs = Set(entry.borrowed.map(\.pid)).sorted()
             var windowFacts: [UInt32: ServerFacts] = [:]
             for pid in launchedPIDs {
                 for (id, facts) in server.windows(of: pid) {
@@ -142,7 +144,8 @@ extension WindowManager {
             return AgentSession(
                 slot: slot,
                 workspace: workspace,
-                pids: pids,
+                pids: launchedPIDs,
+                borrowedPIDs: borrowedPIDs,
                 windowIDs: windowIDs,
                 borrowedWindowIDs: borrowedWindowIDs,
                 recording: recording,

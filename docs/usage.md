@@ -264,7 +264,7 @@ ring-msg '[id=1234] agent record raw /tmp/window-raw.mov'
 ring-msg 'agent release'
 ```
 
-For concurrent agents, add a `@<slot>` prefix (1 to 48 characters of `A-Z`, `a-z`, `0-9`, `_`, or `-`) so each session gets its own `agent-<slot>` workspace instead of splitting the shared `agent` workspace, and can borrow user-opened windows exclusively for that slot:
+For concurrent agents, add a `@<slot>` prefix (1 to 48 characters of `A-Z`, `a-z`, `0-9`, `_`, or `-`) so each session gets its own `agent-<slot>` workspace instead of splitting the shared `agent` workspace, and tracks ownership under that slot when borrowing user-opened windows:
 
 ```sh
 ring-msg 'agent @demo launch com.apple.Calculator'
@@ -275,7 +275,7 @@ ring-msg 'agent @demo release'
 ring-msg 'agent release all'
 ```
 
-`agent release` releases only apps and borrowed windows in the default `agent` slot, `agent @<slot> release` releases only apps and borrowed windows in `@<slot>`, and `agent release all` releases every active agent app and borrowed window. `agent sessions` returns every active session (including borrow-only slots) with its `slot`, `workspace`, `pids`, `window_ids`, `borrowed_window_ids`, `recording`, and `visible` state.
+`agent release` releases only apps and borrowed windows in the default `agent` slot, `agent @<slot> release` releases only apps and borrowed windows in `@<slot>`, and `agent release all` releases every active agent app and borrowed window. `agent sessions` returns every active session (including borrow-only slots) with its `slot`, `workspace`, `pids`, `borrowed_pids`, `window_ids`, `borrowed_window_ids`, `recording`, and `visible` state.
 
 `agent record <path>` writes a real-time paced up to 60 FPS QuickTime movie with a smooth virtual cursor synchronized to `click`, `move`, `drag`, and `scroll` actions. Use `agent record raw <path>` for up to 60 FPS recording without a virtual cursor or pointer glide delays.
 
