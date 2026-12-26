@@ -390,6 +390,14 @@ extension WindowManager {
                 // An import: the window goes to its Space's workspace, on the display the Space belongs to.
                 workspace = importWorkspaces[record.facts.spaceID]
                 output = outputName(forSpace: record.facts.spaceID)
+            case nil where tree.outputs.count > 1 && !record.facts.frame.isEmpty:
+                let center = CGPoint(x: record.facts.frame.midX, y: record.facts.frame.midY)
+                let cursor = server.cursor
+                if let targetOutput = tree.outputs.first(where: {
+                    $0.output?.frame.contains(center) == true && $0.output?.frame.contains(cursor) == true
+                }), targetOutput !== tree.focusedOutput {
+                    output = targetOutput.name
+                }
             case nil:
                 break
             }
@@ -412,6 +420,12 @@ extension WindowManager {
         record.stage = .managed
         record.deniedFocusAt = denied ? scheduler.now : nil
         ledger.invalidate(record.id)
+        if !isStartingUp, server.isLeftMouseDown, !record.floats,
+           record.facts.frame.insetBy(dx: -Self.grabMargin, dy: -Self.grabMargin).contains(server.cursor) {
+            record.isDragged = true
+            dragged.insert(record.id)
+            held = (held ?? []).union([record.id])
+        }
         if !returning {
             let matched = Candidates.candidate(con)
             for commands in config.forWindowCommands(for: matched, focused: focused) { run?(commands, con) }

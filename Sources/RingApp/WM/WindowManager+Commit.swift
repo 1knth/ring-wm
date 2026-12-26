@@ -468,7 +468,10 @@ extension WindowManager {
             return
         }
         let reference = ledger.settled(record.id) ?? ledger.requested(record.id) ?? frame
-        if abs(frame.width - reference.width) > 2 || abs(frame.height - reference.height) > 2 {
+        if config.tilingDrag.contains(.titlebar), let point,
+           let output = lastRender?.output(at: point), output.con != con.outputCon?.id {
+            drop(con, at: point)
+        } else if abs(frame.width - reference.width) > 2 || abs(frame.height - reference.height) > 2 {
             treeResizeTiled(con, toWindowFrame: frame)
         } else if config.tilingDrag.contains(.titlebar), let point {
             drop(con, at: point)
@@ -478,18 +481,16 @@ extension WindowManager {
         scheduleCommit()
     }
 
-    /// Moves a tiled container to where it was dropped: beside the window under the pointer, on the side the
-    /// pointer is nearest, or onto the workspace under the pointer when there is no window there.
     private func drop(_ con: Con, at point: CGPoint) {
         guard let result = lastRender else { return }
-        if let placement = result.window(at: point), let target = tree.con(id: placement.con), target !== con,
-           !target.isDescendant(of: con) {
+        if let placement = result.window(at: point), let target = tree.con(id: placement.con),
+           !target.isInsideFloating, target !== con, !target.isDescendant(of: con) {
             let frame = placement.frame
             let x = (point.x - frame.minX) / max(frame.width, 1), y = (point.y - frame.minY) / max(frame.height, 1)
             let side: Direction?
             if x < 0.3 { side = .left } else if x > 0.7 { side = .right } else if y < 0.3 { side = .up } else if y > 0.7 { side = .down } else { side = nil }
             treeDrop(con, onto: target, side: side)
-        } else if result.window(at: point) == nil, let id = result.workspace(at: point), let workspace = tree.con(id: id),
+        } else if let id = result.workspace(at: point), let workspace = tree.con(id: id),
                   workspace !== con.workspace {
             treeDrop(con, onto: workspace, side: nil)
         }

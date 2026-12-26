@@ -1218,6 +1218,107 @@ func aTabGoesIntoMacOSFullScreenAndBackToItsPlace(border: String) {
     h.expectSound()
 }
 
+private func dualMonitorDisplays() -> [FakeDesktop.Display] {
+    [
+        FakeDesktop.Display(key: "A", frame: rect(0, 0, 1512, 982), spaces: [SpaceEntry(id: 1)], shown: 1),
+        FakeDesktop.Display(key: "B", frame: rect(1512, 0, 1920, 1080), spaces: [SpaceEntry(id: 2)], shown: 2),
+    ]
+}
+
+@Test(arguments: ["", "hide_method corner\n"])
+func draggingATiledWindowAcrossMonitorsDropsItEvenWhenResized(extraConfig: String) {
+    let h = Harness(config: plain + extraConfig, displays: dualMonitorDisplays())
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a", display: 0)
+    h.start()
+    #expect(h.con(a).workspace?.outputCon?.name == "A")
+
+    h.pressMouse(at: CGPoint(x: 400, y: 10))
+    h.desktop.setFrame(a, rect(1700, 100, 1200, 800))
+    h.desktop.cursor = CGPoint(x: 2000, y: 120)
+    h.settle()
+    #expect(h.wm.dragged == [a])
+
+    h.releaseMouse()
+    #expect(h.con(a).workspace?.outputCon?.name == "B")
+    #expect(h.desktop.frame(of: a) == rect(1512, 0, 1920, 1080))
+    h.expectSound()
+}
+
+@Test func droppingATiledWindowOntoAFloatingWindowOnAnotherMonitorMovesItToThatWorkspace() {
+    let h = Harness(config: plain + "hide_method corner\n", displays: dualMonitorDisplays())
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a", display: 0)
+    let b = h.desktop.open(app, "b", display: 0)
+    let dialog = h.desktop.open(app, "dialog", frame: rect(1700, 200, 500, 400), display: 1) { $0.subrole = "AXDialog" }
+    h.desktop.click(a)
+    h.start()
+    #expect(h.con(a).workspace?.outputCon?.name == "A")
+    #expect(h.con(b).workspace?.outputCon?.name == "A")
+    #expect(h.con(dialog).isInsideFloating)
+    #expect(h.con(dialog).workspace?.outputCon?.name == "B")
+
+    h.pressMouse(at: CGPoint(x: 200, y: 10))
+    h.desktop.setFrame(a, rect(1750, 250, 756, 982))
+    h.desktop.cursor = CGPoint(x: 1900, y: 350)
+    h.settle()
+    h.releaseMouse()
+
+    #expect(h.con(a).workspace?.outputCon?.name == "B")
+    #expect(h.con(a).workspace === h.con(dialog).workspace)
+    #expect(h.desktop.frame(of: a) == rect(1512, 0, 1920, 1080))
+
+    h.overlays.onTitleBar?(.dropped(tab: h.con(b).id, at: CGPoint(x: 1900, y: 350)))
+    h.settle()
+    #expect(h.con(b).workspace?.outputCon?.name == "B")
+    #expect(h.con(b).workspace === h.con(dialog).workspace)
+    h.expectSound()
+}
+
+@Test func tearingOffABrowserTabAndDraggingItToAnotherMonitorPlacesItThere() {
+    let h = Harness(config: plain + "hide_method corner\n", displays: dualMonitorDisplays())
+    let browser = h.desktop.launch("Chrome")
+    let main = h.desktop.open(browser, "main", display: 0)
+    h.start()
+    #expect(h.con(main).workspace?.outputCon?.name == "A")
+
+    h.pressMouse(at: CGPoint(x: 400, y: 20))
+    h.desktop.cursor = CGPoint(x: 450, y: 50)
+    let detached = h.desktop.open(browser, "tab", frame: rect(300, 40, 800, 600), display: 0)
+    h.settle()
+    #expect(h.wm.records[detached]?.isDragged == true)
+    #expect(h.wm.dragged.contains(detached))
+    #expect(h.desktop.frame(of: detached) == rect(300, 40, 800, 600))
+
+    h.desktop.cursor = CGPoint(x: 1900, y: 120)
+    h.desktop.setFrame(detached, rect(1700, 100, 1100, 700))
+    h.settle()
+    #expect(h.desktop.frame(of: detached) == rect(1700, 100, 1100, 700))
+
+    h.releaseMouse()
+    #expect(h.con(main).workspace?.outputCon?.name == "A")
+    #expect(h.con(detached).workspace?.outputCon?.name == "B")
+    #expect(h.desktop.frame(of: detached) == rect(1512, 0, 1920, 1080))
+    h.expectSound()
+}
+
+@Test func aNewWindowOpeningOnAnUnfocusedMonitorWithTheCursorThereStaysOnThatMonitor() {
+    let h = Harness(config: plain + "hide_method corner\n", displays: dualMonitorDisplays())
+    let browser = h.desktop.launch("Chrome")
+    let main = h.desktop.open(browser, "main", display: 0)
+    h.start()
+    #expect(h.tree.focusedOutput?.name == "A")
+
+    h.desktop.cursor = CGPoint(x: 2000, y: 300)
+    let detached = h.desktop.open(browser, "detached", frame: rect(1700, 150, 800, 600), display: 1)
+    h.settle()
+
+    #expect(h.con(main).workspace?.outputCon?.name == "A")
+    #expect(h.con(detached).workspace?.outputCon?.name == "B")
+    #expect(h.desktop.frame(of: detached) == rect(1512, 0, 1920, 1080))
+    h.expectSound()
+}
+
 // MARK: WindowServer not answering
 
 @Test func aLookAtTheWindowsThatGetsNoAnswerLosesNothing() {
