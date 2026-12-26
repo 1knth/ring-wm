@@ -196,7 +196,6 @@ final class Engine {
             // i3's shared-memory log has no counterpart; the log file is always written.
             return .ok
         case .titleWindowIcon:
-            // ring's title bars carry no icons. Accepted so that configs written for i3 run unchanged.
             return .ok
         case .barMode, .barHiddenState:
             return changeBar(command) ? .ok : .failed("No such bar")

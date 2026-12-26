@@ -30,7 +30,6 @@ typedef CF_ENUM(int32_t, RNStatus) {
     RNStatusAppNotResponding = 8,
 };
 
-/// Computed once; `appKitReady` is read live.
 typedef struct RNCapabilities {
     /// SLSMainConnectionID returned a connection.
     bool connection;

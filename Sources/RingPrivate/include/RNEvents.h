@@ -80,11 +80,6 @@ void rn_events_stop(void);
 /// previous list; an empty list stops them.
 RNStatus rn_events_watch_windows(const uint32_t *_Nullable windowIDs, size_t count);
 
-/// Whether Mission Control is on screen. Read from WindowServer's on-screen window list (no message to the
-/// Dock). On macOS 15.7.7, with Mission Control opened by `open -a "Mission Control"`: true from about 150 ms
-/// after the Space event of its opening, false again by the time its Space is removed; one reading of about 60
-/// taken while it was open came back false, so confirm a change with a second reading 50-100 ms later. App
-/// Exposé and Show Desktop were not tried.
 bool rn_mission_control_is_showing(void);
 
 CF_ASSUME_NONNULL_END

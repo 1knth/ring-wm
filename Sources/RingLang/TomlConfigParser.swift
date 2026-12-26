@@ -113,7 +113,11 @@ private struct TomlConfigCompiler {
             case "workspace_output":
                 if let table = expectTable(entry.value, key: entry.key) { compileWorkspaceOutputs(table) }
             case "rule":
-                compileRules(entry.value)
+                guard case .tableArray(let rules, _) = entry.value else {
+                    report(entry.value.location, "\"rule\" must be an array of tables ([[rule]])")
+                    continue
+                }
+                for rule in rules { compileRule(rule) }
             case "keys":
                 if let table = expectTable(entry.value, key: entry.key) { compileBindings(table, modeIndex: 0) }
             case "mode":
@@ -368,16 +372,6 @@ private struct TomlConfigCompiler {
         }
     }
 
-    private mutating func compileRules(_ value: TomlValue) {
-        guard case .tableArray(let rules, _) = value else {
-            report(value.location, "\"rule\" must be an array of tables ([[rule]])")
-            return
-        }
-        for rule in rules {
-            compileRule(rule)
-        }
-    }
-
     private mutating func compileRule(_ table: TomlTable) {
         var appIDs: [(String, TomlLocation)] = []
         var baseCriteria = Criteria()
@@ -589,14 +583,11 @@ private struct TomlConfigCompiler {
 
     private mutating func parseBorderStyle(_ value: TomlValue, key: String) -> BorderStyle? {
         guard let raw = expectString(value, key: key) else { return nil }
-        switch raw.lowercased() {
-        case "none": return BorderStyle.none
-        case "pixel": return BorderStyle.pixel
-        case "normal": return BorderStyle.normal
-        default:
+        guard let style = BorderStyle(rawValue: raw.lowercased()) else {
             report(value.location, "Invalid \(key) \"\(raw)\" (expected \"none\", \"pixel\", or \"normal\")")
             return nil
         }
+        return style
     }
 
     private mutating func parseColor(_ value: TomlValue, key: String) -> Color? {

@@ -203,7 +203,6 @@ public extension Tree {
                 guard existingWorkspace(named: candidate) == nil else { continue }
                 let number = Self.workspaceNumber(ofName: candidate)
                 if let assigned = assignedOutput(forWorkspace: candidate, number: number), assigned !== output { continue }
-                // A number already in use belongs to that workspace, whatever its full name.
                 if number != -1, existingWorkspace(number: number) != nil { continue }
                 name = candidate
                 break

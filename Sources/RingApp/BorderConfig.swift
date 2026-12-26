@@ -295,14 +295,6 @@ enum BorderConfigPatcher {
             .joined(separator: " ")
     }
 
-    private static func formatBorderStyle(_ style: BorderStyle) -> String {
-        switch style {
-        case .none: "none"
-        case .pixel: "pixel"
-        case .normal: "normal"
-        }
-    }
-
     private static func patchToml(_ text: String, from original: BorderCustomization, to updated: BorderCustomization) -> String {
         struct TomlUpdate {
             var key: String
@@ -313,7 +305,7 @@ enum BorderConfigPatcher {
         var updates: [TomlUpdate] = []
         if original.defaultBorder != updated.defaultBorder {
             if original.defaultBorder.style != updated.defaultBorder.style {
-                updates.append(TomlUpdate(key: "style", value: "\"\(formatBorderStyle(updated.defaultBorder.style))\"", insertIfMissing: true))
+                updates.append(TomlUpdate(key: "style", value: "\"\(updated.defaultBorder.style.rawValue)\"", insertIfMissing: true))
             }
             if updated.defaultBorder.style != .none {
                 updates.append(TomlUpdate(key: "width", value: "\(max(0, updated.defaultBorder.width))", insertIfMissing: true))
@@ -324,7 +316,7 @@ enum BorderConfigPatcher {
         if original.defaultFloatingBorder != updated.defaultFloatingBorder {
             if original.defaultFloatingBorder.style != updated.defaultFloatingBorder.style {
                 updates.append(
-                    TomlUpdate(key: "floating_style", value: "\"\(formatBorderStyle(updated.defaultFloatingBorder.style))\"", insertIfMissing: true)
+                    TomlUpdate(key: "floating_style", value: "\"\(updated.defaultFloatingBorder.style.rawValue)\"", insertIfMissing: true)
                 )
             }
             if updated.defaultFloatingBorder.style != .none {

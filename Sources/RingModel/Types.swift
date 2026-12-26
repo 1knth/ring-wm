@@ -43,9 +43,7 @@ public enum Layout: String, Codable, Sendable, CaseIterable {
     case splith
     /// Children one above the other.
     case splitv
-    /// One child shown, every child's title bar stacked above it.
     case stacked
-    /// One child shown, a tab per child above it.
     case tabbed
     case accordion
     /// The root's and an output's own layout: children are not arranged against each other.
@@ -97,11 +95,8 @@ public enum ScratchpadState: String, Codable, Sendable {
 }
 
 public enum BorderStyle: String, Codable, Sendable {
-    /// No border and no title bar.
     case none
-    /// A border of `borderWidth` points, no title bar (except in tabbed and stacked containers).
     case pixel
-    /// A title bar above the window and a border around it.
     case normal
 }
 

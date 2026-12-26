@@ -231,6 +231,7 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
 
         backdrop.layoutSubtreeIfNeeded()
         created.setContentSize(NSSize(width: panelWidth, height: ceil(backdrop.fittingSize.height)))
+        created.layoutIfNeeded()
         panel = created
         return created
     }
@@ -309,7 +310,7 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         ])
 
         let footerSpacer = NSView()
-        footerSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        footerSpacer.setContentHuggingPriority(.init(1), for: .horizontal)
         let footer = NSStackView(views: [statusLabel, footerSpacer, undoButton, resetButton, doneButton])
         footer.orientation = .horizontal
         footer.alignment = .centerY
@@ -516,6 +517,8 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         let showAdvanced = index == 1
         basicCard.isHidden = showAdvanced
         advancedCard.isHidden = !showAdvanced
+        (showAdvanced ? advancedCard : basicCard).needsLayout = true
+        tabContainer.needsLayout = true
     }
 
     private func position(_ panel: NSPanel, relativeTo anchor: NSView?) {

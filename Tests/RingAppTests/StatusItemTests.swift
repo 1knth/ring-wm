@@ -370,8 +370,7 @@ private func alpha(in bitmap: NSBitmapImageRep, at point: NSPoint) -> CGFloat {
         releaseURL: try #require(URL(string: "https://github.com/1knth/ring-wm/releases/tag/v0.4")),
         assetName: "Ring-0.4.dmg",
         downloadURL: try #require(URL(string: "https://github.com/1knth/ring-wm/releases/download/v0.4/Ring-0.4.dmg")),
-        sha256: nil,
-        notes: ""
+        sha256: nil
     )
     state.needsAccessibility = false
     state.warnings = []

@@ -24,21 +24,6 @@ func isGroupedLayout(_ con: Con) -> Bool {
     return layout == .stacked || layout == .tabbed || layout == .accordion
 }
 
-func isInsideGroupedLayout(_ con: Con) -> Bool {
-    var ancestor = con.parent
-    while let current = ancestor {
-        if isGroupedLayout(current) { return true }
-        ancestor = current.parent
-    }
-    return false
-}
-
-/// i3's `con_has_parent`: whether `ancestor` is above `con`. A container is not its own ancestor.
-func isStrictDescendant(_ con: Con, of ancestor: Con) -> Bool {
-    guard let parent = con.parent else { return false }
-    return parent.isDescendant(of: ancestor)
-}
-
 /// The tiling children of a container, most recently focused first. Entries of `focusOrder` that are not
 /// tiling children (floating wrappers, stale containers, repeats) are skipped, and children missing from it
 /// follow in layout order, so every child appears exactly once whatever state the focus order is in.
@@ -212,51 +197,6 @@ func effectiveGaps(for workspace: Con, settings: TreeSettings, visibleLeaves: In
 /// i3's `has_outer_gaps`.
 func hasOuterGaps(_ gaps: Gaps) -> Bool {
     gaps.top > 0 || gaps.right > 0 || gaps.bottom > 0 || gaps.left > 0
-}
-
-/// i3's `gaps_should_inset_con`: whether the inner gap goes around this container. It does around windows
-/// and around tabbed and stacked containers as a whole, never inside those and never inside a floating
-/// container.
-///
-/// A workspace is never inset. In i3 an empty or tabbed workspace passes `gaps_should_inset_con` (its
-/// parent is the split `content` container), but `render_con` only applies the inset to containers that
-/// are not fullscreen, and a shown workspace always is (`fullscreen_mode` 1 marks the shown workspace),
-/// so its rect only ever loses the outer gaps.
-func shouldInset(_ con: Con) -> Bool {
-    guard let parent = con.parent, !con.isInsideFloating else { return false }
-    guard con.nodes.isEmpty || isGroupedLayout(con) else { return false }
-    if parent.kind == .workspace { return !isGroupedLayout(parent) }
-    return parent.kind == .con && arrangement(of: parent).isSplit && !isInsideGroupedLayout(con)
-}
-
-/// i3's `gaps_has_adjacent_container`: whether a tiling container lies beside `con` in `direction`, found
-/// the way a resize finds its partner (`resize_find_tiling_participants`): climb until an ancestor has a
-/// sibling on that side in a split of the right orientation.
-///
-/// `fullscreen` is the fullscreen container being laid out, if `con` is inside one: then only a neighbour
-/// that is inside it too counts, because nothing else is on screen.
-func hasAdjacentContainer(_ con: Con, _ direction: Direction, fullscreen: Con?) -> Bool {
-    if con === fullscreen { return false }
-
-    var first = con
-    var second: Con?
-    while first.kind != .workspace, first.kind != .floatingCon, second == nil, let parent = first.parent {
-        let layout = arrangement(of: parent)
-        if layout.isSplit, layout.orientation == direction.orientation,
-           let index = parent.nodes.firstIndex(where: { $0 === first }) {
-            let neighbour = direction.isForward ? index + 1 : index - 1
-            if parent.nodes.indices.contains(neighbour) {
-                second = parent.nodes[neighbour]
-            }
-        }
-        if second == nil {
-            first = parent
-        }
-    }
-
-    guard let second else { return false }
-    guard let fullscreen else { return true }
-    return isStrictDescendant(con, of: fullscreen) && isStrictDescendant(second, of: fullscreen)
 }
 
 /// The border width a container is drawn with: its own, or for -1 the configured default for a floating

@@ -15,7 +15,6 @@ public enum AXAccessLevel: String, Equatable, Sendable {
 /// it returns.
 @MainActor
 public final class AXRegistry {
-    /// Whether this process may use Accessibility.
     public nonisolated static func isTrusted(prompt: Bool = false) -> Bool {
         var options: [String: Any] = ["AXTrustedCheckOptionPrompt": prompt]
         if let allAppsTarget { options[allAppsTarget.key] = allAppsTarget.value }

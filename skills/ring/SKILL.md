@@ -81,18 +81,18 @@ $R -C && $M 'reload'
 
 Key `ring.toml` options and sections:
 
-- `mod = "Alt"` — default modifier (`Alt`/`Option`/`Mod1`, `Cmd`/`Super`/`Mod4`, `Ctrl`, `Shift`) referenced as `$mod` in bindings
-- `start_at_login = true` — launch Ring automatically at macOS login
+- `mod = "Alt"`: default modifier (`Alt`/`Option`/`Mod1`, `Cmd`/`Super`/`Mod4`, `Ctrl`, `Shift`) referenced as `$mod` in bindings
+- `start_at_login = true`: launch Ring automatically at macOS login
 - `workspace_scope = "output"` (`"output"` for per-monitor workspaces, `"global"` for shared i3-style workspaces)
-- `accordion_padding = 30` — peeking strip width in points for `layout accordion` (`0` disables peeking)
+- `accordion_padding = 30`: peeking strip width in points for `layout accordion` (`0` disables peeking)
 - `hide_method = "auto"` (`auto` uses `space` on macOS 15–27.2 and falls back to `corner` + app hiding on macOS 27.3+; `stage`, `space`, and `corner` can also be set explicitly)
-- `[gaps]` — `inner`, `outer`, `top`, `right`, `bottom`, `left`
-- `[borders]` — experimental, off by default (`style = "none"`, `floating_style = "none"`; enable with `style = "pixel"` and `width = 2`)
-- `[output.<name>.reserve]` — reserve `top`/`right`/`bottom`/`left` pixels for status bars (`"*"`, `"primary"`, or a display name substring)
-- `[workspace_output]` — pin workspaces to displays (e.g. `"1" = "primary"`)
-- `[[rule]]` — match windows by `app_id`, `class`, `title`, `window_role`, or `window_type` to set `floating`, `workspace`, `output`, `border`, or `command`
-- `[keys]` — default mode keybindings (e.g. `"$mod+h" = "focus left"`)
-- `[mode.<name>]` — modal bindings (e.g. `[mode.resize]`, `[mode.monitor]`)
+- `[gaps]`: `inner`, `outer`, `top`, `right`, `bottom`, `left`
+- `[borders]`: experimental, off by default (`style = "none"`, `floating_style = "none"`; enable with `style = "pixel"` and `width = 2`)
+- `[output.<name>.reserve]`: reserve `top`/`right`/`bottom`/`left` pixels for status bars (`"*"`, `"primary"`, or a display name substring)
+- `[workspace_output]`: pin workspaces to displays (e.g. `"1" = "primary"`)
+- `[[rule]]`: match windows by `app_id`, `class`, `title`, `window_role`, or `window_type` to set `floating`, `workspace`, `output`, `border`, or `command`
+- `[keys]`: default mode keybindings (e.g. `"$mod+h" = "focus left"`)
+- `[mode.<name>]`: modal bindings (e.g. `[mode.resize]`, `[mode.monitor]`)
 
 ## Hidden `agent` workspace (computer use)
 
@@ -132,14 +132,14 @@ $M 'agent release all'
 - **Use `@<slot>` when running alongside other agents:** pass a unique slot tied to your thread or task ID (for example `@<short-thread-id>`, 1 to 48 characters of `A-Z`, `a-z`, `0-9`, `_`, or `-`) to `agent @<slot> launch`, `agent @<slot> windows`, and `agent @<slot> release`. Each slot isolates its apps on its own `agent-<slot>` workspace so concurrent agents never collide or split screen space, and a coordinator can inspect all active sessions (`slot`, `workspace`, `pids`, `window_ids`, `recording`, `visible`) with `$M 'agent sessions'`.
 - **Always launch via `agent [@<slot>] launch <app> [-- <args>]`**, passing an app name, bundle ID, or `.app` path (never `open` or a bare executable). Ring isolates only apps it launched; reuse one instance instead of relaunching in a loop.
 - **Check `agent @<slot> windows` or `agent windows [pid]`** after launch to confirm every window reports `"visible": false`. Dialogs, sheets, dropdowns, and menus are separate windows (`level > 0`) with their own window IDs and local coordinates. Always target a single window with `[id=<w>]`.
-- **Chromium & Electron apps** always need the four occlusion flags in `$F` above; without them hidden windows stop painting, ignore scroll, and throttle timers. Always pass a throwaway `--user-data-dir=/tmp/...` profile — never touch the user's live profile.
+- **Chromium & Electron apps** always need the four occlusion flags in `$F` above; without them hidden windows stop painting, ignore scroll, and throttle timers. Always pass a throwaway `--user-data-dir=/tmp/...` profile; never touch the user's live profile.
 - **Resize hidden windows** if needed with `$M '[id=<w>] floating enable'` then `$M '[id=<w>] resize set <width> <height>'`.
 - **Key syntax:** modifiers first, joined with `+`, key last (`cmd+shift+p`, `alt+Tab`, `ctrl+alt+k`). Modifiers: `cmd` (`command`, `super`, `Mod4`), `ctrl`, `alt` (`option`), `shift`. Key names match `bindsym` (`Return`, `Escape`, `Tab`, `space`, `BackSpace`, `Delete`, `Left`, `Right`, `Up`, `Down`, `slash`, `comma`, `period`, `minus`, `equal`, or the character itself). Because `,` and `;` terminate a Ring command, use named keys (`cmd+comma`) or quote the argument (`agent key "cmd+,"`, `agent launch "MyApp -- --disable-features=A,B"`).
 - **Click before `type`:** `agent type` sends characters to whichever control has keyboard focus inside the window; use `agent key` for keybindings or when the app listens for key-up events.
 - **AppKit menus:** clicking an item directly in an AppKit menu closes it without selecting; right-click, then immediately send `agent key Down` and `agent key Return` to the main window in the same shell call.
 - **Two screenshot modes:**
-  - `agent shot /tmp/out.png` renders at 1 pixel per point — use these exact pixel coordinates for `click`, `scroll`, and `drag` without rescaling.
-  - `agent shot native /tmp/out@2x.png` captures full display resolution — use it for visual inspection and evidence, never for click coordinates.
+  - `agent shot /tmp/out.png` renders at 1 pixel per point; use these exact pixel coordinates for `click`, `scroll`, and `drag` without rescaling.
+  - `agent shot native /tmp/out@2x.png` captures full display resolution; use it for visual inspection and evidence, never for click coordinates.
   - `shot` and `record` also work on windows you did not launch (`$M "agent windows <pid>"` then `[id=<w>] agent shot native /tmp/out.png`). If `shot` fails with a Screen Recording error, ask the user to grant Screen Recording to Ring in System Settings.
 - **Two recording modes:**
   - `agent record /tmp/out.mov` records at up to 60 FPS (real-time paced) with a smooth virtual cursor synchronized to `click`, `move`, `drag`, and `scroll` (clicks wait for the cursor to arrive and land before firing).

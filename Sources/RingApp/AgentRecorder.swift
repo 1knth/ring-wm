@@ -105,7 +105,6 @@ struct ClickRipple: Equatable {
 
 struct RenderedRipple: Equatable {
     let point: CGPoint
-    let progress: Double
     let radius: CGFloat
     let opacity: CGFloat
 }
@@ -162,7 +161,7 @@ struct AgentCursorVisualState: Equatable {
             let eased = 1 - pow(1 - progress, 3)
             let radius = CGFloat(4 + 18 * eased)
             let opacity = CGFloat((1 - progress) * (1 - progress))
-            return RenderedRipple(point: ripple.point, progress: progress, radius: radius, opacity: opacity)
+            return RenderedRipple(point: ripple.point, radius: radius, opacity: opacity)
         }
     }
 }
@@ -302,7 +301,6 @@ final class AgentRecorder: NSObject, SCStreamDelegate, SCStreamOutput {
     private var startCompletion: ((String?) -> Void)?
     private var stopCompletions: [(String?) -> Void] = []
     private var onEnded: ((String?) -> Void)?
-    private var didSignalClosed = false
 
     init(filter: SCContentFilter, outputURL: URL, cursor: Bool, onEnded: @escaping (String?) -> Void) throws {
         self.showsCursor = cursor
@@ -686,10 +684,7 @@ final class AgentRecorder: NSObject, SCStreamDelegate, SCStreamOutput {
         stopCompletions.removeAll()
         let ended = onEnded
         onEnded = nil
-        if !didSignalClosed {
-            didSignalClosed = true
-            closed.signal()
-        }
+        closed.signal()
         DispatchQueue.main.async {
             ended?(error)
             startReply?(error)

@@ -358,9 +358,6 @@ final class WindowManager {
     /// whose arrival is the hint.
     static let missionControlLooks = 4
 
-    /// Reads whether Mission Control is up. Nothing is arranged while it is, so this is never taken from an
-    /// event: a closing nobody announced would leave ring doing nothing for good. One reading can be wrong while Mission Control
-    /// opens or closes, so a change counts when two readings a moment apart agree.
     func checkMissionControl(looks: Int = 0, confirming: Bool = false) {
         missionControlCheck?.cancel()
         missionControlCheck = nil

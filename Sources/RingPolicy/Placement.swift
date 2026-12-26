@@ -64,7 +64,6 @@ public enum Placement {
     /// - Parameters:
     ///   - spaces: the Space each window is on now, as WindowServer reports it. A window missing here is moved
     ///     if it has a destination.
-    ///   - screens: every screen's bounds, to choose a corner no other screen is next to.
     public static func plan(targets: [WindowTarget], spaces: [UInt32: UInt64], screens: [ScreenArea]) -> PlacementPlan {
         var plan = PlacementPlan()
         for target in targets {

@@ -194,16 +194,28 @@ private func segmentedControl(in root: NSView, labels: [String]) throws -> NSSeg
     try #require(allViews(of: NSSegmentedControl.self, in: root).first { segmentLabels($0) == labels })
 }
 
+private func solveLayout(_ panel: NSPanel) throws -> NSView {
+    let contentView = try #require(panel.contentView)
+    panel.updateConstraintsIfNeeded()
+    panel.layoutIfNeeded()
+    contentView.needsLayout = true
+    contentView.updateConstraintsForSubtreeIfNeeded()
+    contentView.layoutSubtreeIfNeeded()
+    panel.layoutIfNeeded()
+    return contentView
+}
+
 private func assertNoClippedControls(in root: NSView) {
     for control in allViews(of: NSControl.self, in: root) {
         if control.isHiddenOrHasHiddenAncestor { continue }
         let frameInRoot = control.convert(control.bounds, to: root)
-        #expect(frameInRoot.width > 0)
-        #expect(frameInRoot.height > 0)
-        #expect(frameInRoot.minX >= root.bounds.minX - 0.5)
-        #expect(frameInRoot.maxX <= root.bounds.maxX + 0.5)
-        #expect(frameInRoot.minY >= root.bounds.minY - 0.5)
-        #expect(frameInRoot.maxY <= root.bounds.maxY + 0.5)
+        let info = "\(type(of: control)) frame=\(frameInRoot)"
+        #expect(frameInRoot.width > 0, "\(info)")
+        #expect(frameInRoot.height > 0, "\(info)")
+        #expect(frameInRoot.minX >= root.bounds.minX - 0.5, "\(info)")
+        #expect(frameInRoot.maxX <= root.bounds.maxX + 0.5, "\(info)")
+        #expect(frameInRoot.minY >= root.bounds.minY - 0.5, "\(info)")
+        #expect(frameInRoot.maxY <= root.bounds.maxY + 0.5, "\(info)")
     }
 }
 
@@ -215,8 +227,7 @@ private func assertNoClippedControls(in root: NSView) {
     )
     let panel = customizer.ensurePanel()
     #expect(panel.title == "Window Borders")
-    let contentView = try #require(panel.contentView)
-    contentView.layoutSubtreeIfNeeded()
+    let contentView = try solveLayout(panel)
     #expect(contentView.frame.height >= contentView.fittingSize.height)
 
     let labels = allViews(of: NSTextField.self, in: contentView)
@@ -237,7 +248,7 @@ private func assertNoClippedControls(in root: NSView) {
         fileSystem: .inMemory([:])
     )
     customizer.present(snapshot: .init(loaded: loaded, containerBorders: [:]), anchor: nil)
-    contentView.layoutSubtreeIfNeeded()
+    _ = try solveLayout(panel)
 
     let basicFrameHeight = panel.frame.height
     assertNoClippedControls(in: contentView)
@@ -246,7 +257,7 @@ private func assertNoClippedControls(in root: NSView) {
 
     tabControl.selectedSegment = 1
     _ = tabControl.sendAction(tabControl.action, to: tabControl.target)
-    contentView.layoutSubtreeIfNeeded()
+    _ = try solveLayout(panel)
 
     #expect(panel.frame.height == basicFrameHeight)
     #expect(thicknessControl.isHiddenOrHasHiddenAncestor)
@@ -255,7 +266,7 @@ private func assertNoClippedControls(in root: NSView) {
 
     tabControl.selectedSegment = 0
     _ = tabControl.sendAction(tabControl.action, to: tabControl.target)
-    contentView.layoutSubtreeIfNeeded()
+    _ = try solveLayout(panel)
     #expect(panel.frame.height == basicFrameHeight)
     assertNoClippedControls(in: contentView)
 

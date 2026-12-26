@@ -110,7 +110,7 @@ ln -sf /Applications/ring.app/Contents/MacOS/ring-msg ~/.local/bin/ring-msg
 ## Documentation
 
 - **[Usage Guide](docs/usage.md)** — configuration, keybindings, ring-specific directives, CLI & `ring-msg`, IPC, and troubleshooting.
-- **[Changelog](CHANGELOG.md)** — release history and notable changes.
+- **[Changelog](CHANGELOG.md):** release history and notable changes.
 - **[Development Guide](docs/development.md)** — architecture, module map, building, running headless/live/soak tests, local signing, and debugging.
 - **[Contributing](CONTRIBUTING.md)** — code style, testing requirements, PR workflow, and macOS/SIP design rules.
 

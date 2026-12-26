@@ -100,7 +100,7 @@ Once verified running (`ps -eo pid,lstart,command | grep ring.app` and `tail ~/L
 - **Commit/input tracing:** set `RING_TRACE=1` to write per-stage timings (`tap`, `binding`, `command`, `render`, `place`, `focus`, `draw`, `events`) to stderr.
 - **Interactive dev tools:**
   - `swift run InputProbe` — inspect raw `CGEventTap` keycodes, modifiers, and mouse events.
-  - `swift run OverlayDemo` — inspect border rendering standalone.
+  - `swift run OverlayDemo`: inspect border rendering standalone.
   - `swift run AXTestHost` — lightweight Cocoa window fixture used by `RingAXTests` and desktop benchmarks.
 
 ## Release packaging

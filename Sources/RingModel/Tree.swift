@@ -67,9 +67,6 @@ public struct TreeSettings: Sendable, Equatable {
     public var titleAlign: TitleAlign = .left
     /// Height of a title bar in points, from the configured font.
     public var titleBarHeight: Int = 22
-    /// ring's `tab_bars`: whether tabbed and stacked containers draw their row of titles. Without it their
-    /// children are laid out in the whole container and drawn with a border on all four sides, and an
-    /// external bar can show the tabs from the IPC tree.
     public var tabBars = false
     public var showMarks = true
     public var accordionPadding: Int = 30

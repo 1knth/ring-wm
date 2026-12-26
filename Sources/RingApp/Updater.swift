@@ -70,7 +70,6 @@ struct RemoteRelease: Equatable {
     var assetName: String
     var downloadURL: URL
     var sha256: String?
-    var notes: String
 }
 
 enum UpdateState: Equatable {
@@ -429,11 +428,8 @@ final class Updater {
             if wasRunning, fm.fileExists(atPath: targetApp.path) {
                 _ = runProcess("/usr/bin/open", ["-n", targetApp.path])
             }
-            if keepBackup {
-                FileHandle.standardError.write(Data("ring update: \(error.localizedDescription) (backup kept at \(backupApp.path))\n".utf8))
-            } else {
-                FileHandle.standardError.write(Data("ring update: \(error.localizedDescription)\n".utf8))
-            }
+            let backup = keepBackup ? " (backup kept at \(backupApp.path))" : ""
+            FileHandle.standardError.write(Data("ring update: \(error.localizedDescription)\(backup)\n".utf8))
             return 1
         }
 
@@ -546,8 +542,7 @@ final class Updater {
             releaseURL: releaseURL,
             assetName: chosen.name,
             downloadURL: chosen.url,
-            sha256: chosen.sha256,
-            notes: json["body"] as? String ?? ""
+            sha256: chosen.sha256
         )
     }
 
