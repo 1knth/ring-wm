@@ -107,14 +107,10 @@ public extension Tree {
 extension Tree {
     // MARK: Tiling
 
-    /// The container to resize and its neighbour on the side `direction` names: up from `con` to the first
-    /// container whose parent is split the way of the direction (tabbed and stacked parents are passed over)
-    /// and has a child on that side. With `bothSides` a child on the other side does too. Nil when the walk
-    /// reaches the workspace without finding one. i3's `resize_find_tiling_participants`.
     func tilingParticipants(_ con: Con, _ direction: Direction, bothSides: Bool) -> (first: Con, second: Con)? {
         var first = con
         while first.kind == .con, let parent = first.parent {
-            if parent.orientation == direction.orientation, parent.layout != .stacked, parent.layout != .tabbed,
+            if parent.orientation == direction.orientation, parent.layout.isSplit,
                let index = parent.nodes.firstIndex(where: { $0 === first }) {
                 let before = index > 0 ? parent.nodes[index - 1] : nil
                 let after = index + 1 < parent.nodes.count ? parent.nodes[index + 1] : nil

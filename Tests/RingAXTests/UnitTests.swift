@@ -84,3 +84,15 @@ import Testing
         #expect(bytes[12..<20] == [0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11])
     }
 }
+
+@Suite struct SettingNameTests {
+    @Test func settingNameMatchesMacOSVersion() {
+        #expect(AXRegistry.settingName(grantsPerApp: false, osMajor: 15) == "Accessibility")
+        #expect(AXRegistry.settingName(grantsPerApp: false, osMajor: 16) == "Accessibility")
+        #expect(AXRegistry.settingName(grantsPerApp: false, osMajor: 26) == "Accessibility")
+        #expect(AXRegistry.settingName(grantsPerApp: false, osMajor: 17) == "Device Control and Data Access")
+        #expect(AXRegistry.settingName(grantsPerApp: false, osMajor: 27) == "Device Control and Data Access")
+        #expect(AXRegistry.settingName(grantsPerApp: true, osMajor: 17) == "System & App Protection Override")
+        #expect(AXRegistry.settingName(grantsPerApp: true, osMajor: 27) == "System & App Protection Override")
+    }
+}

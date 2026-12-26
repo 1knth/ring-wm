@@ -136,6 +136,7 @@ public extension Tree {
         case .default: return workspace
         case .stacked: layout = .stacked
         case .tabbed: layout = .tabbed
+        case .accordion: layout = .accordion
         }
         let container = makeCon(.con, layout: layout)
         attach(container, to: workspace, ignoreFocus: false)

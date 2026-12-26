@@ -1,33 +1,37 @@
 import AppKit
+import RingAX
 import RingPrivate
 import Testing
 
 // These run against the live session, so they run one at a time and each leaves the Spaces as it found them.
 @Suite(.serialized) struct LiveSessionTests {
     let macOSMajor = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
+    var hasCornerRadii: Bool { macOSMajor >= 16 }
 
     @Test func capabilitiesResolve() {
         let capabilities = rn_capabilities()
+        let bridgeAcceptsOperations = !AXRegistry.grantsPerApp
         #expect(capabilities.connection)
         #expect(capabilities.spaces)
         #expect(capabilities.windowQuery)
-        #expect(capabilities.bridgedMove)
-        #expect(capabilities.spaceCreate)
-        #expect(capabilities.spaceDestroy)
+        #expect(capabilities.bridgedMove == bridgeAcceptsOperations)
+        #expect(capabilities.spaceCreate == bridgeAcceptsOperations)
+        #expect(capabilities.spaceDestroy == bridgeAcceptsOperations)
+        #expect(capabilities.stages == bridgeAcceptsOperations)
         #expect(capabilities.notifyProcs)
         #expect(capabilities.connectionNotifyProcs)
         #expect(capabilities.focus)
         #expect(capabilities.windowAtPoint)
         #expect(capabilities.axWindowID)
         #expect(capabilities.axRemoteToken)
-        #expect(capabilities.cornerRadii == (macOSMajor >= 26))
+        #expect(capabilities.cornerRadii == hasCornerRadii)
         #expect(rn_main_connection() != 0)
 
         let count = rn_missing_symbols(nil, 0)
         var names = [UnsafePointer<CChar>?](repeating: nil, count: count)
         #expect(rn_missing_symbols(&names, count) == count)
         let missing = names.compactMap { $0.map { String(cString: $0) } }
-        #expect(missing == (macOSMajor >= 26 ? [] : ["SLSWindowIteratorGetCornerRadii"]))
+        #expect(missing == (hasCornerRadii ? [] : ["SLSWindowIteratorGetCornerRadii"]))
     }
 
     @Test func symbolLookup() {
@@ -101,11 +105,13 @@ import Testing
         #expect(info.isVisible)
         #expect(info.isDocument)
         #expect(!info.isMinimized && !info.isAppHidden && !info.isOrderedOut && !info.isInactiveTab)
-        if macOSMajor < 26 {
-            #expect(info.cornerRadius == RNFallbackCornerRadius)
-            #expect(!info.cornerRadiusReported)
+        var radiusReported = false
+        let radius = rn_window_corner_radius(wid, &radiusReported)
+        if !hasCornerRadii {
+            #expect(radius == RNFallbackCornerRadius)
+            #expect(!radiusReported)
         } else {
-            #expect(info.cornerRadius > 0)
+            #expect(radius > 0)
         }
         #expect(spaceWindows([current]).contains(wid))
         #expect(spaceWindows([current], owner: 0).contains(wid))
@@ -168,7 +174,7 @@ import Testing
         #expect(pump(until: { DesktopSnapshot.now() == start }, timeout: 2), "\(DesktopSnapshot.now()) vs \(start)")
     }
 
-    @Test @MainActor func bridgedMoveRoundTrip() async throws {
+    @Test(.enabled(if: rn_capabilities().bridgedMove)) @MainActor func bridgedMoveRoundTrip() async throws {
         let start = DesktopSnapshot.now()
         let display = try #require(mainDisplay())
         let home = display.currentSpaceID
@@ -288,7 +294,7 @@ import Testing
         #expect(!receivedEvents.contains { $0.windowID == quiet.id })
     }
 
-    @Test @MainActor func spaceCreateAndDestroyRoundTrip() throws {
+    @Test(.enabled(if: rn_capabilities().spaceCreate)) @MainActor func spaceCreateAndDestroyRoundTrip() throws {
         TestWindow.setUpAppKit()
         let start = DesktopSnapshot.now()
         let display = try #require(start.displays.first)

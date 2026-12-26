@@ -36,7 +36,7 @@ final class Harness {
         self.scheduler = desktop.scheduler
         self.desktop = desktop
         overlays.desktop = desktop
-        let loaded = ConfigLoader.parse("tab_bars yes\n" + config, path: "/config", fileSystem: .inMemory([:]))
+        let loaded = ConfigLoader.parse(config, path: "/config", fileSystem: .inMemory([:]))
         precondition(loaded.errors.isEmpty, "config errors: \(loaded.errors)")
         wm = WindowManager(server: desktop.server, apps: desktop.accessibility, overlays: overlays, input: input,
                            scheduler: scheduler, config: loaded,
@@ -68,7 +68,7 @@ final class Harness {
             let pid = name == "Nowhere" ? nil : desktop.launch(name)
             desktop.scheduler.after(0.05) { done(pid, pid == nil ? "No app named \"\(name)\"" : nil) }
         }
-        engine.keyCode = { ["a": 0, "return": 36, "tab": 48][$0.lowercased()] }
+        engine.keyCode = { ["a": 0, "return": 36, "tab": 48, "down": 125][$0.lowercased()] }
     }
 
     /// Runs a command string as `ring msg` would and lets the screen follow. True when every command
@@ -107,7 +107,8 @@ final class Harness {
         try JSONEncoder().encode(SavedState(session: "test", tree: RingRender.snapshot(of: tree), stages: wm.stages,
                                             parked: wm.parked.mapValues(SavedParked.init), hints: wm.suspendHints,
                                             agents: wm.agents.mapValues(\.startedAt),
-                                            mode: input.mode))
+                                            agentSlots: wm.agents.compactMapValues(\.slot),
+                                            mode: input.mode, hiddenPIDs: wm.ringHiddenPIDs.sorted()))
     }
 
     /// The desktop a state file describes, for this window manager to start from.

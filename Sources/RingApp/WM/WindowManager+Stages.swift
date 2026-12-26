@@ -14,12 +14,39 @@ extension WindowManager {
     /// Whether windows are kept on Spaces of ring's choosing. Otherwise hidden ones are parked at a screen corner.
     var usesSpaces: Bool {
         config.hideMethod != .corner && server.capabilities.moveToSpace
+            && (server.capabilities.createSpace || config.hideMethod == .space)
     }
 
     /// Whether every workspace gets a Space of its own.
     var usesStages: Bool {
-        usesSpaces && (config.hideMethod == .auto || config.hideMethod == .stage)
+        usesSpaces && config.hideMethod == .stage
             && server.capabilities.stages && server.capabilities.createSpace
+    }
+
+    var activeHideMethod: String {
+        usesStages ? "stage" : usesSpaces ? "space" : "corner"
+    }
+
+    static let otherDesktopWindowsWarning = "Some windows are on another desktop, and ring cannot pull them here: "
+        + "move them to this desktop in Mission Control"
+
+    static let severalDesktopsNote = "A display has more than one desktop; ring cannot pull windows from other desktops"
+
+    var hasWindowsOnOtherDesktops: Bool {
+        guard !usesSpaces else { return false }
+        var otherToShown: [UInt64: UInt64] = [:]
+        for display in displaySpaces where display.hasSeveralDesktops && !display.showsFullscreen {
+            for space in display.spaces where space.kind == .user && space.id != display.shown {
+                otherToShown[space.id] = display.shown
+            }
+        }
+        guard !otherToShown.isEmpty else { return false }
+        for record in records.values where record.stage == .managed {
+            guard let shown = otherToShown[record.facts.spaceID] else { continue }
+            let spaces = server.spaces(of: record.id)
+            if !spaces.isEmpty && !spaces.contains(shown) { return true }
+        }
+        return false
     }
 
     // MARK: What the displays report
@@ -83,9 +110,6 @@ extension WindowManager {
         return unexpectedChange
     }
 
-    /// Has the next commit tell every stage again where it is and that it is drawn, and put every border and
-    /// title bar in its place in the stacking order again: after something that may have undone any of it.
-    /// Which Space each border is on is not forgotten here: that is read, with every sync.
     func forgetStageState() {
         stageAway.removeAll()
         shownStages.removeAll()
@@ -252,7 +276,7 @@ extension WindowManager {
         tidying = scheduler.after(1) { [weak self] in
             guard let self else { return }
             self.tidying = nil
-            if self.isRunning { self.tidySpaces() }
+            if self.isRunning, !self.isPausedForPermission { self.tidySpaces() }
         }
     }
 
@@ -300,17 +324,19 @@ extension WindowManager {
     /// every app has answered its frame write, so that the process can end without cutting anything off.
     /// After `limit` what is left is asked for once more, whatever state it is in, and `done` is called
     /// anyway: an app that hangs does not keep ring from leaving.
-    func release(limit: TimeInterval = 1.5, done: @escaping () -> Void) {
+    func release(limit: TimeInterval = 1.5, restoreFrames: Bool? = nil, done: @escaping () -> Void) {
         guard isRunning else { return done() }
         stop()
-        let dockKnowsStages = !stages.created.isEmpty && server.dockPID().flatMap(processStart) != stages.dockStartedAt
+        let dockKnowsStages = usesSpaces && !stages.created.isEmpty && server.dockPID().flatMap(processStart) != stages.dockStartedAt
         var state = Release(done: done, dockKnowsStages: dockKnowsStages, deadline: scheduler.now + limit)
         // A window parked at a corner goes back to its place in the layout.
-        for id in records.keys.sorted() {
-            guard let record = records[id], record.stage == .managed, tree.con(window: id) != nil,
-                  let frame = lastRender?.placement(of: id)?.frame, ledger.requested(id) != frame else { continue }
-            state.writes += 1
-            apps.setFrame(id, pid: record.pid, to: frame) { [weak self] _ in self?.releasing?.writes -= 1 }
+        if restoreFrames ?? !isPausedForPermission {
+            for id in records.keys.sorted() {
+                guard let record = records[id], record.stage == .managed, tree.con(window: id) != nil,
+                      let frame = lastRender?.placement(of: id)?.frame, ledger.requested(id) != frame else { continue }
+                state.writes += 1
+                apps.setFrame(id, pid: record.pid, to: frame) { [weak self] _ in self?.releasing?.writes -= 1 }
+            }
         }
         releasing = state
         releaseStep()

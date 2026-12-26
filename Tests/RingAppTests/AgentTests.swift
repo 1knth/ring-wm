@@ -31,7 +31,7 @@ private func expectUndisturbed(_ h: Harness, _ t: UInt32, sourceLocation: Source
     let w = h.desktop.open(pid, "calc", inBackground: true)
     h.wait(0.5)
     #expect(h.con(w).workspace?.name == "agent")
-    #expect(h.desktop.space(of: w) == h.stage("agent"))
+    #expect(h.desktop.space(of: w) == h.backstage())
     expectUndisturbed(h, t)
 
     // The app brings itself to the front while the user is typing elsewhere: that is not the user going there.
@@ -229,14 +229,14 @@ private func popup(_ h: Harness, _ pid: Int32, attachedTo parent: UInt32 = 0) ->
     let (h, t, pid) = agentDesktop()
     let w = h.desktop.open(pid, "calc", inBackground: true)
     h.wait(0.5)
-    #expect(h.desktop.assigned == [pid: h.stage("agent")!])
+    #expect(h.desktop.assigned == [pid: h.backstage()!])
     h.desktop.clearLog()
 
     // The app was told where its windows open, so its popup is at no time on the Space the user sees.
     let p = popup(h, pid)
     #expect(h.desktop.space(of: p) == h.desktop.space(of: w))
     h.wait(0.5)
-    #expect(h.desktop.space(of: p) == h.stage("agent"))
+    #expect(h.desktop.space(of: p) == h.backstage())
     #expect(h.tree.con(window: p) == nil)
     expectUndisturbed(h, t)
 
@@ -245,14 +245,14 @@ private func popup(_ h: Harness, _ pid: Int32, attachedTo parent: UInt32 = 0) ->
     let q = popup(h, pid)
     #expect(h.desktop.onScreen() == [q, t])
     h.settle()
-    #expect(h.desktop.space(of: q) == h.stage("agent"))
+    #expect(h.desktop.space(of: q) == h.backstage())
     #expect(h.tree.con(window: q) == nil)
     expectUndisturbed(h, t)
     // One that is attached to a window is where that window is, and is left to it.
     let attached = popup(h, pid, attachedTo: w)
     h.wait(0.5)
     #expect(h.desktop.onScreen() == [attached, t])
-    #expect(h.desktop.log.filter { $0.hasPrefix("move") } == ["move \(q) > \(h.stage("agent")!)"])
+    #expect(h.desktop.log.filter { $0.hasPrefix("move") } == ["move \(q) > \(h.backstage()!)"])
     #expect(!h.desktop.log.contains { $0.hasPrefix("focus") })
 
     // A popup of the user's own app is none of ring's business.
@@ -329,16 +329,16 @@ private func popup(_ h: Harness, _ pid: Int32, attachedTo parent: UInt32 = 0) ->
     let (h, t, pid) = agentDesktop()
     let w = h.desktop.open(pid, "calc", inBackground: true)
     h.wait(0.5)
-    let agentStage = h.stage("agent")!
+    let agentSpace = h.backstage()!
     let unseen = h.desktop.open(pid, "unseen", inBackground: true) { window in
-        window.space = agentStage
+        window.space = agentSpace
         window.askedAboutByAccessibility = false
     }
     h.wait(2)
     let shown = h.desktop.displays[0].shown
     #expect(!h.desktop.log.contains("move \(unseen) > \(shown)"))
-    #expect(h.desktop.space(of: unseen) == agentStage)
-    #expect(h.desktop.space(of: w) == agentStage)
+    #expect(h.desktop.space(of: unseen) == agentSpace)
+    #expect(h.desktop.space(of: w) == agentSpace)
     expectUndisturbed(h, t)
     h.expectSound()
 }
@@ -382,7 +382,7 @@ private func listed(_ h: Harness, _ window: UInt32) -> (workspace: String?, visi
     let main = h.desktop.open(pid, "main", inBackground: true)
     h.wait(1)
     #expect(h.con(main).workspace?.name == "agent")
-    #expect(Set([main, panel, p].map(h.desktop.space)) == [h.stage("agent")!])
+    #expect(Set([main, panel, p].map(h.desktop.space)) == [h.backstage()!])
     expectUndisturbed(h, t)
     h.expectSound()
 }
@@ -448,7 +448,7 @@ private func listed(_ h: Harness, _ window: UInt32) -> (workspace: String?, visi
     let p = popup(h, pid)
     #expect(h.desktop.onScreen() == [p, t])
     h.wait(6)
-    #expect(h.desktop.space(of: p) == h.stage("agent"))
+    #expect(h.desktop.space(of: p) == h.backstage())
     expectUndisturbed(h, t)
     h.expectSound()
 }
@@ -489,7 +489,7 @@ private func listed(_ h: Harness, _ window: UInt32) -> (workspace: String?, visi
     #expect(next.con(w).workspace?.name == "agent")
     let panel = openUnmanageable(next, pid)
     next.wait(1)
-    #expect(next.desktop.space(of: panel) == next.stage("agent"))
+    #expect(next.desktop.space(of: panel) == next.backstage())
     #expect(next.desktop.onScreen().contains(t))
     next.expectSound()
 }
@@ -523,5 +523,765 @@ private func listed(_ h: Harness, _ window: UInt32) -> (workspace: String?, visi
     h.wait(2)
     #expect(h.tree.con(window: main)?.workspace?.name == "agent")
     expectUndisturbed(h, t)
+    h.expectSound()
+}
+
+@Test func agentClickGlidesAndLandsBeforeMouseDownWhileRecordingWithCursor() throws {
+    let (h, _, pid) = agentDesktop()
+    let w = h.desktop.open(pid, "calc", inBackground: true)
+    h.wait(0.5)
+
+    #expect(h.run("[id=\(w)] agent record /tmp/demo.mov"))
+    #expect(h.desktop.recordingCursor.contains(w))
+
+    let target = CGPoint(x: 200, y: 150)
+    let startTime = h.scheduler.now
+    var reply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent click 200 150") { reply = $0 }
+    h.settle()
+
+    #expect(reply == nil)
+    #expect(!h.desktop.posted.contains { if case .mouseDown = $0.input { true } else { false } })
+    #expect(!h.desktop.posted.contains { if case .click = $0.input { true } else { false } })
+
+    h.wait(0.05)
+    #expect(reply == nil)
+    #expect(!h.desktop.posted.contains { if case .mouseDown = $0.input { true } else { false } })
+
+    h.wait(0.5)
+    #expect(reply?.first?["success"] as? Bool == true)
+
+    let downIndex = try #require(h.desktop.posted.firstIndex { $0.input == .mouseDown(target, right: false, count: 1) })
+    let upIndex = try #require(h.desktop.posted.firstIndex { $0.input == .mouseUp(target, right: false, count: 1) })
+    let downTime = h.desktop.postedTimes[downIndex]
+    let upTime = h.desktop.postedTimes[upIndex]
+
+    let moveUpdates = h.desktop.cursorUpdates.compactMap { entry -> (TimeInterval, CGPoint)? in
+        guard entry.window == w, case .move(let point) = entry.update else { return nil }
+        return (entry.time, point)
+    }
+    let firstMove = try #require(moveUpdates.first)
+    let arrival = try #require(moveUpdates.last { $0.0 <= downTime })
+
+    #expect(hypot(firstMove.1.x - target.x, firstMove.1.y - target.y) > 60)
+    #expect(moveUpdates.count >= 8)
+    #expect(arrival.1 == target)
+    #expect(downTime - arrival.0 >= AgentPointerAnimator.landPause - 0.002)
+    #expect(downTime > startTime + 0.14)
+    #expect(upTime - downTime >= AgentPointerAnimator.clickHold - 0.002)
+
+    let pressUpdate = try #require(h.desktop.cursorUpdates.first { $0.update == .press(target, ripple: true) })
+    let releaseUpdate = try #require(h.desktop.cursorUpdates.first { $0.update == .release(target) })
+    #expect(abs(pressUpdate.time - downTime) < 1e-6)
+    #expect(abs(releaseUpdate.time - upTime) < 1e-6)
+
+    let beforeType = h.desktop.posted.count
+    var typeReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent type hi") { typeReply = $0 }
+    h.settle()
+    #expect(typeReply?.first?["success"] as? Bool == true)
+    #expect(h.desktop.posted.count == beforeType + 1)
+    #expect(h.desktop.posted.last?.input == .text("hi"))
+    h.expectSound()
+}
+
+@Test func agentRecordRawKeepsPointerActionsInstantWithoutCursor() {
+    let (h, _, pid) = agentDesktop()
+    let w = h.desktop.open(pid, "calc", inBackground: true)
+    h.wait(0.5)
+
+    #expect(h.run("[id=\(w)] agent record raw /tmp/raw.mov"))
+    #expect(h.desktop.recording[w] == "/tmp/raw.mov")
+    #expect(!h.desktop.recordingCursor.contains(w))
+
+    var reply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent click 200 150") { reply = $0 }
+    h.settle()
+
+    #expect(reply?.first?["success"] as? Bool == true)
+    #expect(h.desktop.posted.last?.input == .click(CGPoint(x: 200, y: 150), right: false, count: 1))
+    #expect(h.desktop.cursorUpdates.isEmpty)
+    h.expectSound()
+}
+
+@Test func agentDragAndScrollSynchronizeWithVirtualCursorDuringRecording() throws {
+    let (h, _, pid) = agentDesktop()
+    let w = h.desktop.open(pid, "calc", inBackground: true)
+    h.wait(0.5)
+
+    #expect(h.run("[id=\(w)] agent record /tmp/drag.mov"))
+
+    let dragStart = CGPoint(x: 100, y: 120)
+    let dragEnd = CGPoint(x: 340, y: 120)
+    var dragReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent drag 100 120 340 120") { dragReply = $0 }
+    h.settle()
+    #expect(dragReply == nil)
+
+    h.wait(1.0)
+    #expect(dragReply?.first?["success"] as? Bool == true)
+
+    let downIdx = try #require(h.desktop.posted.firstIndex { $0.input == .mouseDown(dragStart, right: false, count: 1) })
+    let upIdx = try #require(h.desktop.posted.firstIndex { $0.input == .mouseUp(dragEnd, right: false, count: 1) })
+    let dragPoints = h.desktop.posted[downIdx..<upIdx].compactMap { item -> CGPoint? in
+        if case .mouseDragged(let point) = item.input { return point }
+        return nil
+    }
+    #expect(dragPoints.count >= 10)
+    #expect(dragPoints.last == dragEnd)
+    #expect(h.desktop.postedTimes[upIdx] > h.desktop.postedTimes[downIdx] + 0.14)
+
+    let beforeScroll = h.desktop.posted.count
+    let scrollTarget = CGPoint(x: 220, y: 280)
+    var scrollReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent scroll 220 280 down 4") { scrollReply = $0 }
+    h.settle()
+    #expect(scrollReply == nil)
+
+    h.wait(0.6)
+    #expect(scrollReply?.first?["success"] as? Bool == true)
+
+    let scrollSlice = Array(h.desktop.posted[beforeScroll...])
+    let scrollOffset = try #require(scrollSlice.firstIndex { $0.input == .scroll(scrollTarget, lines: -4) })
+    let scrollTime = h.desktop.postedTimes[beforeScroll + scrollOffset]
+    let arrivedBeforeScroll = try #require(h.desktop.cursorUpdates.last { $0.time <= scrollTime && $0.update == .move(scrollTarget) })
+    #expect(scrollTime - arrivedBeforeScroll.time >= AgentPointerAnimator.landPause - 0.002)
+    h.expectSound()
+}
+
+@Test func stoppingRecordingMidGlideCancelsCleanlyWithoutLateClicksOrStuckButtons() throws {
+    let (h, _, pid) = agentDesktop()
+    let w = h.desktop.open(pid, "calc", inBackground: true)
+    h.wait(0.5)
+
+    #expect(h.run("[id=\(w)] agent record /tmp/chained-stop.mov"))
+
+    let stopTarget = CGPoint(x: 240, y: 200)
+    var chainedStopReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent click 240 200, agent record stop") { chainedStopReply = $0 }
+    h.settle()
+    h.wait(0.05)
+    #expect(chainedStopReply == nil)
+    #expect(h.desktop.recording[w] != nil)
+
+    h.wait(0.8)
+    #expect(chainedStopReply?.map { $0["success"] as? Bool } == [true, true])
+    #expect(h.desktop.recording[w] == nil)
+    let stopClickDownIdx = try #require(h.desktop.posted.lastIndex { $0.input == .mouseDown(stopTarget, right: false, count: 1) })
+    let stopClickUpIdx = try #require(h.desktop.posted.lastIndex { $0.input == .mouseUp(stopTarget, right: false, count: 1) })
+    let stoppedTime = try #require(h.desktop.recordingStoppedTimes.last { $0.window == w }?.time)
+    #expect(stopClickDownIdx < stopClickUpIdx)
+    #expect(h.desktop.postedTimes[stopClickUpIdx] <= stoppedTime)
+
+    #expect(h.run("[id=\(w)] agent record /tmp/chained-shot.mov"))
+    let shotTarget = CGPoint(x: 260, y: 220)
+    var chainedShotReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent click 260 220, agent shot /tmp/after.png") { chainedShotReply = $0 }
+    h.settle()
+    h.wait(0.05)
+    #expect(chainedShotReply == nil)
+    #expect(h.desktop.captured.isEmpty)
+
+    h.wait(0.8)
+    #expect(chainedShotReply?.map { $0["success"] as? Bool } == [true, true])
+    #expect(h.desktop.captured.map(\.path) == ["/tmp/after.png"])
+    let shotClickDownIdx = try #require(h.desktop.posted.lastIndex { $0.input == .mouseDown(shotTarget, right: false, count: 1) })
+    let shotClickUpIdx = try #require(h.desktop.posted.lastIndex { $0.input == .mouseUp(shotTarget, right: false, count: 1) })
+    let shotTime = try #require(h.desktop.capturedTimes.last)
+    #expect(shotClickDownIdx < shotClickUpIdx)
+    #expect(shotTime >= h.desktop.postedTimes[shotClickUpIdx])
+    #expect(h.run("[id=\(w)] agent record stop"))
+
+    #expect(h.run("[id=\(w)] agent record /tmp/unexpected-end.mov"))
+    let beforeUnexpected = h.desktop.posted.count
+    var unexpectedReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent click 240 200, agent type hello") { unexpectedReply = $0 }
+    h.settle()
+    h.wait(0.05)
+    #expect(unexpectedReply == nil)
+
+    h.desktop.endRecordingUnexpectedly(w)
+    h.wait(0.5)
+    #expect(unexpectedReply?.map { $0["success"] as? Bool } == [false, false])
+    #expect(unexpectedReply?.compactMap { $0["error"] as? String } == [
+        "recording ended before action could be sent",
+        "recording ended before action could be sent",
+    ])
+    let afterUnexpected = h.desktop.posted.dropFirst(beforeUnexpected)
+    #expect(!afterUnexpected.contains { if case .mouseDown = $0.input { true } else { false } })
+    #expect(!afterUnexpected.contains { $0.input == .text("hello") })
+
+    #expect(h.run("[id=\(w)] agent record /tmp/unexpected-after-click.mov"))
+    let afterClickTarget = CGPoint(x: 240, y: 200)
+    var settledClickReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent click 240 200, agent type late") { settledClickReply = $0 }
+    h.settle()
+    let postedBeforeSettle = h.desktop.posted.count
+    var step = 0
+    while !h.desktop.posted.dropFirst(postedBeforeSettle).contains(where: { $0.input == .mouseUp(afterClickTarget, right: false, count: 1) }),
+          step < 40 {
+        h.wait(0.01)
+        step += 1
+    }
+    #expect(settledClickReply == nil)
+    h.desktop.endRecordingUnexpectedly(w)
+    h.wait(0.2)
+    #expect(settledClickReply?.map { $0["success"] as? Bool } == [true, false])
+    #expect(settledClickReply?.last?["error"] as? String == "recording ended before action could be sent")
+    #expect(!h.desktop.posted.contains { $0.input == .text("late") })
+
+    #expect(h.run("[id=\(w)] agent record /tmp/unexpected-drag.mov"))
+    let beforeDrag = h.desktop.posted.count
+    var dragReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent drag 100 100 500 100") { dragReply = $0 }
+    h.settle()
+    h.wait(0.26)
+    #expect(dragReply == nil)
+    #expect(h.desktop.posted.dropFirst(beforeDrag).contains { $0.input == .mouseDown(CGPoint(x: 100, y: 100), right: false, count: 1) })
+
+    h.desktop.endRecordingUnexpectedly(w)
+    h.wait(0.2)
+    #expect(dragReply?.first?["success"] as? Bool == false)
+    #expect(dragReply?.first?["error"] as? String == "recording ended before action could be sent")
+    #expect(h.desktop.posted.dropFirst(beforeDrag).contains { if case .mouseUp = $0.input { true } else { false } })
+    h.expectSound()
+}
+
+@Test func agentMoveDoubleClickAndWindowCloseDuringRecording() throws {
+    let (h, _, pid) = agentDesktop()
+    let w = h.desktop.open(pid, "calc", inBackground: true)
+    h.wait(0.5)
+
+    #expect(h.run("[id=\(w)] agent record /tmp/extra.mov"))
+
+    var moveReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent move 120 140") { moveReply = $0 }
+    h.settle()
+    #expect(moveReply == nil)
+    h.wait(0.4)
+    #expect(moveReply?.first?["success"] as? Bool == true)
+    #expect(h.desktop.cursorUpdates.last?.update == .move(CGPoint(x: 120, y: 140)))
+
+    let beforeDouble = h.desktop.cursorUpdates.count
+    let doubleTarget = CGPoint(x: 320, y: 140)
+    var doubleReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent click 320 140 double") { doubleReply = $0 }
+    h.settle()
+    h.wait(0.8)
+    #expect(doubleReply?.first?["success"] as? Bool == true)
+
+    let firstDoubleMove = try #require(h.desktop.cursorUpdates.dropFirst(beforeDouble).first)
+    #expect(firstDoubleMove.update == .move(CGPoint(x: 120, y: 140)))
+    #expect(h.desktop.posted.contains { $0.input == .mouseDown(doubleTarget, right: false, count: 1) })
+    #expect(h.desktop.posted.contains { $0.input == .mouseUp(doubleTarget, right: false, count: 1) })
+    #expect(h.desktop.posted.contains { $0.input == .mouseDown(doubleTarget, right: false, count: 2) })
+    #expect(h.desktop.posted.contains { $0.input == .mouseUp(doubleTarget, right: false, count: 2) })
+
+    var vanishReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent click 600 400") { vanishReply = $0 }
+    h.settle()
+    h.wait(0.05)
+    #expect(vanishReply == nil)
+    h.desktop.close(w)
+    h.wait(0.1)
+    #expect(vanishReply?.first?["success"] as? Bool == false)
+    #expect(vanishReply?.first?["error"] as? String == "recording ended before action could be sent")
+    h.expectSound()
+}
+
+@Test func chainedKeyboardCommandsWaitForActiveGlideDuringRecording() throws {
+    let (h, _, pid) = agentDesktop()
+    let w = h.desktop.open(pid, "calc", inBackground: true)
+    h.wait(0.5)
+
+    #expect(h.run("[id=\(w)] agent record /tmp/chained.mov"))
+
+    let target = CGPoint(x: 200, y: 150)
+    var reply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent click 200 150 right, agent key Down, agent key Return") { reply = $0 }
+    h.settle()
+
+    #expect(reply == nil)
+    #expect(!h.desktop.posted.contains { $0.input == .key(125, []) || $0.input == .key(36, []) })
+
+    h.wait(0.6)
+    #expect(reply?.map { $0["success"] as? Bool } == [true, true, true])
+
+    let downIdx = try #require(h.desktop.posted.firstIndex { $0.input == .mouseDown(target, right: true, count: 1) })
+    let upIdx = try #require(h.desktop.posted.firstIndex { $0.input == .mouseUp(target, right: true, count: 1) })
+    let keyDownIdx = try #require(h.desktop.posted.firstIndex { $0.input == .key(125, []) })
+    let keyReturnIdx = try #require(h.desktop.posted.firstIndex { $0.input == .key(36, []) })
+    #expect(downIdx < upIdx)
+    #expect(upIdx < keyDownIdx)
+    #expect(keyDownIdx < keyReturnIdx)
+
+    let beforeTypeChain = h.desktop.posted.count
+    var typeChainReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent click 280 210, agent type hello") { typeChainReply = $0 }
+    h.settle()
+    #expect(typeChainReply == nil)
+    #expect(!h.desktop.posted.dropFirst(beforeTypeChain).contains { $0.input == .text("hello") })
+
+    h.wait(0.6)
+    #expect(typeChainReply?.map { $0["success"] as? Bool } == [true, true])
+    let chainSlice = Array(h.desktop.posted.dropFirst(beforeTypeChain))
+    let clickUpIdx = try #require(chainSlice.firstIndex { $0.input == .mouseUp(CGPoint(x: 280, y: 210), right: false, count: 1) })
+    let textIdx = try #require(chainSlice.firstIndex { $0.input == .text("hello") })
+    #expect(clickUpIdx < textIdx)
+
+    var immediateReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent key Return, agent type now") { immediateReply = $0 }
+    h.settle()
+    #expect(immediateReply?.map { $0["success"] as? Bool } == [true, true])
+    #expect(h.desktop.posted.suffix(2).map(\.input) == [.key(36, []), .text("now")])
+    h.expectSound()
+}
+
+@Test func postFailureReleasesCursorVisualAndUnexpectedEndClearsCursorState() throws {
+    let (h, _, pid) = agentDesktop()
+    let w = h.desktop.open(pid, "calc", inBackground: true)
+    h.wait(0.5)
+
+    #expect(h.run("[id=\(w)] agent record /tmp/failures.mov"))
+
+    h.desktop.shouldPost = { _, input in
+        if case .mouseDown = input { return false }
+        return true
+    }
+    var clickReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent click 200 150") { clickReply = $0 }
+    h.wait(0.6)
+    #expect(clickReply?.first?["success"] as? Bool == false)
+    let clickPressIdx = try #require(h.desktop.cursorUpdates.lastIndex { $0.update == .press(CGPoint(x: 200, y: 150), ripple: true) })
+    let clickReleaseIdx = try #require(h.desktop.cursorUpdates.lastIndex { $0.update == .release(CGPoint(x: 200, y: 150)) })
+    #expect(clickPressIdx < clickReleaseIdx)
+
+    let beforeDrag = h.desktop.cursorUpdates.count
+    h.desktop.shouldPost = { _, input in
+        if case .mouseDragged = input { return false }
+        return true
+    }
+    var dragReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent drag 100 100 300 100") { dragReply = $0 }
+    h.wait(0.8)
+    #expect(dragReply?.first?["success"] as? Bool == false)
+    let dragUpdates = Array(h.desktop.cursorUpdates.dropFirst(beforeDrag))
+    let dragPressIdx = try #require(dragUpdates.firstIndex { if case .press = $0.update { true } else { false } })
+    let dragReleaseIdx = try #require(dragUpdates.lastIndex { if case .release = $0.update { true } else { false } })
+    #expect(dragPressIdx < dragReleaseIdx)
+    #expect(h.desktop.posted.contains { if case .mouseUp = $0.input { true } else { false } })
+
+    h.desktop.shouldPost = { _, _ in true }
+    var moveReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent move 120 140") { moveReply = $0 }
+    h.wait(0.6)
+    #expect(moveReply?.first?["success"] as? Bool == true)
+
+    h.desktop.endRecordingUnexpectedly(w)
+    #expect(h.run("[id=\(w)] agent record /tmp/restarted.mov"))
+    let beforeSecond = h.desktop.cursorUpdates.count
+    var secondMoveReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent move 400 300") { secondMoveReply = $0 }
+    h.wait(0.6)
+    #expect(secondMoveReply?.first?["success"] as? Bool == true)
+    let firstMove = try #require(h.desktop.cursorUpdates.dropFirst(beforeSecond).first)
+    #expect(firstMove.update != .move(CGPoint(x: 120, y: 140)))
+    h.expectSound()
+}
+
+@Test func concurrentAgentSlotsIsolateWorkspacesAndSizes() throws {
+    let h = Harness(config: plain)
+    let t = h.desktop.open(h.desktop.launch("Ghostty"), "t")
+    h.start()
+
+    let pidA = Int32(try #require(h.reply(to: "agent @a launch Calculator")[0]["pid"] as? Int))
+    let pidB = Int32(try #require(h.reply(to: "agent @b launch Notes")[0]["pid"] as? Int))
+    let wA = h.desktop.open(pidA, "calc", inBackground: true)
+    let wB = h.desktop.open(pidB, "notes", inBackground: true)
+    h.wait(0.5)
+
+    #expect(h.con(wA).workspace?.name == "agent-a")
+    #expect(h.con(wB).workspace?.name == "agent-b")
+    let screenFrame = h.desktop.displays[0].frame
+    #expect(h.desktop.frame(of: wA) == screenFrame)
+    #expect(h.desktop.frame(of: wB) == screenFrame)
+    expectUndisturbed(h, t)
+
+    let secondA = h.desktop.open(pidA, "calc-2", inBackground: true)
+    h.wait(0.5)
+    #expect(h.con(secondA).workspace?.name == "agent-a")
+    expectUndisturbed(h, t)
+
+    #expect(h.run("workspace agent-a"))
+    h.wait(0.5)
+    let popupA = popup(h, pidA)
+    let popupB = popup(h, pidB)
+    h.wait(0.5)
+    #expect(h.desktop.space(of: popupA) == h.desktop.space(of: wA))
+    #expect(h.desktop.space(of: popupB) == h.desktop.space(of: wB))
+    #expect(h.desktop.space(of: popupA) != h.desktop.space(of: popupB))
+    #expect(h.desktop.onScreen().sorted() == [wA, secondA, popupA].sorted())
+    h.expectSound()
+}
+
+@Test func agentSlotWindowsAndReleaseAreIsolated() throws {
+    let h = Harness(config: plain)
+    let t = h.desktop.open(h.desktop.launch("Ghostty"), "t")
+    h.start()
+
+    let pidDefault = Int32(try #require(h.reply(to: "agent launch Safari")[0]["pid"] as? Int))
+    let pidA = Int32(try #require(h.reply(to: "agent @a launch Calculator")[0]["pid"] as? Int))
+    let pidB = Int32(try #require(h.reply(to: "agent @b launch Notes")[0]["pid"] as? Int))
+    let wDefault = h.desktop.open(pidDefault, "safari", inBackground: true)
+    let wA = h.desktop.open(pidA, "calc", inBackground: true)
+    let wB = h.desktop.open(pidB, "notes", inBackground: true)
+    h.wait(0.5)
+
+    func windowIDs(for command: String) -> [Int] {
+        let windows = h.reply(to: command)[0]["windows"] as? [[String: Any]] ?? []
+        return windows.compactMap { $0["id"] as? Int }.sorted()
+    }
+
+    #expect(windowIDs(for: "agent @a windows") == [Int(wA)])
+    #expect(windowIDs(for: "agent @b windows") == [Int(wB)])
+    #expect(windowIDs(for: "agent @missing windows").isEmpty)
+    #expect(windowIDs(for: "agent windows") == [Int(wDefault), Int(wA), Int(wB)].sorted())
+
+    func releasedWindows(after command: String) -> [UInt32] {
+        let before = h.desktop.posted.count
+        #expect(h.run(command))
+        let slice = h.desktop.posted.dropFirst(before)
+        #expect(slice.allSatisfy { $0.input == .active(false) })
+        return slice.map(\.window).sorted()
+    }
+
+    #expect(releasedWindows(after: "agent @a release") == [wA])
+    #expect(releasedWindows(after: "agent release") == [wDefault])
+    #expect(releasedWindows(after: "agent release all") == [wDefault, wA, wB].sorted())
+    expectUndisturbed(h, t)
+    h.expectSound()
+}
+
+@Test func agentSessionsReportsLiveGroupedSessionsRecordingAndVisibility() throws {
+    let h = Harness(config: plain)
+    let _ = h.desktop.open(h.desktop.launch("Ghostty"), "t")
+    h.start()
+
+    let initial = try #require(h.reply(to: "agent sessions")[0]["sessions"] as? [[String: Any]])
+    #expect(initial.isEmpty)
+
+    let pidZeta = Int32(try #require(h.reply(to: "agent @zeta launch Notes")[0]["pid"] as? Int))
+    let pidDefault = Int32(try #require(h.reply(to: "agent launch Safari")[0]["pid"] as? Int))
+    let pidAlpha1 = Int32(try #require(h.reply(to: "agent @alpha launch Calculator")[0]["pid"] as? Int))
+    let pidAlpha2 = Int32(try #require(h.reply(to: "agent @alpha launch TextEdit")[0]["pid"] as? Int))
+
+    let wZeta = h.desktop.open(pidZeta, "notes", inBackground: true)
+    let wDefault = h.desktop.open(pidDefault, "safari", inBackground: true)
+    let wAlpha1 = h.desktop.open(pidAlpha1, "calc", inBackground: true)
+    let wAlpha2 = h.desktop.open(pidAlpha2, "text", inBackground: true)
+    h.wait(0.5)
+
+    func sessions() throws -> [[String: Any]] {
+        try #require(h.reply(to: "agent sessions")[0]["sessions"] as? [[String: Any]])
+    }
+
+    let first = try sessions()
+    #expect(first.map { $0["workspace"] as? String } == ["agent", "agent-alpha", "agent-zeta"])
+    #expect(first[0]["slot"] is NSNull)
+    #expect(first[1]["slot"] as? String == "alpha")
+    #expect(first[2]["slot"] as? String == "zeta")
+    #expect(first[0]["pids"] as? [Int] == [Int(pidDefault)])
+    #expect(first[1]["pids"] as? [Int] == [Int(pidAlpha1), Int(pidAlpha2)].sorted())
+    #expect(first[2]["pids"] as? [Int] == [Int(pidZeta)])
+    #expect(first[0]["window_ids"] as? [Int] == [Int(wDefault)])
+    #expect(first[1]["window_ids"] as? [Int] == [Int(wAlpha1), Int(wAlpha2)].sorted())
+    #expect(first[2]["window_ids"] as? [Int] == [Int(wZeta)])
+    #expect(first.map { $0["recording"] as? Bool } == [false, false, false])
+    #expect(first.map { $0["visible"] as? Bool } == [false, false, false])
+
+    #expect(h.run("[id=\(wAlpha1)] agent record /tmp/alpha.mov"))
+    #expect(h.run("[id=\(wZeta)] agent record raw /tmp/zeta.mov"))
+    #expect(h.run("workspace agent-alpha"))
+    h.wait(0.5)
+
+    let active = try sessions()
+    #expect(active.map { $0["recording"] as? Bool } == [false, true, true])
+    #expect(active.map { $0["visible"] as? Bool } == [false, true, false])
+
+    #expect(h.run("[id=\(wAlpha1)] agent record stop"))
+    h.desktop.quit(pidZeta)
+    h.wait(0.5)
+
+    let afterQuit = try sessions()
+    #expect(afterQuit.map { $0["workspace"] as? String } == ["agent", "agent-alpha"])
+    #expect(afterQuit.map { $0["recording"] as? Bool } == [false, false])
+    #expect(afterQuit.map { $0["visible"] as? Bool } == [false, true])
+
+    #expect(h.run("[id=\(wAlpha1)] move container to workspace 1; workspace 1"))
+    h.wait(0.5)
+    let movedToVisible = try sessions()
+    #expect(movedToVisible.map { $0["visible"] as? Bool } == [false, true])
+
+    #expect(h.run("[id=\(wAlpha1)] move container to workspace agent-alpha"))
+    h.wait(0.5)
+    let hiddenAgain = try sessions()
+    #expect(hiddenAgain.map { $0["visible"] as? Bool } == [false, false])
+
+    let saved = try h.saved()
+    h.wm.stop()
+    let next = Harness(continuing: h, config: plain)
+    next.wm.start(restored: try next.restored(saved))
+    next.wait(0.5)
+
+    let restoredSessions = try #require(next.reply(to: "agent sessions")[0]["sessions"] as? [[String: Any]])
+    #expect(restoredSessions.map { $0["workspace"] as? String } == ["agent", "agent-alpha"])
+    #expect(restoredSessions[1]["slot"] as? String == "alpha")
+    let wAlpha3 = next.desktop.open(pidAlpha1, "calc-after-restart", inBackground: true)
+    next.wait(0.5)
+    #expect(next.con(wAlpha3).workspace?.name == "agent-alpha")
+    next.expectSound()
+}
+
+@Test func legacySavedStateWithoutAgentSlotsDecodesAsDefaultAgentWorkspace() throws {
+    let (h, _, pid) = agentDesktop()
+    let w = h.desktop.open(pid, "calc", inBackground: true)
+    h.wait(0.5)
+
+    let encoded = try h.saved()
+    var object = try #require(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+    object.removeValue(forKey: "agentSlots")
+    let legacyData = try JSONSerialization.data(withJSONObject: object)
+
+    let decoded = try JSONDecoder().decode(SavedState.self, from: legacyData)
+    #expect(decoded.agentSlots == nil)
+    #expect(decoded.agents[pid] != nil)
+
+    h.wm.stop()
+    let next = Harness(continuing: h, config: plain)
+    let desktop = try decoded.desktop(settings: next.tree.settings)
+    #expect(desktop.agentSlots.isEmpty)
+    next.wm.start(restored: desktop)
+    next.wait(0.5)
+
+    #expect(next.wm.agents[pid]?.slot == nil)
+    #expect(next.wm.agents[pid]?.workspace == "agent")
+    #expect(next.con(w).workspace?.name == "agent")
+    let second = next.desktop.open(pid, "calc-2", inBackground: true)
+    next.wait(0.5)
+    #expect(next.con(second).workspace?.name == "agent")
+    next.expectSound()
+}
+
+private let noSpaceCapabilities = ServerCapabilities(
+    moveToSpace: false,
+    createSpace: false,
+    destroySpace: false,
+    focus: true,
+    stages: false
+)
+
+@Test func agentSessionsAndSlotsWorkWithoutSpacesWithAttachedChildrenAndHelpers() throws {
+    let h = Harness(config: plain)
+    h.desktop.capabilities = noSpaceCapabilities
+    let terminal = h.desktop.launch("Ghostty")
+    let t = h.desktop.open(terminal, "t")
+    h.start()
+
+    let pidA = Int32(try #require(h.reply(to: "agent @a launch Calculator")[0]["pid"] as? Int))
+    let pidB = Int32(try #require(h.reply(to: "agent @b launch Notes")[0]["pid"] as? Int))
+    let wA = h.desktop.open(pidA, "calc", inBackground: true)
+    let wB = h.desktop.open(pidB, "notes", inBackground: true)
+    h.wait(0.5)
+
+    #expect(h.con(wA).workspace?.name == "agent-a")
+    #expect(h.con(wB).workspace?.name == "agent-b")
+    #expect(h.wm.cornerParked.contains(wA))
+    #expect(h.wm.cornerParked.contains(wB))
+    #expect(h.tree.focused === h.con(t))
+    #expect(h.desktop.keyWindow == t)
+
+    let child = popup(h, pidA, attachedTo: wA)
+    let grandchild = popup(h, pidA, attachedTo: child)
+    let tinyHelper = h.desktop.open(pidA, frame: CGRect(x: 0, y: 0, width: 12, height: 12), inBackground: true) {
+        $0.level = 0
+        $0.isDocument = false
+    }
+    let systemOverlay = h.desktop.open(pidA, frame: CGRect(x: 0, y: 0, width: 200, height: 120), inBackground: true) {
+        $0.level = Int(CGWindowLevelForKey(.popUpMenuWindow)) + 1
+        $0.isDocument = false
+    }
+    let belowNormal = h.desktop.open(pidA, frame: CGRect(x: 0, y: 0, width: 200, height: 120), inBackground: true) {
+        $0.level = -1
+        $0.isDocument = false
+    }
+    let selfCycle = h.desktop.open(pidA, frame: CGRect(x: 0, y: 0, width: 200, height: 120), inBackground: true) {
+        $0.level = 101
+        $0.isDocument = false
+        $0.parentID = $0.id
+    }
+    let orphanChild = h.desktop.open(pidA, frame: CGRect(x: 0, y: 0, width: 200, height: 120), inBackground: true) {
+        $0.level = 101
+        $0.isDocument = false
+        $0.parentID = 999_999
+    }
+    h.wait(0.5)
+
+    func session(_ workspace: String) throws -> [String: Any] {
+        let sessions = try #require(h.reply(to: "agent sessions")[0]["sessions"] as? [[String: Any]])
+        return try #require(sessions.first { $0["workspace"] as? String == workspace })
+    }
+
+    #expect(try session("agent-a")["visible"] as? Bool == false)
+    #expect(try session("agent-b")["visible"] as? Bool == false)
+    #expect(listed(h, wA) == ("agent-a", false))
+    #expect(listed(h, child) == (nil, false))
+    #expect(listed(h, grandchild) == (nil, false))
+    #expect(listed(h, tinyHelper) == (nil, false))
+    #expect(listed(h, systemOverlay) == (nil, false))
+    #expect(listed(h, belowNormal) == (nil, false))
+    #expect(listed(h, selfCycle) == (nil, false))
+    #expect(listed(h, orphanChild) == (nil, false))
+
+    let realPopup = popup(h, pidA)
+    h.wait(0.5)
+    #expect(listed(h, realPopup) == (nil, true))
+    #expect(try session("agent-a")["visible"] as? Bool == true)
+    #expect(try session("agent-b")["visible"] as? Bool == false)
+
+    h.desktop.close(realPopup)
+    h.wait(0.5)
+    #expect(try session("agent-a")["visible"] as? Bool == false)
+
+    #expect(h.run("workspace agent-a"))
+    h.wait(0.5)
+    #expect(listed(h, wA) == ("agent-a", true))
+    #expect(listed(h, child) == (nil, true))
+    #expect(listed(h, grandchild) == (nil, true))
+    #expect(listed(h, tinyHelper) == (nil, false))
+    #expect(try session("agent-a")["visible"] as? Bool == true)
+    #expect(try session("agent-b")["visible"] as? Bool == false)
+    h.expectSound()
+}
+
+@Test func recordStopAndUnexpectedEndSequenceQueuedBarriersAndInputsCleanly() throws {
+    let (h, _, pid) = agentDesktop()
+    let w = h.desktop.open(pid, "calc", inBackground: true)
+    h.wait(0.5)
+
+    #expect(h.run("[id=\(w)] agent record /tmp/stop-then-shots.mov"))
+    let target1 = CGPoint(x: 200, y: 150)
+    var stopShotReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent click 200 150, agent record stop, agent shot /tmp/after.png, agent shot /tmp/after2.png") {
+        stopShotReply = $0
+    }
+    h.settle()
+    h.wait(0.05)
+    #expect(stopShotReply == nil)
+    #expect(h.desktop.captured.isEmpty)
+
+    h.wait(1.2)
+    #expect(stopShotReply?.map { $0["success"] as? Bool } == [true, true, true, true])
+    #expect(h.desktop.recording[w] == nil)
+    #expect(h.desktop.captured.map(\.path) == ["/tmp/after.png", "/tmp/after2.png"])
+    let clickUpIdx1 = try #require(h.desktop.posted.lastIndex { $0.input == .mouseUp(target1, right: false, count: 1) })
+    let stopStartTime = try #require(h.desktop.recordingStoppedTimes.last { $0.window == w }?.time)
+    #expect(h.desktop.postedTimes[clickUpIdx1] <= stopStartTime)
+    #expect(h.desktop.capturedTimes.count == 2)
+    #expect(h.desktop.capturedTimes[0] >= stopStartTime + 0.1 - 1e-6)
+    #expect(h.desktop.capturedTimes[1] >= h.desktop.capturedTimes[0] + 0.1 - 1e-6)
+
+    #expect(h.run("[id=\(w)] agent record /tmp/stop-then-type.mov"))
+    let beforeType = h.desktop.posted.count
+    var stopTypeReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent click 200 150, agent record stop, agent type after") { stopTypeReply = $0 }
+    h.settle()
+    h.wait(1.0)
+    #expect(stopTypeReply?.map { $0["success"] as? Bool } == [true, true, true])
+    #expect(h.desktop.recording[w] == nil)
+    let typeIdx = try #require(h.desktop.posted.dropFirst(beforeType).firstIndex { $0.input == .text("after") })
+    let stopStartTime2 = try #require(h.desktop.recordingStoppedTimes.last { $0.window == w }?.time)
+    #expect(h.desktop.postedTimes[typeIdx] >= stopStartTime2 + 0.1 - 1e-6)
+
+    #expect(h.run("[id=\(w)] agent record /tmp/error-then-shots.mov"))
+    let capturedBeforeError = h.desktop.captured.count
+    var errorShotReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent click 200 150, agent shot /tmp/a.png, agent shot /tmp/b.png") { errorShotReply = $0 }
+    h.settle()
+    h.wait(0.05)
+    #expect(errorShotReply == nil)
+    #expect(h.desktop.captured.count == capturedBeforeError)
+
+    h.desktop.endRecordingUnexpectedly(w)
+    h.wait(0.5)
+    #expect(errorShotReply?.map { $0["success"] as? Bool } == [false, true, true])
+    #expect(errorShotReply?.first?["error"] as? String == "recording ended before action could be sent")
+    let afterErrorCaptures = Array(h.desktop.captured.dropFirst(capturedBeforeError))
+    let afterErrorTimes = Array(h.desktop.capturedTimes.dropFirst(capturedBeforeError))
+    #expect(afterErrorCaptures.map(\.path) == ["/tmp/a.png", "/tmp/b.png"])
+    #expect(afterErrorTimes.count == 2)
+    #expect(afterErrorTimes[1] >= afterErrorTimes[0] + 0.1 - 1e-6)
+    h.expectSound()
+}
+
+@Test func pointerActionAfterRecordStopAndBackToBackRecordSequenceCleanly() throws {
+    let (h, _, pid) = agentDesktop()
+    let w = h.desktop.open(pid, "calc", inBackground: true)
+    h.wait(0.5)
+
+    #expect(h.run("[id=\(w)] agent record /tmp/stop-then-click.mov"))
+    let beforeFirstChain = h.desktop.posted.count
+    var clickStopClickReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent click 200 150, agent record stop, agent click 300 300") {
+        clickStopClickReply = $0
+    }
+    h.settle()
+    h.wait(1.0)
+
+    #expect(clickStopClickReply?.map { $0["success"] as? Bool } == [true, true, true])
+    #expect(h.desktop.recording[w] == nil)
+    let firstClickUpIdx = try #require(
+        h.desktop.posted.dropFirst(beforeFirstChain).firstIndex {
+            $0.input == .mouseUp(CGPoint(x: 200, y: 150), right: false, count: 1)
+        }
+    )
+    let postStopClickIdx = try #require(
+        h.desktop.posted.dropFirst(beforeFirstChain).firstIndex {
+            $0.input == .click(CGPoint(x: 300, y: 300), right: false, count: 1)
+        }
+    )
+    let stopStartTime = try #require(h.desktop.recordingStoppedTimes.last { $0.window == w }?.time)
+    #expect(h.desktop.postedTimes[firstClickUpIdx] <= stopStartTime)
+    #expect(h.desktop.postedTimes[postStopClickIdx] >= stopStartTime + 0.1 - 1e-6)
+
+    #expect(h.run("[id=\(w)] agent record /tmp/first.mov"))
+    var stopThenRecordReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent record stop, agent record /tmp/next.mov") {
+        stopThenRecordReply = $0
+    }
+    h.settle()
+    h.wait(0.5)
+
+    #expect(stopThenRecordReply?.map { $0["success"] as? Bool } == [true, true])
+    #expect(h.desktop.recording[w] == "/tmp/next.mov")
+    #expect(h.run("[id=\(w)] agent record stop"))
+
+    let zeroPid = h.reply(to: "agent windows 0")
+    #expect(zeroPid[0]["success"] as? Bool == false)
+    #expect(zeroPid[0]["error"] as? String == "invalid pid 0")
+
+    let overflowPid = h.reply(to: "agent windows 999999999999")
+    #expect(overflowPid[0]["success"] as? Bool == false)
+    #expect(overflowPid[0]["error"] as? String == "invalid pid 999999999999")
+
+    var closeDuringShotReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent shot /tmp/before-close.png, agent type after-close") {
+        closeDuringShotReply = $0
+    }
+    h.settle()
+    h.desktop.close(w)
+    h.wait(0.3)
+
+    #expect(closeDuringShotReply?.map { $0["success"] as? Bool } == [true, false])
+    #expect(closeDuringShotReply?.last?["error"] as? String == "window \(w) closed before action could be sent")
     h.expectSound()
 }

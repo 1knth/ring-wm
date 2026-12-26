@@ -80,28 +80,22 @@ import Testing
     #expect(result.target(at: CGPoint(x: 495, y: 20)) == nil)
     #expect(result.target(at: CGPoint(x: -10, y: -10)) == nil)
     #expect(result.window(at: CGPoint(x: 5, y: 5)) == nil)
-    #expect(result.tab(at: CGPoint(x: 20, y: 20)) == nil)
 }
 
-@Test func hitTestingFindsTabsAndTitleBars() {
+@Test func hitTestingHitsFullHeightOfTabbedAndNormalBorderWindows() {
     let fixture = Fixture()
     let workspace = fixture.singleWorkspace()
     let tabs = fixture.container(.tabbed, in: workspace)
     let a = fixture.window("A", in: tabs)
-    let b = fixture.window("B", in: tabs)
+    fixture.window("B", in: tabs)
     let c = fixture.window("C", in: workspace, border: .normal)
     let result = fixture.render()
 
-    #expect(result.target(at: CGPoint(x: 300, y: 10)) == .tab(container: tabs.id, con: b.id))
-    let hit = try! #require(result.tab(at: CGPoint(x: 300, y: 10)))
-    #expect(hit.bar.con == tabs.id)
-    #expect(hit.tab.con == b.id)
-    #expect(result.window(at: CGPoint(x: 300, y: 10)) == nil)
+    #expect(result.target(at: CGPoint(x: 300, y: 10)) == .window(con: a.id, window: a.windowID))
+    #expect(result.window(at: CGPoint(x: 300, y: 10))?.con == a.id)
     #expect(result.window(at: CGPoint(x: 300, y: 300))?.con == a.id)
 
-    // A window's own title bar is both a tab and part of the window.
-    #expect(result.target(at: CGPoint(x: 600, y: 10)) == .tab(container: c.id, con: c.id))
-    #expect(result.tab(at: CGPoint(x: 600, y: 10))?.bar.kind == .window)
+    #expect(result.target(at: CGPoint(x: 600, y: 10)) == .window(con: c.id, window: c.windowID))
     #expect(result.window(at: CGPoint(x: 600, y: 10))?.con == c.id)
 }
 

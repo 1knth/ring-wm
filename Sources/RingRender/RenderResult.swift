@@ -2,16 +2,9 @@ import CoreGraphics
 import RingModel
 import Foundation
 
-/// Which of i3's `client.*` colour sets a border or a title is drawn in. The raw values are the names i3's
-/// config uses after `client.`.
 public enum ColorClass: String, Sendable, CaseIterable {
-    /// The focused container, or a container inside it.
     case focused
-    /// The most recently focused child of its parent, while focus is elsewhere.
     case focusedInactive = "focused_inactive"
-    /// The tab of a split container that holds the focused container. i3 only uses this colour set when the
-    /// config sets `client.focused_tab_title`; without it, draw `focusedInactive`.
-    case focusedTabTitle = "focused_tab_title"
     case unfocused
     case urgent
 }
@@ -93,8 +86,6 @@ public struct WindowBorder: Equatable, Sendable {
     public var window: WindowID
     /// The outer edge of the border: the window's frame grown by `widths`.
     public var rect: CGRect
-    /// The width of each edge. 0 for an edge that is not drawn: the top of a window under a title bar, and
-    /// edges hidden by `hide_edge_borders`.
     public var widths: EdgeWidths
     public var colorClass: ColorClass
     /// The edge drawn in the colour set's indicator colour, showing where the next window would open: the
@@ -113,64 +104,6 @@ public struct WindowBorder: Equatable, Sendable {
         self.widths = widths
         self.colorClass = colorClass
         self.indicator = indicator
-    }
-}
-
-/// A visible row of titles: the tabs of a tabbed container, the title rows of a stacked container, or the
-/// title bar of a single window with a `normal` border.
-public struct TitleBar: Equatable, Sendable {
-    public enum Kind: String, Sendable {
-        /// One row, a tab per child side by side.
-        case tabbed
-        /// One row per child, top to bottom.
-        case stacked
-        /// A window's own title bar. It has one tab, for the window itself.
-        case window
-    }
-
-    public struct Tab: Equatable, Sendable {
-        /// The container the tab stands for: a child of the tabbed or stacked container, or the window.
-        public var con: ConID
-        /// Nil when the tab stands for a split container.
-        public var window: WindowID?
-        public var rect: CGRect
-        /// The text to draw: the window's title run through its `title_format`, or i3's tree
-        /// representation (`H[Safari Terminal]`) for a split container.
-        public var title: String
-        /// The marks to draw next to the title, each of which i3 shows as `[mark]`. Empty when `show_marks`
-        /// is off; marks starting with an underscore are never shown.
-        public var marks: [String]
-        public var colorClass: ColorClass
-        public var isUrgent: Bool
-
-        public init(con: ConID, window: WindowID?, rect: CGRect, title: String, marks: [String],
-                    colorClass: ColorClass, isUrgent: Bool) {
-            self.con = con
-            self.window = window
-            self.rect = rect
-            self.title = title
-            self.marks = marks
-            self.colorClass = colorClass
-            self.isUrgent = isUrgent
-        }
-    }
-
-    /// The tabbed or stacked container, or the window whose own title bar this is.
-    public var con: ConID
-    public var kind: Kind
-    /// The whole bar: every tab together.
-    public var rect: CGRect
-    /// In child order: left to right for `tabbed`, top to bottom for `stacked`.
-    public var tabs: [Tab]
-    /// The workspace the bar is on.
-    public var workspace: ConID?
-
-    public init(con: ConID, kind: Kind, rect: CGRect, tabs: [Tab], workspace: ConID? = nil) {
-        self.con = con
-        self.kind = kind
-        self.rect = rect
-        self.tabs = tabs
-        self.workspace = workspace
     }
 }
 
@@ -221,13 +154,8 @@ public struct WorkspaceStacking: Equatable, Sendable {
     }
 }
 
-/// What is under a point. See `RenderResult.target(at:)`.
 public enum HitTarget: Equatable, Sendable {
-    /// A window or its border.
     case window(con: ConID, window: WindowID)
-    /// A tab. `container` is the tabbed or stacked container and `con` the child the tab stands for. For a
-    /// window's own title bar both are the window's container.
-    case tab(container: ConID, con: ConID)
 }
 
 /// A rect that answers to the mouse, with what it stands for.
@@ -249,10 +177,6 @@ public struct RenderResult: Equatable, Sendable {
     /// then: with the focus the workspace gets by being shown. For an app that keeps a hidden workspace's
     /// borders with its windows instead of drawing them again at every switch.
     public var stagedBorders: [WindowBorder] = []
-    /// The same for title bars: those of workspaces that are not shown, as they are drawn when they are.
-    public var stagedTitleBars: [TitleBar] = []
-    /// The title bars to draw. Visible containers only.
-    public var titleBars: [TitleBar]
     /// The window that should have keyboard focus: the leaf reached from the focused container by following
     /// each container's most recently focused child. Nil when there is no such window or it is not visible.
     public var focusedWindow: WindowID?
@@ -277,8 +201,6 @@ public struct RenderResult: Equatable, Sendable {
         lhs.windows == rhs.windows
             && lhs.borders == rhs.borders
             && lhs.stagedBorders == rhs.stagedBorders
-            && lhs.stagedTitleBars == rhs.stagedTitleBars
-            && lhs.titleBars == rhs.titleBars
             && lhs.focusedWindow == rhs.focusedWindow
             && lhs.stacking == rhs.stacking
             && lhs.workspaceStacking == rhs.workspaceStacking
@@ -299,11 +221,6 @@ public struct RenderResult: Equatable, Sendable {
     /// The border of a window, if it has one and is visible.
     public func border(of window: WindowID) -> WindowBorder? {
         borders.first { $0.window == window }
-    }
-
-    /// The title bar a container owns: a tabbed or stacked container's tabs, or a window's own title bar.
-    public func titleBar(of con: ConID) -> TitleBar? {
-        titleBars.first { $0.con == con }
     }
 
     /// How an output was laid out, by its container id.

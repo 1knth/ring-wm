@@ -651,11 +651,27 @@ private func r(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> CGRect
     #expect(ledger.reassert(1, foreign: r(0, 0, 1, 1), now: 0) == false)
 }
 
+@Test func ledgerReconcilesStaleSettledFrameWhenRequestedArrives() {
+    var ledger = FrameLedger()
+    let wanted = r(12, 44, 1488, 850)
+    let stale = r(0, 32, 1488, 850)
+    #expect(ledger.want(1, wanted) == true)
+    #expect(ledger.reconcile(1, at: wanted) == false)
+    ledger.wrote(1, requested: wanted, actual: stale)
+    #expect(ledger.settled(1) == stale)
+    #expect(ledger.sighted(1, at: wanted) == .expected)
+    #expect(ledger.reconcile(1, at: stale) == false)
+    #expect(ledger.reconcile(1, at: r(50, 50, 100, 100)) == false)
+    #expect(ledger.reconcile(1, at: wanted) == true)
+    #expect(ledger.settled(1) == wanted)
+    #expect(ledger.reconcile(1, at: wanted) == false)
+}
+
 // MARK: Placement
 
-private let screenA = CGRect(x: 0, y: 0, width: 1440, height: 900)
+private let screenA = ScreenArea(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
 
-private func target(_ id: UInt32, visible: Bool, space: UInt64?, screen: CGRect? = screenA) -> WindowTarget {
+private func target(_ id: UInt32, visible: Bool, space: UInt64?, screen: ScreenArea? = screenA) -> WindowTarget {
     WindowTarget(id: id, frame: CGRect(x: 10, y: 40, width: 700, height: 800), visible: visible, space: space, screen: screen)
 }
 
@@ -683,18 +699,85 @@ private func target(_ id: UInt32, visible: Bool, space: UInt64?, screen: CGRect?
     #expect(plan.frames[3] == CGRect(x: 10, y: 40, width: 700, height: 800))
 }
 
-@Test func parkedCornerAvoidsNeighbouringScreens() {
+@Test func placementParksUsingActualSizeWhenWiderThanTiledTarget() {
+    let left = ScreenArea(frame: CGRect(x: 0, y: 0, width: 1512, height: 982),
+                          visibleFrame: CGRect(x: 0, y: 25, width: 1512, height: 957))
+    let right = ScreenArea(frame: CGRect(x: 1512, y: 0, width: 1920, height: 1080))
+    let spotify = WindowTarget(
+        id: 173,
+        frame: CGRect(x: 12, y: 44, width: 736, height: 850),
+        visible: false,
+        space: nil,
+        screen: left,
+        actualSize: CGSize(width: 800, height: 850)
+    )
+    let plan = Placement.plan(targets: [spotify], spaces: [173: 1], screens: [left, right])
+    #expect(plan.parked == [173])
+    let frame = plan.frames[173]!
+    #expect(frame.origin == CGPoint(x: -799, y: 981))
+    #expect(frame.width == 800)
+    #expect(frame.maxX == left.area.minX + 1)
+}
+
+@Test func placementClampsVisibleTiledOriginWhenMinimumSizeOverhangsScreen() {
+    let screen = ScreenArea(frame: CGRect(x: 0, y: 0, width: 1512, height: 982),
+                            visibleFrame: CGRect(x: 0, y: 0, width: 1512, height: 982))
+    let right = WindowTarget(
+        id: 201,
+        frame: CGRect(x: 764, y: 12, width: 736, height: 958),
+        visible: true,
+        space: nil,
+        screen: screen,
+        minSize: CGSize(width: 800, height: 400)
+    )
+    let bottom = WindowTarget(
+        id: 202,
+        frame: CGRect(x: 12, y: 500, width: 736, height: 470),
+        visible: true,
+        space: 1,
+        screen: screen,
+        minSize: CGSize(width: 400, height: 600)
+    )
+    let plan = Placement.plan(targets: [right, bottom], spaces: [201: 1, 202: 1], screens: [screen])
+    #expect(plan.frames[201]?.origin == CGPoint(x: 712, y: 12))
+    #expect(plan.frames[201]?.size == CGSize(width: 736, height: 958))
+    #expect(plan.frames[202]?.origin == CGPoint(x: 12, y: 382))
+    #expect(plan.frames[202]?.size == CGSize(width: 736, height: 470))
+}
+
+@Test func parkedCornerAvoidsNeighbouringScreensAndDock() {
     let size = CGSize(width: 700, height: 800)
-    let right = CGRect(x: 1440, y: 0, width: 1920, height: 1080)
-    let left = CGRect(x: -1920, y: 0, width: 1920, height: 1080)
-    let below = CGRect(x: 0, y: 900, width: 1440, height: 900)
-    // Alone: bottom right.
-    #expect(Placement.parkedOrigin(size: size, on: screenA, others: []) == CGPoint(x: 1439, y: 899))
-    // A screen to the right: bottom left.
-    #expect(Placement.parkedOrigin(size: size, on: screenA, others: [right]) == CGPoint(x: -699, y: 899))
-    // Screens on both sides, taller than this one: every corner shows on one of them. The top right shows a
-    // one-point line, the bottom corners a strip 181 points high.
-    #expect(Placement.parkedOrigin(size: size, on: screenA, others: [right, left]) == CGPoint(x: 1439, y: -799))
-    // A screen below: a top corner.
-    #expect(Placement.parkedOrigin(size: size, on: screenA, others: [below]) == CGPoint(x: 1439, y: -799))
+    let right = ScreenArea(frame: CGRect(x: 1440, y: 0, width: 1920, height: 1080))
+    let left = ScreenArea(frame: CGRect(x: -1920, y: 0, width: 1920, height: 1080))
+    let below = ScreenArea(frame: CGRect(x: 0, y: 900, width: 1440, height: 900))
+    let docked = ScreenArea(frame: CGRect(x: 0, y: 0, width: 1440, height: 900),
+                            visibleFrame: CGRect(x: 60, y: 25, width: 1380, height: 815))
+    #expect(Placement.parkedOrigin(size: size, on: screenA, screens: [screenA]) == CGPoint(x: 1439, y: 899))
+    #expect(Placement.parkedOrigin(size: size, on: docked, screens: [docked]) == CGPoint(x: 1439, y: 839))
+    #expect(Placement.parkedOrigin(size: size, on: docked, screens: [docked, right]) == CGPoint(x: -639, y: 839))
+    #expect(Placement.parkedOrigin(size: size, on: screenA, screens: [screenA, right]) == CGPoint(x: -699, y: 899))
+    #expect(Placement.parkedOrigin(size: size, on: screenA, screens: [screenA, right, left]) == CGPoint(x: 3359, y: 1079))
+    #expect(Placement.parkedOrigin(size: size, on: screenA, screens: [screenA, below]) == CGPoint(x: 1439, y: 1799))
+
+    let tallLeft = ScreenArea(frame: CGRect(x: -1920, y: 0, width: 1920, height: 1080))
+    let shorterRight = ScreenArea(frame: CGRect(x: 0, y: 0, width: 1440, height: 1060))
+    #expect(Placement.parkedOrigin(size: size, on: tallLeft, screens: [tallLeft, shorterRight]) == CGPoint(x: -2619, y: 1079))
+}
+
+@Test func rescueFloatingFramePullsCornerParkedWindowsBackOnScreen() {
+    let screen = ScreenArea(frame: CGRect(x: 0, y: 0, width: 1440, height: 900),
+                            visibleFrame: CGRect(x: 0, y: 25, width: 1440, height: 875))
+    let visible = CGRect(x: 100, y: 120, width: 500, height: 400)
+    #expect(Placement.rescueFloatingFrame(visible, on: [screen]) == visible)
+
+    let cornerParked = CGRect(x: 1439, y: 899, width: 500, height: 400)
+    #expect(Placement.rescueFloatingFrame(cornerParked, on: [screen]) == CGRect(x: 940, y: 500, width: 500, height: 400))
+
+    let yClamped = CGRect(x: 1439, y: 860, width: 500, height: 400)
+    #expect(Placement.rescueFloatingFrame(yClamped, on: [screen]) == CGRect(x: 940, y: 500, width: 500, height: 400))
+
+    let right = ScreenArea(frame: CGRect(x: 1440, y: 0, width: 1920, height: 1080),
+                           visibleFrame: CGRect(x: 1440, y: 25, width: 1920, height: 1055))
+    let touchingFirstEdge = CGRect(x: 1440, y: 1079, width: 500, height: 400)
+    #expect(Placement.rescueFloatingFrame(touchingFirstEdge, on: [screen, right]) == CGRect(x: 1440, y: 680, width: 500, height: 400))
 }

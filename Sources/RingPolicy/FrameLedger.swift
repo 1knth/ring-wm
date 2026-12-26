@@ -79,6 +79,15 @@ public struct FrameLedger: Sendable {
         return entry.inFlight ? .inFlight : .foreign
     }
 
+    @discardableResult
+    public mutating func reconcile(_ window: UInt32, at frame: CGRect) -> Bool {
+        guard var entry = entries[window], Self.same(entry.requested, frame),
+              let settled = entry.settled, !Self.same(settled, frame) else { return false }
+        entry.settled = frame
+        entries[window] = entry
+        return true
+    }
+
     /// A foreign frame on a window that belongs where the layout put it. True: write the requested frame again
     /// (the caller writes `requested(window)`). False: it was put back too often in a short time, which means
     /// the app keeps moving it; the app's frame is accepted until the layout asks for a different one.
@@ -114,7 +123,15 @@ public struct FrameLedger: Sendable {
         entries[window] = nil
     }
 
-    static func same(_ a: CGRect, _ b: CGRect) -> Bool {
+    public mutating func retry(_ window: UInt32, now: TimeInterval) {
+        guard var entry = entries[window] else { return }
+        entry.reasserts = Array(repeating: now, count: Self.reassertLimit)
+        entry.inFlight = true
+        entry.settled = nil
+        entries[window] = entry
+    }
+
+    public static func same(_ a: CGRect, _ b: CGRect) -> Bool {
         abs(a.minX - b.minX) <= tolerance && abs(a.minY - b.minY) <= tolerance
             && abs(a.width - b.width) <= tolerance && abs(a.height - b.height) <= tolerance
     }

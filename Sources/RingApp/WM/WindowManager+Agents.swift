@@ -4,7 +4,35 @@ import Foundation
 
 struct AgentApp: Equatable {
     let startedAt: TimeInterval
+    let slot: String?
+    let workspace: String
     var assignedSpace: UInt64?
+
+    init(startedAt: TimeInterval, slot: String? = nil) {
+        self.startedAt = startedAt
+        self.slot = slot
+        self.workspace = WindowManager.agentWorkspace(for: slot)
+    }
+}
+
+struct AgentSession: Equatable {
+    var slot: String?
+    var workspace: String
+    var pids: [Int32]
+    var windowIDs: [UInt32]
+    var recording: Bool
+    var visible: Bool
+
+    var json: [String: Any] {
+        [
+            "slot": slot ?? NSNull(),
+            "workspace": workspace,
+            "pids": pids.map(Int.init),
+            "window_ids": windowIDs.map(Int.init),
+            "recording": recording,
+            "visible": visible,
+        ]
+    }
 }
 
 /// A window of an app an agent started, in the tree or not (a menu, a popup), as `agent windows` lists it.
@@ -28,14 +56,53 @@ struct AgentWindow: Equatable {
 extension WindowManager {
     static let agentWorkspace = "agent"
 
-    func adoptAgent(_ pid: Int32) -> Bool {
+    static func agentWorkspace(for slot: String?) -> String {
+        slot.map { "\(agentWorkspace)-\($0)" } ?? agentWorkspace
+    }
+
+    static func isAgentWorkspace(_ name: String) -> Bool {
+        name == agentWorkspace || name.hasPrefix("\(agentWorkspace)-")
+    }
+
+    func adoptAgent(_ pid: Int32, slot: String? = nil) -> Bool {
         guard let startedAt = processStart(pid) else { return false }
-        agents[pid] = AgentApp(startedAt: startedAt)
+        agents[pid] = AgentApp(startedAt: startedAt, slot: slot)
         return true
     }
 
     func forgetEndedAgents() {
         agents = agents.filter { pid, app in processStart(pid) == app.startedAt }
+    }
+
+    func agentSessions() -> [AgentSession] {
+        forgetEndedAgents()
+        var grouped: [String: (slot: String?, pids: [Int32])] = [:]
+        for (pid, app) in agents {
+            var entry = grouped[app.workspace] ?? (slot: app.slot, pids: [])
+            entry.pids.append(pid)
+            grouped[app.workspace] = entry
+        }
+        let ordered = grouped.sorted { lhs, rhs in
+            if lhs.value.slot == nil { return rhs.value.slot != nil }
+            if rhs.value.slot == nil { return false }
+            return lhs.key < rhs.key
+        }
+        return ordered.map { workspace, entry in
+            let pids = entry.pids.sorted()
+            let windows = pids.flatMap { server.windows(of: $0) }
+            let windowIDs = windows.map(\.key).sorted()
+            let recording = windowIDs.contains { server.isRecording($0) }
+            let workspaceVisible = tree.existingWorkspace(named: workspace).map { tree.isVisible(workspace: $0) } ?? false
+            let visible = workspaceVisible || windows.contains { isInSight($0.key, $0.value) }
+            return AgentSession(
+                slot: entry.slot,
+                workspace: workspace,
+                pids: pids,
+                windowIDs: windowIDs,
+                recording: recording,
+                visible: visible
+            )
+        }
     }
 
     // A menu, a popup or a tooltip is a window of its own that never enters the tree. AppKit attaches its
@@ -77,7 +144,7 @@ extension WindowManager {
     }
 
     func hideNewAgentWindow(_ window: UInt32, pid: Int32) {
-        guard isRunning, agents[pid] != nil, let space = spaceOfManagedWindows(pid),
+        guard isRunning, !isPausedForPermission, agents[pid] != nil, let space = spaceOfManagedWindows(pid),
               let facts = server.facts(window), isStray(window, facts, from: space) else { return }
         hide([window], of: pid, on: space)
     }
@@ -107,7 +174,20 @@ extension WindowManager {
 
     func isInSight(_ window: UInt32, _ facts: ServerFacts) -> Bool {
         guard facts.isVisible else { return false }
-        guard usesSpaces else { return lastRender?.placement(of: window)?.isVisible ?? true }
+        guard usesSpaces else {
+            guard !facts.isMinimized, !facts.isAppHidden else { return false }
+            if let placement = lastRender?.placement(of: window) { return placement.isVisible }
+            var current = facts
+            var visited: Set<UInt32> = [window]
+            while current.parentID != 0, visited.count <= 16 {
+                let parentID = current.parentID
+                guard visited.insert(parentID).inserted else { return false }
+                if let placement = lastRender?.placement(of: parentID) { return placement.isVisible }
+                guard let parentFacts = server.facts(parentID) else { return false }
+                current = parentFacts
+            }
+            return isVisibleUnmanagedWindow(current)
+        }
         guard stages.owns(facts.spaceID) else { return true }
         guard let workspace = stages.workspace(onStage: facts.spaceID).flatMap({ tree.con(id: $0) }) else { return false }
         return tree.isVisible(workspace: workspace)

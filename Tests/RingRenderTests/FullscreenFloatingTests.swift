@@ -31,7 +31,6 @@ import Testing
     #expect(result.placement(of: b)?.isShownInWorkspace == false)
     #expect(result.placement(of: floating)?.isShownInWorkspace == false)
     #expect(result.border(of: a) == nil)
-    #expect(result.titleBars.isEmpty)
 
     // Everything else is hidden, but laid out as if nothing were fullscreen.
     #expect(!result.isVisible(b))
@@ -139,7 +138,6 @@ import Testing
     #expect(b.decoRect == .zero)
     #expect(result.isVisible(b))
     #expect(!result.isVisible(a))
-    #expect(result.titleBars.isEmpty)
 }
 
 @Test func floatingWindowTakesItsFrameFromItsWrapper() {
@@ -163,16 +161,15 @@ import Testing
     #expect(result.windows.map(\.con) == [tiled.id, floating.id])
 }
 
-@Test func floatingWindowWithANormalBorderHasATitleBar() {
+@Test func floatingWindowWithANormalBorderMatchesPixelBorder() {
     let fixture = Fixture()
     let workspace = fixture.singleWorkspace()
     let floating = fixture.floatingWindow("F", frame: rect(100, 100, 400, 300), on: workspace, border: .normal)
     let result = fixture.render()
 
-    #expect(floating.decoRect == rect(100, 100, 400, 22))
-    #expect(floating.windowRect == rect(102, 122, 396, 276))
-    #expect(result.titleBar(of: floating.id)?.kind == .window)
-    #expect(result.border(of: floating)?.widths == EdgeWidths(top: 0, right: 2, bottom: 2, left: 2))
+    #expect(floating.decoRect == .zero)
+    #expect(floating.windowRect == rect(102, 102, 396, 296))
+    #expect(result.border(of: floating)?.widths == EdgeWidths(top: 2, right: 2, bottom: 2, left: 2))
 }
 
 @Test func floatingWrapperCanHoldATabbedContainer() {
@@ -185,13 +182,12 @@ import Testing
     let result = fixture.render()
 
     #expect(tabs.rect == rect(200, 200, 600, 400))
-    #expect(a.decoRect == rect(200, 200, 300, 22))
-    #expect(b.decoRect == rect(500, 200, 300, 22))
-    #expect(a.rect == rect(200, 222, 600, 378))
+    #expect(a.decoRect == .zero)
+    #expect(b.decoRect == .zero)
+    #expect(a.rect == rect(200, 200, 600, 400))
     #expect(result.placement(of: a)?.isFloating == true)
     #expect(result.isVisible(a))
     #expect(!result.isVisible(b))
-    #expect(result.titleBar(of: tabs.id) != nil)
 }
 
 @Test func fractionalFloatingFramesRoundTheirEdges() {

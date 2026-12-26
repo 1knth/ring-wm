@@ -3,10 +3,10 @@ import Testing
 @testable import RingOverlay
 
 @MainActor
-private func expectOverlayPanel(_ panel: NSPanel, ignoresMouse: Bool) {
+private func expectOverlayPanel(_ panel: NSPanel) {
     #expect(!panel.canBecomeKey)
     #expect(!panel.canBecomeMain)
-    #expect(panel.ignoresMouseEvents == ignoresMouse)
+    #expect(panel.ignoresMouseEvents)
     #expect(panel.styleMask.contains(.nonactivatingPanel))
     #expect(!panel.styleMask.contains(.titled))
     #expect(!panel.styleMask.contains(.resizable))
@@ -36,27 +36,8 @@ private func expectOverlayPanel(_ panel: NSPanel, ignoresMouse: Bool) {
     defer { overlay.removeAll() }
     overlay.update([BorderSpec(windowNumber: 5, frame: CGRect(x: 10, y: 10, width: 100, height: 100), widths: EdgeWidths(all: 2), colors: EdgeColors(all: TestColors.red))])
     let panel = try #require(overlay.panel(for: 5))
-    expectOverlayPanel(panel, ignoresMouse: true)
+    expectOverlayPanel(panel)
     #expect(panel.level.rawValue == 3)
     let view = try #require(panel.contentView)
     #expect(view.hitTest(NSPoint(x: 1, y: 1)) == nil)
-}
-
-@MainActor
-@Test func titleBarPanelsTakeTheMouseWithoutBecomingKey() throws {
-    prepareAppKit()
-    let server = FakeWindowServer(levels: [5: 0])
-    let overlay = TitleBarOverlay(style: TitleBarStyle(), server: server)
-    defer { overlay.removeAll() }
-    let colors = TabColors(border: TestColors.blue, background: TestColors.black, text: TestColors.white)
-    overlay.update([TitleBarSpec(id: 1, frame: CGRect(x: 10, y: 10, width: 200, height: 20), windowNumber: 5, tabs: [
-        TitleBarTab(id: 1, frame: CGRect(x: 10, y: 10, width: 200, height: 20), title: "One", colors: colors),
-    ])])
-    let panel = try #require(overlay.panel(for: 1))
-    expectOverlayPanel(panel, ignoresMouse: false)
-    #expect(panel.level == .normal)
-    let view = try #require(overlay.view(for: 1))
-    #expect(view.acceptsFirstMouse(for: nil))
-    #expect(!view.mouseDownCanMoveWindow)
-    #expect(panel.contentView === view)
 }

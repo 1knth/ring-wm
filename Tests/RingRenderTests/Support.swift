@@ -163,10 +163,8 @@ struct Lottery {
 }
 
 extension Fixture {
-    /// A fixture whose tree has these settings.
     convenience init(_ configure: (inout TreeSettings) -> Void = { _ in }) {
         var settings = TreeSettings()
-        settings.tabBars = true
         configure(&settings)
         self.init(settings: settings)
     }

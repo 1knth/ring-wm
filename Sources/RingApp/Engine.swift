@@ -11,10 +11,9 @@ import Foundation
 struct CommandOutcome: Equatable {
     var success: Bool
     var error: String?
-    /// `agent launch` only, and not i3's: the app that was started.
     var pid: Int32?
-    /// `agent windows` only: every window the agents' apps show, or the app that was named.
     var windows: [AgentWindow]?
+    var sessions: [AgentSession]?
 
     static let ok = CommandOutcome(success: true, error: nil)
     static func failed(_ message: String) -> CommandOutcome { CommandOutcome(success: false, error: message) }
@@ -24,6 +23,7 @@ struct CommandOutcome: Equatable {
         if let error { json["error"] = error }
         if let pid { json["pid"] = Int(pid) }
         if let windows { json["windows"] = windows.map(\.json) }
+        if let sessions { json["sessions"] = sessions.map(\.json) }
         return json
     }
 }
@@ -63,9 +63,11 @@ final class Engine {
     private var late: LateOutcomes?
     /// The window the running command's criteria name by number, which need not be one in the tree. See `agent`.
     var named: UInt32?
+    let pointerAnimator: AgentPointerAnimator
 
     init(wm: WindowManager) {
         self.wm = wm
+        self.pointerAnimator = AgentPointerAnimator(server: wm.server, scheduler: wm.scheduler)
     }
 
     var tree: Tree { wm.tree }
@@ -194,7 +196,6 @@ final class Engine {
             // i3's shared-memory log has no counterpart; the log file is always written.
             return .ok
         case .titleWindowIcon:
-            // ring's title bars carry no icons. Accepted so that configs written for i3 run unchanged.
             return .ok
         case .barMode, .barHiddenState:
             return changeBar(command) ? .ok : .failed("No such bar")

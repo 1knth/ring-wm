@@ -19,6 +19,23 @@ public enum OutputSelector: Equatable, Sendable {
 }
 
 public extension Tree {
+    var orderedOutputs: [Con] {
+        outputs.sorted { lhs, rhs in
+            let lhsPrimary = lhs.output?.isPrimary == true
+            let rhsPrimary = rhs.output?.isPrimary == true
+            if lhsPrimary != rhsPrimary { return lhsPrimary }
+            let lhsFrame = lhs.output?.frame ?? lhs.rect
+            let rhsFrame = rhs.output?.frame ?? rhs.rect
+            if lhsFrame.minX != rhsFrame.minX { return lhsFrame.minX < rhsFrame.minX }
+            if lhsFrame.minY != rhsFrame.minY { return lhsFrame.minY < rhsFrame.minY }
+            return lhs.name < rhs.name
+        }
+    }
+
+    func monitorIndex(of output: Con) -> Int? {
+        orderedOutputs.firstIndex { $0 === output }.map { $0 + 1 }
+    }
+
     /// The nearest (or with `farthest`, the farthest) output in a direction from `current` that overlaps it
     /// across that direction. Nil when there is none. i3's `get_output_next`.
     func output(_ direction: Direction, of current: Con, farthest: Bool = false) -> Con? {
@@ -73,6 +90,13 @@ public extension Tree {
         case .nonprimary:
             return all.first { $0.output?.isPrimary != true } ?? all.first
         case .name(let name):
+            if let exact = all.first(where: { $0.name.lowercased() == name.lowercased() }) {
+                return exact
+            }
+            if !name.isEmpty, name.allSatisfy({ $0.isASCII && $0.isNumber }), let index = Int(name) {
+                let ordered = orderedOutputs
+                return index >= 1 && index <= ordered.count ? ordered[index - 1] : nil
+            }
             return output(named: name)
         }
     }

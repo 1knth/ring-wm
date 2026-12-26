@@ -178,46 +178,6 @@ import Testing
     #expect(result.border(of: b)?.colorClass == .urgent)
 }
 
-@Test func tabOfTheSplitContainerHoldingFocusIsFocusedTabTitle() {
-    let fixture = Fixture()
-    let workspace = fixture.singleWorkspace()
-    let tabs = fixture.container(.tabbed, in: workspace)
-    let a = fixture.window("A", in: tabs)
-    let column = fixture.container(.splitv, in: tabs)
-    let b = fixture.window("B", in: column)
-    let c = fixture.window("C", in: column)
-    fixture.focus(b)
-    let result = fixture.render()
-
-    let bar = try! #require(result.titleBar(of: tabs.id))
-    #expect(bar.tabs.map(\.con) == [a.id, column.id])
-    #expect(bar.tabs.map(\.colorClass) == [.unfocused, .focusedTabTitle])
-    #expect(bar.tabs[1].title == "V[B C]")
-    #expect(result.border(of: b)?.colorClass == .focused)
-    #expect(result.border(of: c)?.colorClass == .unfocused)
-
-    fixture.focus(a)
-    let after = fixture.render()
-    #expect(after.titleBar(of: tabs.id)?.tabs.map(\.colorClass) == [.focused, .unfocused])
-}
-
-@Test func urgencyInsideATabMakesTheTabUrgent() {
-    let fixture = Fixture()
-    let workspace = fixture.singleWorkspace()
-    let tabs = fixture.container(.tabbed, in: workspace)
-    let a = fixture.window("A", in: tabs)
-    let column = fixture.container(.splitv, in: tabs)
-    fixture.window("B", in: column)
-    let c = fixture.window("C", in: column)
-    fixture.focus(a)
-    c.urgent = true
-    let result = fixture.render()
-
-    let bar = try! #require(result.titleBar(of: tabs.id))
-    #expect(bar.tabs.map(\.isUrgent) == [false, true])
-    #expect(bar.tabs.map(\.colorClass) == [.focused, .urgent])
-}
-
 @Test func unfocusedFloatingWindowIsFocusedInactive() {
     let fixture = Fixture()
     let workspace = fixture.singleWorkspace()

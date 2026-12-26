@@ -28,7 +28,7 @@ import Testing
 }
 
 @Test func watchdogRecoversStrandedSpacesAfterUncleanExit() throws {
-    let h = Harness(config: "default_border none\n")
+    let h = Harness(config: "default_border none\nhide_method stage\n")
     let app = h.desktop.launch("Ghostty")
     let other = h.desktop.launch("Zen")
     let a = h.desktop.open(app, "a")

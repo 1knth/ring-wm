@@ -40,7 +40,7 @@ final class OverlayPanel: NSPanel {
         }
     }
 
-    init(acceptsMouseEvents: Bool) {
+    init() {
         super.init(
             contentRect: NSRect(x: 0, y: 0, width: 1, height: 1),
             styleMask: [.borderless, .nonactivatingPanel],
@@ -55,7 +55,7 @@ final class OverlayPanel: NSPanel {
         animationBehavior = .none
         collectionBehavior = Self.roamingBehavior
         isExcludedFromWindowsMenu = true
-        ignoresMouseEvents = !acceptsMouseEvents
+        ignoresMouseEvents = true
         becomesKeyOnlyIfNeeded = true
         isMovableByWindowBackground = false
         isRestorable = false
@@ -218,7 +218,6 @@ final class OverlaySlot<Content: NSView> {
 @MainActor
 final class OverlayPanels<Content: NSView> {
     let server: OverlayWindowServer
-    private let acceptsMouseEvents: Bool
     private let spareLimit: Int
     private let makeContent: () -> Content
     private var spares: [OverlaySlot<Content>] = []
@@ -243,12 +242,10 @@ final class OverlayPanels<Content: NSView> {
 
     init(
         server: OverlayWindowServer,
-        acceptsMouseEvents: Bool,
         spareLimit: Int = 16,
         makeContent: @escaping () -> Content
     ) {
         self.server = server
-        self.acceptsMouseEvents = acceptsMouseEvents
         self.spareLimit = spareLimit
         self.makeContent = makeContent
     }
@@ -260,7 +257,7 @@ final class OverlayPanels<Content: NSView> {
             slot.stacking = stacking
             return slot
         }
-        let panel = OverlayPanel(acceptsMouseEvents: acceptsMouseEvents)
+        let panel = OverlayPanel()
         panel.isPinned = pinsToSpaces
         let content = makeContent()
         panel.contentView = content

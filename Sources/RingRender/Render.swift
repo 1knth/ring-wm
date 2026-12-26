@@ -2,24 +2,6 @@ import CoreGraphics
 import RingModel
 import Foundation
 
-/// The layout pass: i3's `render_con`.
-///
-/// Walks the whole tree, writes `rect`, `windowRect` and `decoRect` on every container on a real output, and
-/// returns what the app needs to put the result on screen. Nothing else in the tree changes, and rendering
-/// the same tree twice gives the same result.
-///
-/// The rects written to the tree are absolute, in global points:
-///
-/// - `rect` is the space a container takes. For a window with its own title bar (a `normal` border in a
-///   split or floating container) that includes the title bar. For the children of a tabbed or stacked
-///   container it is the area below the tabs, which belong to the parent's rect. A floating wrapper's rect
-///   is read, never written. The root's rect is the union of the outputs, an output's is its whole display,
-///   a workspace's is its output's usable area without the outer gaps.
-/// - `windowRect` is the frame of the window itself, `.zero` for containers without one.
-/// - `decoRect` is the container's title: its own title bar, or its tab in the parent. `.zero` without one.
-///
-/// Every workspace is laid out, shown or not, so its windows already have their frames when it is shown.
-/// The scratchpad is not laid out: its windows keep the rects they have and are reported hidden.
 @discardableResult
 public func render(_ tree: Tree) -> RenderResult {
     var pass = RenderPass(tree: tree)
@@ -44,22 +26,11 @@ private struct WorkspaceContext {
     let isVisible: Bool
 }
 
-/// What the layout decided for a window beyond the three rects it wrote on the container.
-private struct LeafLayout {
-    /// The window and its border: the container's rect without its own title bar.
-    var area: IntRect
-    var widths: EdgeWidths
-    var hasOwnTitleBar: Bool
-}
-
-/// The visible windows and hit regions of one layer of a workspace.
 private struct Layer {
     var windows: [WindowID] = []
     var regions: [HitRegion] = []
 }
 
-/// One visible workspace's layers, front to back: fullscreen, floating (one layer per wrapper, in
-/// `floatingNodes` order, so the last is the frontmost), tiled.
 private struct WorkspaceStack {
     var workspace: ConID
     var outputUUID: String
@@ -72,21 +43,16 @@ private struct WorkspaceStack {
 private struct RenderPass {
     let tree: Tree
     let settings: TreeSettings
-    let barHeight: Int
-    /// The height of a tabbed or stacked container's rows: the title bar height, 0 while `tab_bars` is off.
-    let tabHeight: Int
 
-    var leaves: [ObjectIdentifier: LeafLayout] = [:]
+    var leafWidths: [ObjectIdentifier: EdgeWidths] = [:]
     var shown: Set<ObjectIdentifier> = []
+    var accordionPeeking: Set<ObjectIdentifier> = []
     var fullscreenRegions: [HitRegion] = []
     var hasUrgent = false
 
     var windows: [WindowPlacement] = []
     var borders: [WindowBorder] = []
     var stagedBorders: [WindowBorder] = []
-    var titleBars: [TitleBar] = []
-    var stagedTitleBars: [TitleBar] = []
-    /// The container that gets focus when the workspace being collected is shown.
     var stagedFocus: Con?
     var outputs: [OutputLayout] = []
     var stacks: [WorkspaceStack] = []
@@ -94,8 +60,6 @@ private struct RenderPass {
     init(tree: Tree) {
         self.tree = tree
         settings = tree.settings
-        barHeight = max(tree.settings.titleBarHeight, 0)
-        tabHeight = tree.settings.tabBars ? barHeight : 0
     }
 
     mutating func run() -> RenderResult {
@@ -177,8 +141,6 @@ private struct RenderPass {
             windows: windows,
             borders: borders,
             stagedBorders: stagedBorders,
-            stagedTitleBars: stagedTitleBars,
-            titleBars: titleBars,
             focusedWindow: focusedWindow(),
             stacking: allStacking,
             workspaceStacking: perWorkspace,
@@ -216,7 +178,7 @@ private struct RenderPass {
 
     private mutating func layout(workspace: Con, usable: IntRect, fullscreenRect: IntRect, outputUUID: String,
                                  isVisible: Bool) -> WorkspaceContext {
-        let visibleLeaves = visibleLeafCount(in: workspace)
+        let visibleLeaves = visibleLeafCount(in: workspace, accordionPadding: settings.accordionPadding)
         let gaps = effectiveGaps(for: workspace, settings: settings, visibleLeaves: visibleLeaves)
         let rect = usable.inset(top: gaps.top, left: gaps.left, bottom: gaps.bottom, right: gaps.right).sanitized
         workspace.rect = rect.cgRect
@@ -226,14 +188,14 @@ private struct RenderPass {
         let context = WorkspaceContext(workspace: workspace, rect: rect, fullscreenRect: fullscreenRect,
                                        outputUUID: outputUUID, gaps: gaps, visibleLeaves: visibleLeaves,
                                        fullscreen: fullscreenContainer(of: workspace), isVisible: isVisible)
-        let wsStackedOrTabbed = isStackedOrTabbed(workspace)
+        let wsGrouped = isGroupedLayout(workspace)
         var area = rect
-        if wsStackedOrTabbed {
+        if wsGrouped {
             let inner = gaps.inner
             area = rect.inset(top: inner, left: inner, bottom: inner, right: inner).sanitized
         }
         layoutChildren(of: workspace, in: area, context: context, insideFullscreen: false, isFloating: false,
-                       adjacentMask: 0, insideStackedOrTabbed: wsStackedOrTabbed)
+                       adjacentMask: 0, insideStackedOrTabbed: wsGrouped)
         for wrapper in workspace.floatingNodes {
             wrapper.windowRect = .zero
             wrapper.decoRect = .zero
@@ -259,10 +221,10 @@ private struct RenderPass {
         switch parentArrangement {
         case .splith, .splitv, .output:
             if count == 1 {
-                layout(children[0], cell: area.sanitized, tab: nil, context: context,
+                layout(children[0], cell: area.sanitized, context: context,
                        insideFullscreen: insideFullscreen, isFloating: isFloating,
                        adjacentMask: adjacentMask, insideStackedOrTabbed: insideStackedOrTabbed,
-                       parentIsSplit: true, parentIsStackedOrTabbed: false)
+                       parentIsSplit: true)
                 return
             }
             let horizontal = parentArrangement != .splitv
@@ -308,52 +270,70 @@ private struct RenderPass {
                         if index > 0 { childAdj |= Self.adjUp }
                         if index + 1 < count { childAdj |= Self.adjDown }
                     }
-                    layout(children[index], cell: cell.sanitized, tab: nil, context: context,
+                    layout(children[index], cell: cell.sanitized, context: context,
                            insideFullscreen: insideFullscreen, isFloating: isFloating,
                            adjacentMask: childAdj, insideStackedOrTabbed: insideStackedOrTabbed,
-                           parentIsSplit: true, parentIsStackedOrTabbed: false)
+                           parentIsSplit: true)
                 }
             }
 
-        case .tabbed:
-            let tabWidth = area.width / count
-            let body = area.inset(top: tabHeight).sanitized
-            for index in 0..<count {
-                let isLast = index == count - 1
-                let tab = IntRect(x: area.x + index * tabWidth, y: area.y,
-                                  width: isLast ? area.width - index * tabWidth : tabWidth, height: tabHeight)
-                layout(children[index], cell: body, tab: tabHeight > 0 ? tab : nil, context: context,
+        case .tabbed, .stacked:
+            let body = area.sanitized
+            for child in children {
+                layout(child, cell: body, context: context,
                        insideFullscreen: insideFullscreen, isFloating: isFloating,
                        adjacentMask: adjacentMask, insideStackedOrTabbed: true,
-                       parentIsSplit: false, parentIsStackedOrTabbed: true)
+                       parentIsSplit: false)
             }
 
-        case .stacked:
-            let body = area.inset(top: tabHeight * count).sanitized
-            for index in 0..<count {
-                let tab = IntRect(x: area.x, y: area.y + index * tabHeight, width: area.width, height: tabHeight)
-                layout(children[index], cell: body, tab: tabHeight > 0 ? tab : nil, context: context,
-                       insideFullscreen: insideFullscreen, isFloating: isFloating,
-                       adjacentMask: adjacentMask, insideStackedOrTabbed: true,
-                       parentIsSplit: false, parentIsStackedOrTabbed: true)
+        case .accordion:
+            let body = area.sanitized
+            let padding = count >= 2 && settings.accordionPadding > 0
+                ? min(settings.accordionPadding, max(0, (body.width - 100) / 2))
+                : 0
+            if padding > 0 {
+                accordionPeeking.insert(ObjectIdentifier(parent))
+                let focusedIndex = focusedTilingChildIndex(of: parent)
+                for index in 0..<count {
+                    let cell: IntRect
+                    if index == focusedIndex {
+                        let leadInset = index > 0 ? padding : 0
+                        let trailInset = index < count - 1 ? padding : 0
+                        cell = IntRect(x: body.x + leadInset, y: body.y,
+                                       width: body.width - leadInset - trailInset, height: body.height)
+                    } else if index < focusedIndex {
+                        cell = IntRect(x: body.x, y: body.y, width: body.width - padding, height: body.height)
+                    } else {
+                        cell = IntRect(x: body.x + padding, y: body.y, width: body.width - padding, height: body.height)
+                    }
+                    layout(children[index], cell: cell.sanitized, context: context,
+                           insideFullscreen: insideFullscreen, isFloating: isFloating,
+                           adjacentMask: adjacentMask, insideStackedOrTabbed: true,
+                           parentIsSplit: false)
+                }
+            } else {
+                for child in children {
+                    layout(child, cell: body, context: context,
+                           insideFullscreen: insideFullscreen, isFloating: isFloating,
+                           adjacentMask: adjacentMask, insideStackedOrTabbed: true,
+                           parentIsSplit: false)
+                }
             }
         }
     }
 
-    private mutating func layout(_ con: Con, cell: IntRect, tab: IntRect?, context: WorkspaceContext,
+    private mutating func layout(_ con: Con, cell: IntRect, context: WorkspaceContext,
                                  insideFullscreen: Bool, isFloating: Bool, adjacentMask: UInt8,
-                                 insideStackedOrTabbed: Bool, parentIsSplit: Bool, parentIsStackedOrTabbed: Bool) {
+                                 insideStackedOrTabbed: Bool, parentIsSplit: Bool) {
         if con.urgent { hasUrgent = true }
         let isFullscreen = con === context.fullscreen
         let nowInsideFullscreen = insideFullscreen || isFullscreen
         var rect = cell
-        var deco = tab
 
         if isFullscreen {
             rect = context.fullscreenRect
-            deco = nil
         } else if !isFloating, context.gaps.inner != 0, parentIsSplit, !insideStackedOrTabbed,
-                  con.nodes.isEmpty || isStackedOrTabbed(con) {
+                  con.nodes.isEmpty || isGroupedLayout(con) {
             let inner = context.gaps.inner
             let half = inner / 2
             rect = rect.inset(
@@ -364,39 +344,23 @@ private struct RenderPass {
             ).sanitized
         }
         con.rect = rect.cgRect
+        con.decoRect = .zero
 
         guard con.window != nil else {
             con.windowRect = .zero
-            con.decoRect = deco?.cgRect ?? .zero
             let nextAdj: UInt8 = isFullscreen ? 0 : adjacentMask
             layoutChildren(of: con, in: rect, context: context, insideFullscreen: nowInsideFullscreen,
                            isFloating: isFloating, adjacentMask: nextAdj,
-                           insideStackedOrTabbed: insideStackedOrTabbed || isStackedOrTabbed(con))
+                           insideStackedOrTabbed: insideStackedOrTabbed || isGroupedLayout(con))
             return
         }
 
-        let style: BorderStyle = isFullscreen ? .none : (parentIsStackedOrTabbed ? (settings.tabBars ? .normal : .pixel) : con.borderStyle)
-        var area = rect
-        var hasOwnTitleBar = false
-        if deco == nil, style == .normal, barHeight > 0 {
-            deco = IntRect(x: rect.x, y: rect.y, width: rect.width, height: barHeight)
-            area = rect.inset(top: barHeight).sanitized
-            hasOwnTitleBar = true
-        }
+        let style: BorderStyle = isFullscreen ? .none : con.borderStyle
         let widths = borderWidths(of: con, style: style, rect: rect, context: context, isFloating: isFloating)
-        con.decoRect = deco?.cgRect ?? .zero
-        con.windowRect = area.inset(by: widths).sanitized.cgRect
-        leaves[ObjectIdentifier(con)] = LeafLayout(area: area, widths: widths, hasOwnTitleBar: hasOwnTitleBar)
+        con.windowRect = rect.inset(by: widths).sanitized.cgRect
+        leafWidths[ObjectIdentifier(con)] = widths
     }
 
-    /// i3's `con_border_style_rect`: how wide the border is on each edge of a window.
-    ///
-    /// The smart rules (`hide_edge_borders smart`, `smart_borders on` and their `no_gaps` variants, which
-    /// only apply while the workspace has no outer gaps) take the whole border off tiling windows while the
-    /// workspace shows a single one. Otherwise the border has the container's width on every edge, except
-    /// the top under a title bar, and `hide_edge_borders vertical|horizontal|both` removes the edges that
-    /// lie on the workspace's edge (i3's `con_adjacent_borders`); with `smart` and `smart_no_gaps` no single
-    /// edge is ever removed. Floating windows always keep their whole border.
     private func borderWidths(of con: Con, style: BorderStyle, rect: IntRect, context: WorkspaceContext,
                               isFloating: Bool) -> EdgeWidths {
         guard style != .none else { return .zero }
@@ -410,7 +374,7 @@ private struct RenderPass {
         let width = con.borderWidth >= 0
             ? con.borderWidth
             : max(isFloating ? settings.defaultFloatingBorderWidth : settings.defaultBorderWidth, 0)
-        var widths = EdgeWidths(top: style == .normal ? 0 : width, right: width, bottom: width, left: width)
+        var widths = EdgeWidths(top: width, right: width, bottom: width, left: width)
         guard !isFloating else { return widths }
 
         let mode = settings.hideEdgeBorders
@@ -428,8 +392,6 @@ private struct RenderPass {
 
     // MARK: Collection
 
-    /// Reports the windows of a laid-out workspace, and for a visible one its borders, title bars, stacking
-    /// order and hit regions.
     private mutating func collect(_ context: WorkspaceContext) {
         let workspace = context.workspace
         // While something is fullscreen nothing else on the workspace is on screen.
@@ -487,34 +449,22 @@ private struct RenderPass {
                                           isFloating: Bool, focusTarget: Con, insideFocus: Bool,
                                           context: WorkspaceContext, into regions: inout [HitRegion]) {
         guard !parent.nodes.isEmpty else { return }
-        let hasTabs = isStackedOrTabbed(parent)
-        let front = hasTabs ? focusedTilingChild(of: parent) : nil
+        let parentLayout = arrangement(of: parent)
+        let isPeekingAccordion = parentLayout == .accordion && accordionPeeking.contains(ObjectIdentifier(parent))
+        let hasTabs = parentLayout == .stacked || parentLayout == .tabbed
+            || (parentLayout == .accordion && !isPeekingAccordion)
+        let focusedIndex = (isPeekingAccordion || hasTabs) ? focusedTilingChildIndex(of: parent) : -1
+        var neighborRegions: [HitRegion] = []
 
-        if shown || staged, hasTabs, tabHeight > 0 {
-            let focused = shown ? tree.focused : stagedFocus ?? tree.focused
-            var tabs: [TitleBar.Tab] = []
-            tabs.reserveCapacity(parent.nodes.count)
-            var barRect = CGRect.null
-            for child in parent.nodes {
-                let childInside = (focused === focusTarget) ? (insideFocus || child === focused) : child.isDescendant(of: focused)
-                let entry = tab(for: child, focused: focused, insideFocus: childInside)
-                barRect = barRect.union(entry.rect)
-                tabs.append(entry)
-            }
-            let bar = TitleBar(con: parent.id, kind: arrangement(of: parent) == .tabbed ? .tabbed : .stacked,
-                               rect: barRect, tabs: tabs, workspace: context.workspace.id)
-            if shown {
-                titleBars.append(bar)
-                for entry in tabs {
-                    regions.append(HitRegion(rect: entry.rect, target: .tab(container: parent.id, con: entry.con)))
-                }
+        for (index, child) in parent.nodes.enumerated() {
+            let isShownChild: Bool
+            if isPeekingAccordion {
+                isShownChild = abs(index - focusedIndex) <= 1
+            } else if hasTabs {
+                isShownChild = index == focusedIndex
             } else {
-                stagedTitleBars.append(bar)
+                isShownChild = true
             }
-        }
-
-        for child in parent.nodes {
-            let isFront = !hasTabs || child === front
             if child === context.fullscreen, !insideFullscreen {
                 let nextShown = context.isVisible
                 let nextFocus = nextShown ? tree.focused : stagedFocus ?? tree.focused
@@ -525,10 +475,21 @@ private struct RenderPass {
                 fullscreenRegions.append(contentsOf: fsRegions)
             } else {
                 let childInside = insideFocus || child === focusTarget
-                collect(child, shown: shown && isFront, staged: staged && isFront, insideFullscreen: insideFullscreen,
-                        isFloating: isFloating, focusTarget: focusTarget, insideFocus: childInside,
-                        context: context, into: &regions)
+                if isPeekingAccordion && index != focusedIndex {
+                    collect(child, shown: shown && isShownChild, staged: staged && isShownChild,
+                            insideFullscreen: insideFullscreen, isFloating: isFloating,
+                            focusTarget: focusTarget, insideFocus: childInside, context: context,
+                            into: &neighborRegions)
+                } else {
+                    collect(child, shown: shown && isShownChild, staged: staged && isShownChild,
+                            insideFullscreen: insideFullscreen, isFloating: isFloating,
+                            focusTarget: focusTarget, insideFocus: childInside, context: context,
+                            into: &regions)
+                }
             }
+        }
+        if !neighborRegions.isEmpty {
+            regions.append(contentsOf: neighborRegions)
         }
     }
 
@@ -546,42 +507,27 @@ private struct RenderPass {
                                        outputUUID: context.outputUUID, isFloating: isFloating,
                                        isFullscreen: insideFullscreen, workspace: context.workspace.id,
                                        isShownInWorkspace: staged))
-        guard let leaf = leaves[ObjectIdentifier(con)] else { return }
+        guard let widths = leafWidths[ObjectIdentifier(con)] else { return }
         guard shown else {
-            if staged, !leaf.widths.isZero || leaf.hasOwnTitleBar {
+            if staged, !widths.isZero {
                 let target = stagedFocus ?? tree.focused
                 let isInside = (target === focusTarget) ? insideFocus : con.isDescendant(of: target)
-                if !leaf.widths.isZero {
-                    stagedBorders.append(WindowBorder(con: con.id, window: window.id, rect: leaf.area.cgRect,
-                                                      widths: leaf.widths,
-                                                      colorClass: colorClass(of: con, focused: target, insideFocus: isInside),
-                                                      indicator: indicatorEdge(of: con, widths: leaf.widths)))
-                }
-                if leaf.hasOwnTitleBar {
-                    stagedTitleBars.append(TitleBar(con: con.id, kind: .window, rect: con.decoRect,
-                                                    tabs: [tab(for: con, focused: target, insideFocus: isInside)],
-                                                    workspace: context.workspace.id))
-                }
+                stagedBorders.append(WindowBorder(con: con.id, window: window.id, rect: con.rect,
+                                                  widths: widths,
+                                                  colorClass: colorClass(of: con, insideFocus: isInside),
+                                                  indicator: indicatorEdge(of: con, widths: widths)))
             }
             return
         }
         self.shown.insert(ObjectIdentifier(con))
 
-        regions.append(HitRegion(rect: leaf.area.cgRect, target: .window(con: con.id, window: window.id)))
-        if !leaf.widths.isZero || leaf.hasOwnTitleBar {
+        regions.append(HitRegion(rect: con.rect, target: .window(con: con.id, window: window.id)))
+        if !widths.isZero {
             let target = tree.focused
             let isInside = (target === focusTarget) ? insideFocus : con.isDescendant(of: target)
-            if !leaf.widths.isZero {
-                borders.append(WindowBorder(con: con.id, window: window.id, rect: leaf.area.cgRect, widths: leaf.widths,
-                                            colorClass: colorClass(of: con, focused: target, insideFocus: isInside),
-                                            indicator: indicatorEdge(of: con, widths: leaf.widths)))
-            }
-            if leaf.hasOwnTitleBar {
-                titleBars.append(TitleBar(con: con.id, kind: .window, rect: con.decoRect,
-                                          tabs: [tab(for: con, focused: target, insideFocus: isInside)],
-                                          workspace: context.workspace.id))
-                regions.append(HitRegion(rect: con.decoRect, target: .tab(container: con.id, con: con.id)))
-            }
+            borders.append(WindowBorder(con: con.id, window: window.id, rect: con.rect, widths: widths,
+                                        colorClass: colorClass(of: con, insideFocus: isInside),
+                                        indicator: indicatorEdge(of: con, widths: widths)))
         }
     }
 
@@ -609,38 +555,13 @@ private struct RenderPass {
         }
     }
 
-    // MARK: Decoration
-
-    private func isUrgentFast(_ con: Con) -> Bool {
-        hasUrgent ? isUrgent(con) : false
-    }
-
-    private func tab(for con: Con, focused: Con, insideFocus: Bool) -> TitleBar.Tab {
-        let urgent = isUrgentFast(con)
-        return TitleBar.Tab(con: con.id, window: con.window?.id, rect: con.decoRect, title: Titles.text(for: con),
-                            marks: settings.showMarks && !con.marks.isEmpty ? Titles.visibleMarks(of: con) : [],
-                            colorClass: colorClass(of: con, focused: focused, insideFocus: insideFocus, urgent: urgent),
-                            isUrgent: urgent)
-    }
-
-    private func colorClass(of con: Con, focused: Con, insideFocus: Bool, urgent: Bool? = nil) -> ColorClass {
-        if urgent ?? isUrgentFast(con) { return .urgent }
+    private func colorClass(of con: Con, insideFocus: Bool) -> ColorClass {
+        if hasUrgent, isUrgent(con) { return .urgent }
         if insideFocus { return .focused }
         guard let parent = con.parent, parent.focusOrder.first === con else {
             return .unfocused
         }
-        if !con.nodes.isEmpty, descendFocused(from: con) === focused { return .focusedTabTitle }
         return .focusedInactive
-    }
-
-    /// i3's `con_descend_focused`: follows the focus order down from `con`, stopping early at the focused
-    /// container.
-    private func descendFocused(from con: Con) -> Con {
-        var current = con
-        while current !== tree.focused, let next = current.focusOrder.first, next.parent === current {
-            current = next
-        }
-        return current
     }
 
     /// The edge i3 paints in the indicator colour: where the next window would open, shown on a window that

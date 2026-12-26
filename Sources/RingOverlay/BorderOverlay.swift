@@ -53,7 +53,7 @@ public final class BorderOverlay {
     }
 
     init(server: OverlayWindowServer) {
-        panels = OverlayPanels(server: server, acceptsMouseEvents: false) { RingView(frame: .zero) }
+        panels = OverlayPanels(server: server) { RingView(frame: .zero) }
         server.displaysChanged = { [weak self] in self?.displaysChanged() }
     }
 
@@ -133,8 +133,8 @@ public final class BorderOverlay {
                 }
             } else if spec.isOnScreen {
                 let slot = panels.take(target: window, stacking: spec.stacking)
-                statistics.cornersDrawn += slot.content.apply(geometry.layout, colors: spec.colors)
                 panels.place(slot, topLeft: geometry.panelFrame)
+                statistics.cornersDrawn += slot.content.apply(geometry.layout, colors: spec.colors)
                 statistics.created += 1
                 entries[window] = Entry(slot: slot, spec: spec, geometry: geometry)
                 toStack.append(slot)
@@ -220,8 +220,8 @@ public final class BorderOverlay {
     private func reconcile(_ entry: inout Entry, spec: BorderSpec, geometry: RingGeometry) {
         let slot = entry.slot
         if geometry.layout != entry.geometry.layout || spec.colors != entry.spec.colors {
-            statistics.cornersDrawn += slot.content.apply(geometry.layout, colors: spec.colors)
             panels.place(slot, topLeft: geometry.panelFrame)
+            statistics.cornersDrawn += slot.content.apply(geometry.layout, colors: spec.colors)
             statistics.redrawn += 1
         } else if panels.place(slot, topLeft: geometry.panelFrame) {
             statistics.moved += 1

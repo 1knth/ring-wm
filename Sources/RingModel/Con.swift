@@ -53,11 +53,9 @@ public final class Con {
 
     // Written by the layout pass (RingRender). All absolute, in global points.
 
-    /// The space the container takes, title bar and border included.
     public var rect: CGRect = .zero
     /// Leaves only: the frame the window itself should have.
     public var windowRect: CGRect = .zero
-    /// The title bar, `.zero` when the container has none.
     public var decoRect: CGRect = .zero
 
     /// The frame a window prefers when it floats: where it was before it was tiled, or where its app put it.
@@ -184,10 +182,9 @@ public extension Con {
         return result
     }
 
-    /// i3's orientation of a container: horizontal for splith and tabbed, vertical for splitv and stacked.
     var orientation: Orientation? {
         switch layout {
-        case .splith, .tabbed: .horizontal
+        case .splith, .tabbed, .accordion: .horizontal
         case .splitv, .stacked: .vertical
         case .output: nil
         }

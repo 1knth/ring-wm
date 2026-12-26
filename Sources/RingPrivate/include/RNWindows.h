@@ -46,16 +46,11 @@ typedef struct RNWindowInfo {
     /// A top-level document or modal window, shown or not (JankyBorders window_suitable, yabai's tag test): no
     /// parent, the document tags, not attached, not excluded from the window cycle.
     bool isDocument;
-
-    /// The window's corner radius in points: from SkyLight on macOS 26 and later, else the standard radius
-    /// of a titled window.
-    double cornerRadius;
-    /// True when SkyLight reported the radius, false when it is the fallback constant.
-    bool cornerRadiusReported;
 } RNWindowInfo;
 
-/// The radius rn_window_info reports where SkyLight does not expose one (before macOS 26).
 extern const double RNFallbackCornerRadius;
+
+double rn_window_corner_radius(uint32_t windowID, bool *_Nullable reported);
 
 RNWindowInfo rn_window_info(uint32_t windowID);
 

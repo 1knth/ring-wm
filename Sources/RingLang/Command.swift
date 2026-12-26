@@ -13,7 +13,7 @@ public enum SplitMode: String, Sendable, Equatable, CaseIterable {
 
 /// `layout <name>`. `stacking` and `stacked` are the same layout.
 public enum LayoutName: String, Sendable, Equatable, CaseIterable {
-    case `default`, stacked, tabbed, splitv, splith
+    case `default`, stacked, tabbed, accordion, splitv, splith
 
     /// The spelling the user guide uses: `stacking` for stacked.
     public var keyword: String { self == .stacked ? "stacking" : rawValue }
@@ -34,7 +34,7 @@ public enum LayoutToggle: Sendable, Equatable {
 public enum LayoutCycleItem: String, Sendable, Equatable, CaseIterable {
     /// The split layout other than the current one (or the last split layout).
     case split
-    case stacked, tabbed, splitv, splith
+    case stacked, tabbed, accordion, splitv, splith
 
     public var keyword: String { self == .stacked ? "stacking" : rawValue }
 }
@@ -197,23 +197,72 @@ public enum DebuglogArgument: String, Sendable, Equatable, CaseIterable {
     case toggle, on, off
 }
 
-/// `agent ...`: what an AI agent asks of a window of an app it started. Not i3's. Points are whole points from
-/// the top left of the window's frame, title bar included: the pixels of `agent shot`.
-public enum AgentCommand: Sendable, Equatable {
-    /// `agent launch <name, bundle identifier or path> [-- <arguments>]`
-    case launch(String, arguments: [String])
-    /// `agent windows [<pid>]`
-    case windows(pid: Int?)
-    /// `agent release`
-    case release
+public enum AgentWindowsFilter: Sendable, Equatable {
+    case all
+    case pid(Int)
+    case slot(String)
+}
+
+public enum AgentReleaseTarget: Sendable, Equatable {
+    case defaultSlot
+    case slot(String)
+    case all
+}
+
+public enum AgentCommand: Sendable, Equatable, CustomStringConvertible {
+    case launch(String, arguments: [String], slot: String? = nil)
+    case windows(AgentWindowsFilter)
+    case release(AgentReleaseTarget)
+    case sessions
     case look(AgentLook)
     case act(AgentAction)
+
+    public var description: String {
+        switch self {
+        case .launch(let app, let arguments, let slot):
+            let prefix = slot.map { "agent @\($0)" } ?? "agent"
+            let words = arguments.isEmpty ? [app] : [app, "--"] + arguments
+            return "\(prefix) launch \(CommandSyntax.argument(words.joined(separator: " ")))"
+        case .windows(.all):
+            return "agent windows"
+        case .windows(.pid(let pid)):
+            return "agent windows \(pid)"
+        case .windows(.slot(let slot)):
+            return "agent @\(slot) windows"
+        case .release(.defaultSlot):
+            return "agent release"
+        case .release(.slot(let slot)):
+            return "agent @\(slot) release"
+        case .release(.all):
+            return "agent release all"
+        case .sessions:
+            return "agent sessions"
+        case .look(.shot(let path, let native)):
+            return "agent shot " + (native ? "native " : "") + CommandSyntax.argument(path, avoiding: ["native"])
+        case .look(.record(let path, let raw)):
+            return "agent record " + (raw ? "raw " : "") + CommandSyntax.argument(path, avoiding: raw ? [] : ["stop", "raw"])
+        case .look(.stopRecording):
+            return "agent record stop"
+        case .act(.click(let x, let y, let right, let double)):
+            return "agent click \(x) \(y)" + (right ? " right" : "") + (double ? " double" : "")
+        case .act(.move(let x, let y)):
+            return "agent move \(x) \(y)"
+        case .act(.drag(let x1, let y1, let x2, let y2)):
+            return "agent drag \(x1) \(y1) \(x2) \(y2)"
+        case .act(.type(let text)):
+            return "agent type \(CommandSyntax.argument(text))"
+        case .act(.key(let combo)):
+            return "agent key \(CommandSyntax.word(combo))"
+        case .act(.scroll(let x, let y, let up, let lines)):
+            return "agent scroll \(x) \(y) \(up ? "up" : "down") \(lines)"
+        }
+    }
 }
 
 public enum AgentLook: Sendable, Equatable {
     /// `agent shot [native] <path>`
     case shot(String, native: Bool)
-    case record(String)
+    case record(String, raw: Bool)
     case stopRecording
 }
 
@@ -484,25 +533,7 @@ extension Command: CustomStringConvertible {
         case .debuglog(let argument):
             return "debuglog \(argument.rawValue)"
         case .agent(let agent):
-            switch agent {
-            case .launch(let app, let arguments):
-                let words = arguments.isEmpty ? [app] : [app, "--"] + arguments
-                return "agent launch \(CommandSyntax.argument(words.joined(separator: " ")))"
-            case .windows(let pid): return "agent windows" + (pid.map { " \($0)" } ?? "")
-            case .release: return "agent release"
-            case .look(.shot(let path, let native)):
-                return "agent shot " + (native ? "native " : "") + CommandSyntax.argument(path, avoiding: ["native"])
-            case .look(.record(let path)): return "agent record \(CommandSyntax.argument(path, avoiding: ["stop"]))"
-            case .look(.stopRecording): return "agent record stop"
-            case .act(.click(let x, let y, let right, let double)):
-                return "agent click \(x) \(y)" + (right ? " right" : "") + (double ? " double" : "")
-            case .act(.move(let x, let y)): return "agent move \(x) \(y)"
-            case .act(.drag(let x1, let y1, let x2, let y2)): return "agent drag \(x1) \(y1) \(x2) \(y2)"
-            case .act(.type(let text)): return "agent type \(CommandSyntax.argument(text))"
-            case .act(.key(let combo)): return "agent key \(CommandSyntax.word(combo))"
-            case .act(.scroll(let x, let y, let up, let lines)):
-                return "agent scroll \(x) \(y) \(up ? "up" : "down") \(lines)"
-            }
+            return agent.description
         }
     }
 

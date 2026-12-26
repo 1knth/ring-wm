@@ -7,13 +7,13 @@ import Foundation
 
 /// What `layout <mode>` asks for. `default` is i3's legacy layout: the container's last split layout.
 public enum LayoutMode: Equatable, Sendable {
-    case `default`, splith, splitv, stacked, tabbed
+    case `default`, splith, splitv, stacked, tabbed, accordion
 }
 
 /// One entry of `layout toggle <list>`. `split` is not a layout of its own: it is the opposite split layout
 /// when the container is split already, else the split layout it had last.
 public enum LayoutCycleItem: Equatable, Sendable {
-    case split, splith, splitv, stacked, tabbed
+    case split, splith, splitv, stacked, tabbed, accordion
 }
 
 /// What `layout toggle` cycles through.
@@ -114,6 +114,7 @@ public extension Tree {
                 switch mode {
                 case .stacked: target.workspaceLayout = .stacked
                 case .tabbed: target.workspaceLayout = .tabbed
+                case .accordion: target.workspaceLayout = .accordion
                 case .default, .splith, .splitv: target.workspaceLayout = .default
                 }
                 target.layout = layout(for: mode, restoring: target)
@@ -148,6 +149,7 @@ public extension Tree {
             case .tabbed: setLayout(con, .splith)
             case .splith: setLayout(con, .splitv)
             case .splitv: setLayout(con, .stacked)
+            case .accordion: setLayout(con, .splith)
             case .output: return
             }
         case .cycle(let items):
@@ -169,6 +171,7 @@ public extension Tree {
                 case .splitv: layout = .splitv
                 case .stacked: layout = .stacked
                 case .tabbed: layout = .tabbed
+                case .accordion: layout = .accordion
                 }
                 if next == nil { next = layout }
                 if foundCurrent {
@@ -207,6 +210,7 @@ public extension Tree {
         case .splitv: .splitv
         case .stacked: .stacked
         case .tabbed: .tabbed
+        case .accordion: .accordion
         }
     }
 
@@ -216,6 +220,7 @@ public extension Tree {
         case .splitv: .splitv
         case .stacked: .stacked
         case .tabbed: .tabbed
+        case .accordion: .accordion
         case .output: .default
         }
     }

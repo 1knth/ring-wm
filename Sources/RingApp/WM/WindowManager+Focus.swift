@@ -28,14 +28,58 @@ extension WindowManager {
         // app's until the display comes back.
         let focusedKey = tree.focusedOutput?.output.flatMap { spaceKeys[$0.uuid] }
         if let focusedKey, displaySpaces.first(where: { $0.display == focusedKey })?.showsFullscreen == true { return }
+        let (overlapSiblings, overlapPeers): ([UInt32], Set<UInt32>)
+        if let wanted, let placement = result.placement(of: wanted) {
+            (overlapSiblings, overlapPeers) = overlapGroup(for: wanted, placement: placement, in: result)
+        } else {
+            (overlapSiblings, overlapPeers) = ([], [])
+        }
+        if overlapPeers.isEmpty { raisedAbove = nil }
+        func siblingsToRaise() -> [UInt32] {
+            guard !overlapSiblings.isEmpty else { return [] }
+            if !mustApplyFocus, let prev = raisedAbove, overlapPeers.isSubset(of: prev.peers) {
+                let alreadyRaised = Set([prev.window] + prev.siblings)
+                return overlapSiblings.filter { !alreadyRaised.contains($0) }
+            }
+            return overlapSiblings
+        }
+        func raiseSiblings(_ siblings: [UInt32]) {
+            for sibling in siblings {
+                guard let siblingRecord = records[sibling] else { continue }
+                server.focus(sibling, pid: siblingRecord.pid, raise: true, previous: nil)
+                apps.raise(sibling, pid: siblingRecord.pid)
+                overlays.restack(sibling)
+            }
+        }
+        func raiseOverlappingIfNeeded(_ window: UInt32) {
+            guard !overlapPeers.isEmpty, unraisedFocus != window,
+                  raisedAbove?.window != window || raisedAbove?.siblings != overlapSiblings || raisedAbove?.peers != overlapPeers,
+                  let record = records[window],
+                  server.frontPID() == record.pid, !focusCheckScheduled, inFlightFocusPID == nil else { return }
+            let pendingSiblings = siblingsToRaise()
+            if !pendingSiblings.isEmpty {
+                pendingFocus = (window, scheduler.now)
+                raiseSiblings(pendingSiblings)
+            }
+            server.focus(window, pid: record.pid, raise: true, previous: nil)
+            apps.raise(window, pid: record.pid)
+            overlays.restack(window)
+            raisedAbove = (window, overlapSiblings, overlapPeers)
+        }
         if !mustApplyFocus {
             // Only when the tree's choice is new. A commit for a title or a layout change must not take the
             // keyboard back from a menu, Spotlight or a panel that has it for the moment.
-            if case .some(let handled) = handledFocus, handled == wanted { return }
+            if case .some(let handled) = handledFocus, handled == wanted {
+                if let wanted, observedFocus == .visible(wanted) { raiseOverlappingIfNeeded(wanted) }
+                return
+            }
             handledFocus = .some(wanted)
             reassertions = 0
             // macOS is there already: the tree followed it.
-            if let wanted, observedFocus == .visible(wanted) { return }
+            if let wanted, observedFocus == .visible(wanted) {
+                raiseOverlappingIfNeeded(wanted)
+                return
+            }
             if wanted == nil, observedFocus == .desktop { return }
         }
         handledFocus = .some(wanted)
@@ -52,9 +96,10 @@ extension WindowManager {
         }
         guard let record = records[wanted], let placement = result.placement(of: wanted) else { return }
         noteFront(record.pid, on: placement.outputUUID)
-        // Tiled windows do not overlap, so focusing one need not raise it, and not raising it keeps floating
-        // windows above the tiled ones as in i3. Floating and fullscreen windows come to the front.
-        let raise = (placement.isFloating || placement.isFullscreen) && unraisedFocus != wanted
+        let raise = (placement.isFloating || placement.isFullscreen || !overlapPeers.isEmpty) && unraisedFocus != wanted
+        if raise {
+            raiseSiblings(siblingsToRaise())
+        }
         // Within one app the window that is key now is told it lost the keyboard, hidden or not.
         var previous: UInt32?
         switch observedFocus {
@@ -66,7 +111,94 @@ extension WindowManager {
         if raise || !server.capabilities.focus {
             apps.raise(wanted, pid: record.pid)
             overlays.restack(wanted)
+            if raise, !overlapPeers.isEmpty { raisedAbove = (wanted, overlapSiblings, overlapPeers) }
         }
+    }
+
+    func noteVisiblePIDUnhidden(_ pid: Int32, in render: RenderResult) -> Bool {
+        var affected = false
+        let focused = render.focusedWindow
+        let focusedPlacement = focused.flatMap { render.placement(of: $0) }
+        var checkedOverlap = false
+        var focusedHasOverlap = false
+        for placement in render.windows where placement.isVisible {
+            guard let record = records[placement.window], record.stage == .managed, record.pid == pid else { continue }
+            affected = true
+            if let workspace = placement.workspace { drawnStacking[workspace] = nil }
+            if let focused, let focusedPlacement, placement.window != focused,
+               placement.workspace == focusedPlacement.workspace {
+                if !checkedOverlap {
+                    checkedOverlap = true
+                    focusedHasOverlap = !overlapGroup(for: focused, placement: focusedPlacement, in: render).peers.isEmpty
+                }
+                if focusedHasOverlap {
+                    raisedAbove = nil
+                    if observedFocus != .visible(focused) { mustApplyFocus = true }
+                }
+            }
+        }
+        return affected
+    }
+
+    private func overlapGroup(for window: UInt32, placement: WindowPlacement, in result: RenderResult) -> (siblings: [UInt32], peers: Set<UInt32>) {
+        guard !placement.isFloating, !placement.isFullscreen else { return ([], []) }
+        var peers = overlappingVisibleTiled(window, placement: placement, in: result)
+        guard let con = tree.con(window: window) else { return ([], peers) }
+
+        var accordionChildren: [Con] = []
+        var node = con
+        while let parent = node.parent, parent.kind == .con || parent.kind == .workspace {
+            if parent.layout == .accordion {
+                accordionChildren.append(node)
+            }
+            if parent.kind == .workspace { break }
+            node = parent
+        }
+        guard !accordionChildren.isEmpty else { return ([], peers) }
+
+        var siblings: [UInt32] = []
+        var seenSiblings: Set<UInt32> = [window]
+        for branch in accordionChildren.reversed() {
+            let leaves = branch.windowLeaves.compactMap { $0.window?.id }
+            let branchWindows = Set(leaves)
+            for leaf in leaves where !seenSiblings.contains(leaf) {
+                guard let leafPlacement = result.placement(of: leaf),
+                      leafPlacement.isVisible, !leafPlacement.isFloating, !leafPlacement.isFullscreen,
+                      leafPlacement.workspace == placement.workspace else { continue }
+                let outsidePeers = overlappingVisibleTiled(leaf, placement: leafPlacement, in: result)
+                    .subtracting(branchWindows)
+                guard !outsidePeers.isEmpty else { continue }
+                seenSiblings.insert(leaf)
+                siblings.append(leaf)
+                peers.formUnion(outsidePeers)
+            }
+        }
+        return (siblings, peers)
+    }
+
+    func overlappingVisibleTiled(_ window: UInt32, placement: WindowPlacement, in result: RenderResult) -> Set<UInt32> {
+        guard !placement.isFloating, !placement.isFullscreen else { return [] }
+        let wantedFrame = actualFrame(of: window) ?? placement.frame
+        var peers: Set<UInt32> = []
+        for other in result.windows where other.window != window {
+            if other.isVisible, !other.isFloating, !other.isFullscreen, other.workspace == placement.workspace {
+                let otherFrame = actualFrame(of: other.window) ?? records[other.window]?.facts.frame ?? other.frame
+                let actualOverlap = wantedFrame.intersection(otherFrame)
+                let plannedOverlap = placement.frame.intersection(other.frame)
+                if (!actualOverlap.isNull && actualOverlap.width > 1 && actualOverlap.height > 1)
+                    || (!plannedOverlap.isNull && plannedOverlap.width > 1 && plannedOverlap.height > 1) {
+                    peers.insert(other.window)
+                }
+            } else if cornerParked.contains(other.window) {
+                let otherFrame = actualFrame(of: other.window) ?? ledger.requested(other.window)
+                    ?? records[other.window]?.facts.frame ?? other.frame
+                let overlap = wantedFrame.intersection(otherFrame)
+                if !overlap.isNull && overlap.width > 0 && overlap.height > 0 {
+                    peers.insert(other.window)
+                }
+            }
+        }
+        return peers
     }
 
     private func noteFront(_ pid: Int32, on outputUUID: String?) {
@@ -104,7 +236,7 @@ extension WindowManager {
 
     func checkFocus() {
         focusCheckScheduled = false
-        guard isRunning, !isStartingUp, !isMissionControlActive else { return }
+        guard isRunning, !isPausedForPermission, !isStartingUp, !isMissionControlActive else { return }
         focusRecheck?.cancel()
         focusRecheck = nil
         let front = server.frontPID()
@@ -119,7 +251,7 @@ extension WindowManager {
         apps.focusedWindow(pid: front) { [weak self] window in
             guard let self else { return }
             if generation == self.focusGeneration { self.inFlightFocusPID = nil }
-            guard self.isRunning, generation == self.focusGeneration, self.server.frontPID() == front else { return }
+            guard self.isRunning, !self.isPausedForPermission, generation == self.focusGeneration, self.server.frontPID() == front else { return }
             self.observed(self.classify(front: front, window: window))
         }
     }
@@ -172,9 +304,27 @@ extension WindowManager {
         let requestInFlight = pendingFocus != nil && pendingAge < FocusPolicy.grace
 
         if let wanted, focus != .visible(wanted),
-           server.facts(wanted).map({ WindowClassifier.presence($0, ownPID: ownPID) != .present }) ?? true {
+           server.facts(wanted).map({ presence(of: $0, record: records[wanted]) != .present }) ?? true {
             scheduleSync()
             return
+        }
+
+        if let wanted, focus != .visible(wanted),
+           let pid = records[wanted]?.pid, let grace = unhidingPIDs[pid], scheduler.now < grace.deadline {
+            let stillHidden = server.facts(wanted).map { $0.isAppHidden || !$0.isVisible } ?? true
+            if stillHidden {
+                recheckFocus(after: FocusPolicy.grace)
+                return
+            }
+            if pendingFocus?.window == wanted {
+                if scheduler.now >= grace.earliestClear {
+                    scheduleSync()
+                    recheckFocus(after: FocusPolicy.grace)
+                } else {
+                    recheckFocus(after: max(grace.earliestClear - scheduler.now, FocusPolicy.grace - pendingAge))
+                }
+                return
+            }
         }
 
         if case .hidden(let window) = focus, window == keyWhenHidden {
@@ -239,7 +389,17 @@ extension WindowManager {
             case .desktop: agrees = wanted == nil
             case .hidden, .unmanaged: agrees = false
             }
-            if agrees { focusSettled() }
+            if agrees {
+                focusSettled()
+                if case .visible(let window) = focus,
+                   let render = lastRender, let placement = render.placement(of: window) {
+                    let group = overlapGroup(for: window, placement: placement, in: render)
+                    if !group.peers.isEmpty,
+                       raisedAbove?.window != window || raisedAbove?.siblings != group.siblings || raisedAbove?.peers != group.peers {
+                        scheduleCommit()
+                    }
+                }
+            }
         case .wait:
             recheckFocus(after: FocusPolicy.grace - pendingAge)
         case .adopt(let window), .follow(let window):
@@ -270,6 +430,10 @@ extension WindowManager {
         pendingFocus = nil
         focusedWindowWentAway = false
         reassertions = 0
+        if !deferredHidePIDs.isEmpty {
+            deferredHidePIDs.removeAll()
+            scheduleCommit()
+        }
     }
 
     /// Puts focus back where the tree wants it. If macOS does not come round after a few tries (an app that
@@ -278,6 +442,10 @@ extension WindowManager {
         guard reassertions < 3 else {
             pendingFocus = nil
             focusedWindowWentAway = false
+            if !deferredHidePIDs.isEmpty {
+                deferredHidePIDs.removeAll()
+                scheduleCommit()
+            }
             return
         }
         reassertions += 1

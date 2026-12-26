@@ -112,6 +112,7 @@ public extension Tree {
             case .splitv: return "V"
             case .tabbed: return "T"
             case .stacked: return "S"
+            case .accordion: return "A"
             case .output: return "O"
             }
         }
