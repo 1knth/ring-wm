@@ -887,7 +887,7 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
             "accessibility_level": accessLevel.rawValue,
             "event_tap_running": input.isRunning && input.isEnabled,
             "secure_input": input.isSecureInput,
-            "hide_method": wm.usesStages ? "stage" : wm.usesSpaces ? "space" : "corner",
+            "hide_method": wm.activeHideMethod,
             "paused_for_permission": wm.isPausedForPermission,
         ]
     }

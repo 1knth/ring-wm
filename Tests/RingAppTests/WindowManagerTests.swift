@@ -10,6 +10,7 @@ import Testing
 private func rect(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> CGRect { CGRect(x: x, y: y, width: w, height: h) }
 
 private let plain = "default_border none\ndefault_floating_border none\n"
+private let staged = plain + "hide_method stage\n"
 
 @Test func startupImportsEachSpaceAsAWorkspace() {
     let h = Harness(config: plain)
@@ -26,15 +27,14 @@ private let plain = "default_border none\ndefault_floating_border none\n"
 
     // Space 1's windows are workspace 1, left to right as they were; Space 2's are workspace 2.
     #expect(h.dump == "A{>1:H[b1* t1] 2:H[t2]}")
-    // What was on screen still is, tiled. Each workspace is on a Space of its own that ring made, and only
-    // the first one's is in place.
     #expect(h.desktop.onScreen().sorted() == [t1, b1].sorted())
     #expect(h.desktop.frame(of: b1) == rect(0, 0, 720, 900))
     #expect(h.desktop.frame(of: t1) == rect(720, 0, 720, 900))
-    let hidden = h.stage("2")
-    #expect(hidden != nil && hidden != 1 && hidden != second && hidden != h.stage("1"))
+    let hidden = h.backstage()
+    #expect(hidden != nil && hidden != 1 && hidden != second && hidden != h.home())
+    #expect(h.stage("1") == nil && h.stage("2") == nil)
     #expect(h.desktop.space(of: t2) == hidden)
-    #expect(h.desktop.space(of: t1) == h.stage("1") && h.desktop.space(of: b1) == h.stage("1"))
+    #expect(h.desktop.space(of: t1) == h.home() && h.desktop.space(of: b1) == h.home())
     // Laid out although hidden.
     #expect(h.desktop.frame(of: t2) == rect(0, 0, 1440, 900))
     #expect(h.desktop.keyWindow == b1)
@@ -92,7 +92,7 @@ private let plain = "default_border none\ndefault_floating_border none\n"
 }
 
 @Test func switchingWorkspacesSlidesTwoSpacesAndMovesNoWindow() {
-    let h = Harness(config: plain)
+    let h = Harness(config: staged)
     let app = h.desktop.launch("Ghostty")
     let a = h.desktop.open(app, "a")
     h.start()
@@ -125,7 +125,7 @@ private let plain = "default_border none\ndefault_floating_border none\n"
 }
 
 @Test func focusingMovesNoWindowBetweenSpaces() {
-    let h = Harness(config: plain)
+    let h = Harness(config: staged)
     let first = h.desktop.launch("Ghostty")
     let second = h.desktop.launch("Safari")
     let a = h.desktop.open(first, "a")
@@ -155,7 +155,7 @@ private let plain = "default_border none\ndefault_floating_border none\n"
 }
 
 @Test func aWindowCanGoIntoMacOSFullScreenAndBackToItsStage() {
-    let h = Harness(config: plain)
+    let h = Harness(config: staged)
     let app = h.desktop.launch("Safari")
     let a = h.desktop.open(app, "a")
     let b = h.desktop.open(app, "b")
@@ -195,7 +195,7 @@ private struct FullscreenVideo {
     let layout: String
 
     init(border: String = "pixel 6", displays: [FakeDesktop.Display]? = nil, display: Int = 0) {
-        h = Harness(config: "default_border \(border)\n", displays: displays)
+        h = Harness(config: "default_border \(border)\nhide_method stage\n", displays: displays)
         h.desktop.open(h.desktop.launch("Ghostty"), "other", display: display)
         window = h.desktop.open(h.desktop.launch("Zen"), "video", frame: rect(100, 100, 600, 400), display: display)
         h.start()
@@ -296,7 +296,7 @@ func aTabGoesIntoMacOSFullScreenAndBackToItsPlace(border: String) {
 }
 
 @Test func aSwitchIsTwoSlidesWhateverIsOnTheWorkspaces() {
-    let h = Harness(config: plain)
+    let h = Harness(config: staged)
     let app = h.desktop.launch("Ghostty")
     for index in 0..<6 { h.desktop.open(app, "a\(index)") }
     h.start()
@@ -353,7 +353,7 @@ func aTabGoesIntoMacOSFullScreenAndBackToItsPlace(border: String) {
 }
 
 @Test func aWorkspaceThatIsLeftEmptyHandsItsSpaceToTheNextOne() {
-    let h = Harness(config: plain)
+    let h = Harness(config: staged)
     let app = h.desktop.launch("Ghostty")
     h.desktop.open(app, "a")
     h.start()
@@ -367,7 +367,7 @@ func aTabGoesIntoMacOSFullScreenAndBackToItsPlace(border: String) {
 }
 
 @Test func windowsOnEverySpaceStayOnScreenWhileStagesComeAndGo() {
-    let h = Harness(config: plain)
+    let h = Harness(config: staged)
     let app = h.desktop.launch("Ghostty")
     h.desktop.open(app, "a")
     h.start()
@@ -399,7 +399,7 @@ func aTabGoesIntoMacOSFullScreenAndBackToItsPlace(border: String) {
 }
 
 @Test func hiddenTabsAreKeptBackstageSoThatASwitchStaysTwoSlides() {
-    let h = Harness(config: plain)
+    let h = Harness(config: staged)
     let app = h.desktop.launch("Ghostty")
     let a = h.desktop.open(app, "a")
     let b = h.desktop.open(app, "b")
@@ -424,7 +424,7 @@ func aTabGoesIntoMacOSFullScreenAndBackToItsPlace(border: String) {
 }
 
 @Test func whenNoMoreSpacesCanBeMadeWorkspacesShareTheHiddenOne() {
-    let h = Harness(config: plain)
+    let h = Harness(config: staged)
     let app = h.desktop.launch("Ghostty")
     let a = h.desktop.open(app, "a")
     h.start()
@@ -483,7 +483,7 @@ func aTabGoesIntoMacOSFullScreenAndBackToItsPlace(border: String) {
 }
 
 @Test func theSameWithAMacThatCannotSlideSpaces() {
-    let h = Harness(config: plain)
+    let h = Harness(config: staged)
     h.desktop.capabilities.stages = false
     let app = h.desktop.launch("Ghostty")
     let a = h.desktop.open(app, "a")
@@ -495,6 +495,48 @@ func aTabGoesIntoMacOSFullScreenAndBackToItsPlace(border: String) {
     #expect(h.desktop.space(of: a) == h.home())
     #expect(h.desktop.onScreen() == [a])
     h.expectSound()
+}
+
+@Test func hideMethodAutoDefaultsToSpaceAndStageRequiresOptIn() {
+    let auto = Harness(config: plain)
+    let app = auto.desktop.launch("Ghostty")
+    let a = auto.desktop.open(app, "a")
+    auto.start()
+    #expect(auto.wm.usesSpaces && !auto.wm.usesStages)
+    #expect(auto.wm.activeHideMethod == "space")
+    #expect(auto.stage("1") == nil)
+    #expect(auto.desktop.space(of: a) == auto.home())
+    auto.show("2")
+    #expect(auto.desktop.space(of: a) == auto.backstage())
+    #expect(auto.desktop.made == [auto.backstage()!])
+    #expect(!auto.desktop.log.contains { $0.hasPrefix("stage") || $0.hasPrefix("current") || $0.hasPrefix("show") })
+    auto.expectSound()
+
+    let explicitStage = Harness(config: staged)
+    let stageApp = explicitStage.desktop.launch("Ghostty")
+    let b = explicitStage.desktop.open(stageApp, "b")
+    explicitStage.start()
+    #expect(explicitStage.wm.usesSpaces && explicitStage.wm.usesStages)
+    #expect(explicitStage.wm.activeHideMethod == "stage")
+    #expect(explicitStage.stage("1") != nil && explicitStage.desktop.space(of: b) == explicitStage.stage("1"))
+    explicitStage.expectSound()
+
+    for config in [plain, staged, plain + "hide_method space\n", plain + "hide_method corner\n"] {
+        let unavailable = Harness(config: config)
+        unavailable.desktop.capabilities = ServerCapabilities(moveToSpace: false, createSpace: false, destroySpace: false, stages: false)
+        #expect(!unavailable.wm.usesSpaces && !unavailable.wm.usesStages)
+        #expect(unavailable.wm.activeHideMethod == "corner")
+    }
+
+    let autoNoCreate = Harness(config: plain)
+    autoNoCreate.desktop.capabilities = ServerCapabilities(moveToSpace: true, createSpace: false, destroySpace: true, stages: false)
+    #expect(!autoNoCreate.wm.usesSpaces && !autoNoCreate.wm.usesStages)
+    #expect(autoNoCreate.wm.activeHideMethod == "corner")
+
+    let spaceNoCreate = Harness(config: plain + "hide_method space\n")
+    spaceNoCreate.desktop.capabilities = ServerCapabilities(moveToSpace: true, createSpace: false, destroySpace: true, stages: false)
+    #expect(spaceNoCreate.wm.usesSpaces && !spaceNoCreate.wm.usesStages)
+    #expect(spaceNoCreate.wm.activeHideMethod == "space")
 }
 
 @Test func aMinimizedWindowLeavesTheLayoutAndComesBackToItsPlace() {
@@ -821,7 +863,7 @@ func aTabGoesIntoMacOSFullScreenAndBackToItsPlace(border: String) {
 }
 
 @Test func theVisibleWorkspaceStaysWhenTheDockGoesToAnotherSpace() {
-    let h = Harness(config: plain)
+    let h = Harness(config: staged)
     let other = h.desktop.addSpace()
     let app = h.desktop.launch("Ghostty")
     let a = h.desktop.open(app, "a")
@@ -857,7 +899,7 @@ func aTabGoesIntoMacOSFullScreenAndBackToItsPlace(border: String) {
 
 @Test func aDisplayTakenToAWorkspacesSpaceShowsThatWorkspace() {
     // On a macOS where the Dock lists the Spaces ring made, the user can walk into one.
-    let h = Harness(config: plain)
+    let h = Harness(config: staged)
     let app = h.desktop.launch("Ghostty")
     let a = h.desktop.open(app, "a")
     h.start()
@@ -894,7 +936,7 @@ func aTabGoesIntoMacOSFullScreenAndBackToItsPlace(border: String) {
 }
 
 @Test func turningStagesOffInTheConfigBringsTheWindowsToTwoSpaces() {
-    let h = Harness(config: plain)
+    let h = Harness(config: staged)
     let app = h.desktop.launch("Ghostty")
     let a = h.desktop.open(app, "a")
     h.start()
@@ -913,7 +955,7 @@ func aTabGoesIntoMacOSFullScreenAndBackToItsPlace(border: String) {
     h.run("workspace 1")
     #expect(h.desktop.onScreen() == [a])
     // And back on.
-    h.wm.apply(ConfigLoader.parse(plain, path: "/config", fileSystem: .inMemory([:])))
+    h.wm.apply(ConfigLoader.parse(staged, path: "/config", fileSystem: .inMemory([:])))
     h.wait(3)
     #expect(h.stage("1") != nil && h.desktop.space(of: a) == h.stage("1"))
     #expect(h.desktop.onScreen() == [a])
@@ -921,7 +963,7 @@ func aTabGoesIntoMacOSFullScreenAndBackToItsPlace(border: String) {
 }
 
 @Test func bordersStayWithTheirWorkspaceAndASwitchPutsNoneBackInOrder() {
-    let h = Harness(config: "default_border pixel 2\n")
+    let h = Harness(config: "default_border pixel 2\nhide_method stage\n")
     let app = h.desktop.launch("Ghostty")
     let a = h.desktop.open(app, "a")
     let b = h.desktop.open(app, "b")
@@ -949,7 +991,7 @@ func aTabGoesIntoMacOSFullScreenAndBackToItsPlace(border: String) {
 }
 
 @Test func aFullscreenAppsSpaceHasNoWorkspaceOverIt() {
-    let h = Harness(config: plain)
+    let h = Harness(config: staged)
     let app = h.desktop.launch("Ghostty")
     let a = h.desktop.open(app, "a")
     let b = h.desktop.open(app, "b")
@@ -971,7 +1013,7 @@ func aTabGoesIntoMacOSFullScreenAndBackToItsPlace(border: String) {
 }
 
 @Test func stoppingBringsEveryWindowBackAndRemovesTheSpacesItMade() {
-    let h = Harness(config: plain)
+    let h = Harness(config: staged)
     let app = h.desktop.launch("Ghostty")
     let a = h.desktop.open(app, "a")
     h.start()
@@ -1100,7 +1142,7 @@ func aTabGoesIntoMacOSFullScreenAndBackToItsPlace(border: String) {
 }
 
 @Test func spacesLeftFromBeforeALoginAreRemovedAndTheirWindowsKept() {
-    let earlier = Harness(config: plain)
+    let earlier = Harness(config: staged)
     let earlierApp = earlier.desktop.launch("Ghostty")
     earlier.desktop.open(earlierApp, "a")
     earlier.start()
@@ -1483,7 +1525,7 @@ func draggingATiledWindowAcrossMonitorsDropsItEvenWhenResized(extraConfig: Strin
 
 @Test func aLookAtTheDisplaysThatGetsNoAnswerKeepsEverySpace() {
     for emptyList in [false, true] {
-        let h = Harness(config: plain)
+        let h = Harness(config: staged)
         let app = h.desktop.launch("Ghostty")
         let a = h.desktop.open(app, "a")
         h.start()
@@ -1522,7 +1564,7 @@ func draggingATiledWindowAcrossMonitorsDropsItEvenWhenResized(extraConfig: Strin
 @Test func aDisplayMissingFromTheListForAMomentKeepsItsSpaces() {
     let displays = [FakeDesktop.Display(key: "A", frame: rect(0, 0, 1440, 900), spaces: [SpaceEntry(id: 1)], shown: 1),
                     FakeDesktop.Display(key: "B", frame: rect(1440, 0, 1440, 900), spaces: [SpaceEntry(id: 2)], shown: 2)]
-    let h = Harness(config: plain, displays: displays)
+    let h = Harness(config: staged, displays: displays)
     let app = h.desktop.launch("Ghostty")
     let a = h.desktop.open(app, "a")
     let b = h.desktop.open(app, "b", display: 1)
@@ -1621,7 +1663,7 @@ func draggingATiledWindowAcrossMonitorsDropsItEvenWhenResized(extraConfig: Strin
 // MARK: Borders and Spaces
 
 private func border(_ window: UInt32) -> UInt32 { window + FakeOverlays.borderOffset }
-private let bordered = "default_border pixel 2\n"
+private let bordered = "default_border pixel 2\nhide_method stage\n"
 
 /// AppKit puts a window on the current Space a moment after it comes on screen, whatever was asked meanwhile.
 @Test func aBorderThatComesUpEndsOnItsWindowsSpace() {
@@ -2043,10 +2085,10 @@ private let bordered = "default_border pixel 2\n"
     h.start()
     h.run("layout tabbed")
     h.wait(0.5)
-    let stage = h.stage("1")!
+    let home = h.home()!
     let backstage = h.backstage()!
     #expect(h.desktop.onScreen() == [b])
-    #expect(h.desktop.space(of: b) == stage && h.desktop.space(of: a) == backstage)
+    #expect(h.desktop.space(of: b) == home && h.desktop.space(of: a) == backstage)
 
     h.desktop.minimize(b)
     h.wait(0.5)
@@ -2057,7 +2099,7 @@ private let bordered = "default_border pixel 2\n"
     h.desktop.minimize(b, false, activates: false)
     h.wait(0.5)
     #expect(h.desktop.onScreen() == [b])
-    #expect(h.desktop.space(of: b) == stage)
+    #expect(h.desktop.space(of: b) == home)
     #expect(h.desktop.space(of: a) == backstage)
     #expect(h.desktop.keyWindow == b)
     #expect(h.tree.focused.window?.id == b)
@@ -2100,7 +2142,7 @@ private let bordered = "default_border pixel 2\n"
     h.start()
     h.run("layout tabbed")
     h.wait(0.5)
-    let stage = h.stage("1")!
+    let home = h.home()!
     let backstage = h.backstage()!
 
     h.desktop.minimize(b)
@@ -2110,7 +2152,7 @@ private let bordered = "default_border pixel 2\n"
     h.desktop.minimize(b, false, activates: true, key: false)
     h.wait(0.5)
     #expect(h.desktop.onScreen() == [b])
-    #expect(h.desktop.space(of: b) == stage && h.desktop.space(of: a) == backstage)
+    #expect(h.desktop.space(of: b) == home && h.desktop.space(of: a) == backstage)
     #expect(h.desktop.keyWindow == b)
     #expect(h.tree.focused.window?.id == b)
     h.expectSound()

@@ -274,7 +274,6 @@ public enum TilingDragMode: String, Sendable, Equatable, CaseIterable {
 
 /// ring's `hide_method`: how windows of hidden workspaces are taken off screen.
 public enum HideMethod: String, Sendable, Equatable, CaseIterable {
-    /// `stage` where macOS allows it, then `space`, then `corner`.
     case auto
     /// Every workspace on a Space of its own; a switch slides two Spaces.
     case stage

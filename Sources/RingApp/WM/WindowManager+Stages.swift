@@ -14,12 +14,17 @@ extension WindowManager {
     /// Whether windows are kept on Spaces of ring's choosing. Otherwise hidden ones are parked at a screen corner.
     var usesSpaces: Bool {
         config.hideMethod != .corner && server.capabilities.moveToSpace
+            && (server.capabilities.createSpace || config.hideMethod == .space)
     }
 
     /// Whether every workspace gets a Space of its own.
     var usesStages: Bool {
-        usesSpaces && (config.hideMethod == .auto || config.hideMethod == .stage)
+        usesSpaces && config.hideMethod == .stage
             && server.capabilities.stages && server.capabilities.createSpace
+    }
+
+    var activeHideMethod: String {
+        usesStages ? "stage" : usesSpaces ? "space" : "corner"
     }
 
     static let otherDesktopWindowsWarning = "Some windows are on another desktop, and ring cannot pull them here: "

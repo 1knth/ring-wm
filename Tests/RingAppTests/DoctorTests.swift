@@ -18,7 +18,7 @@ private func baseSnapshot(
         accessibilityLevel: .allApps,
         eventTapRunning: true,
         secureInput: false,
-        hideMethod: "stage",
+        hideMethod: "space",
         pausedForPermission: false
     ),
     runningPIDWithoutIPC: pid_t? = nil,
@@ -70,6 +70,8 @@ private func runDoctor(_ snapshot: Doctor.Snapshot) -> (code: Int32, lines: [Str
         #expect(result.lines.contains("ok    ring 0.4 (arm64) on macOS 15.7.7 (24G720)"))
         #expect(result.lines.contains("ok    Accessibility is granted to ring"))
         #expect(result.lines.contains("ok    key bindings: event tap is active"))
+        #expect(result.lines.contains("ok    Spaces: hidden windows move to a Space (hide_method space)"))
+        #expect(!result.lines.contains { $0.contains("cannot be slid") })
         #expect(result.lines.contains("ok    corner radii: using 12 pt fallback (macOS 15)"))
         #expect(result.lines.contains("ok    displays: 1 connected (Built-in 1440x900 (visible 1440x875, 1 desktop))"))
         #expect(!result.lines.contains { $0.contains("not found in SkyLight:") })
@@ -155,7 +157,7 @@ private func runDoctor(_ snapshot: Doctor.Snapshot) -> (code: Int32, lines: [Str
             accessibilityLevel: .allApps,
             eventTapRunning: false,
             secureInput: false,
-            hideMethod: "stage",
+            hideMethod: "space",
             pausedForPermission: false
         )
         let result = runDoctor(baseSnapshot(running: running))
@@ -204,6 +206,32 @@ private func runDoctor(_ snapshot: Doctor.Snapshot) -> (code: Int32, lines: [Str
         #expect(spaceResult.code == 0)
         #expect(spaceResult.lines.contains("ok    Spaces: hidden windows move to a Space (hide_method space)"))
         #expect(!spaceResult.lines.contains("note  \(WindowManager.severalDesktopsNote)"))
+    }
+
+    @Test func hideMethodAutoDefaultsToSpaceAndStageIsOptIn() {
+        let autoResult = runDoctor(baseSnapshot(configuredHideMethod: .auto))
+        #expect(autoResult.code == 0)
+        #expect(autoResult.lines.contains("ok    Spaces: hidden windows move to a Space (hide_method space)"))
+        #expect(!autoResult.lines.contains { $0.contains("hide_method stage") })
+
+        let stageResult = runDoctor(baseSnapshot(configuredHideMethod: .stage))
+        #expect(stageResult.code == 0)
+        #expect(stageResult.lines.contains("ok    Spaces: every workspace can have a Space of its own and a switch slides two Spaces (hide_method stage)"))
+
+        let noStages = Doctor.Capabilities(stages: false)
+        let stageFallback = runDoctor(baseSnapshot(configuredHideMethod: .stage, capabilities: noStages))
+        #expect(stageFallback.code == 0)
+        #expect(stageFallback.lines.contains("ok    Spaces: hidden windows move to a Space (hide_method space)"))
+        #expect(stageFallback.lines.contains { $0.hasPrefix("note  Spaces: a Space cannot be slid") })
+
+        let autoNoStages = runDoctor(baseSnapshot(configuredHideMethod: .auto, capabilities: noStages))
+        #expect(autoNoStages.code == 0)
+        #expect(autoNoStages.lines.contains("ok    Spaces: hidden windows move to a Space (hide_method space)"))
+        #expect(!autoNoStages.lines.contains { $0.contains("cannot be slid") })
+
+        let cornerResult = runDoctor(baseSnapshot(configuredHideMethod: .corner))
+        #expect(cornerResult.code == 0)
+        #expect(cornerResult.lines.contains("ok    Spaces: corner parking configured (hide_method corner)"))
     }
 
     @Test func macOS27_0To27_2ReportsDeviceControlNameAndMissingCornerRadiiSymbol() {

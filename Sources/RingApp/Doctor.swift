@@ -172,7 +172,7 @@ enum Doctor {
         }
 
         let canUseStages = found.spaces && found.bridgedMove && found.spaceCreate && found.stages
-            && (snapshot.configuredHideMethod == .auto || snapshot.configuredHideMethod == .stage)
+            && snapshot.configuredHideMethod == .stage
         let canUseSpaces = found.spaces && found.bridgedMove
             && (found.spaceCreate || snapshot.configuredHideMethod == .space)
         let parksHiddenWindows = !canUseSpaces || snapshot.configuredHideMethod == .corner
@@ -183,7 +183,7 @@ enum Doctor {
             line(.ok, "Spaces: every workspace can have a Space of its own and a switch slides two Spaces (hide_method stage)")
         } else if canUseSpaces {
             line(.ok, "Spaces: hidden windows move to a Space (hide_method space)")
-            if !found.stages, snapshot.configuredHideMethod == .auto {
+            if !found.stages, snapshot.configuredHideMethod == .stage {
                 line(.note, "Spaces: a Space cannot be slid or made current on this macOS, so a workspace switch moves its windows one by one")
             }
         } else if snapshot.grantsPerApp {

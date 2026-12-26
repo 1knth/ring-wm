@@ -91,8 +91,8 @@ workspace_scope output
 start_at_login yes
 
 # How hidden workspaces are taken off screen:
-#   auto   - per-workspace native Spaces ("stages"), falling back to space, then corner
-#   stage  - per-workspace native Spaces
+#   auto   - `space` on macOS 15–27.2 (avoids menu bar tint/flicker), falling back to `corner` on macOS 27.3+
+#   stage  - opt-in per-workspace native Spaces ("stages") for faster multi-window switches (may tint/flicker the menu bar)
 #   space  - one hidden Space for all inactive workspaces
 #   corner - park hidden windows at a screen corner (no private Space APIs)
 # On macOS 27.3 and later every method parks at the corner; see "macOS 27.3 and later" below.

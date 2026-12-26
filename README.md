@@ -4,12 +4,12 @@ A fast, i3-compatible tiling window manager for macOS 15+ that works with System
 
 > **Note:** macOS 26 and 27 support has not been tested on a real Mac yet. Issues and PRs are appreciated.
 
-`ring` speaks i3's config language and IPC protocol, places each workspace on its own native macOS Space ("stage") for sub-frame workspace switching (up to macOS 27.2), ships a pure-C `ring-msg` client for ~2 ms bar and script queries, and includes a live menu bar border customizer.
+`ring` speaks i3's config language and IPC protocol, hides inactive workspaces on a native macOS Space by default (with opt-in per-workspace `stage` Spaces for sub-frame multi-window switching up to macOS 27.2), ships a pure-C `ring-msg` client for ~2 ms bar and script queries, and includes a live menu bar border customizer.
 
 ## Highlights
 
 - **i3 config and IPC**: familiar `bindsym`, `mode`, `for_window`, `assign`, `scratchpad`, `gaps`, `smart_borders`, `i3-ipc` socket (`$RINGSOCK` / `$I3SOCK`), and event hooks.
-- **Instant workspace switching**: per-workspace native Spaces slide in one WindowServer call regardless of window count, keeping System Integrity Protection enabled. macOS 27.3 blocks this, so there `ring` [parks hidden windows at the screen corner](docs/usage.md#macos-273-and-later) instead.
+- **Fast workspace switching**: moves hidden workspaces to a native macOS Space by default (`hide_method auto` defaults to `space` to avoid menu bar tint/flicker), with opt-in `hide_method stage` for single-call per-workspace Space sliding regardless of window count, all with System Integrity Protection enabled. macOS 27.3 blocks private Space operations, so there `ring` [parks hidden windows at the screen corner](docs/usage.md#macos-273-and-later) instead.
 - **Fast scripting & bars**: `ring-msg` is written in plain C with no Swift or AppKit startup overhead (~2 ms end-to-end CLI round-trip).
 - **Live border customization**: adjust border style, width, floating rules, edge rules, and colors from the menu bar with instant preview and lossless config patching.
 - **Session persistence**: restarting `ring` (`ring restart` or `ring --replace`) restores your tiling tree, workspaces, and parked windows in place.
@@ -33,7 +33,7 @@ Measured on an **Apple M2 MacBook Air (macOS 15.7.7)** against upstream Dinky `0
 | **150-window state JSON dump** (`Release -O`) | **0.19 ms** | 3.06 ms† | 1.20 ms† | **16.3×** vs dinky/main · **6.4×** vs AeroSpace |
 
 - **60 Hz frame budget**: a single display refresh is `16.7 ms` (`8.3 ms` at 120 Hz). `ring` completes 2-window and 6-window workspace switches inside a single frame.
-- **Measurement notes**: CLI query (`1.97 ms` median over 40 runs; full `get_tree` is `2.13 ms`), idle memory (`11.97 MB` footprint / `7.27 MB` RSS, `0.00/s` package-idle wakeups), and the 150-window `Release -O` microbenchmark (`188.3 µs`) were measured live on installed `ring` (`5c7fb2f`). \*Live desktop window timings come from the M2 `stages-2` `wmbench` capture taken before PR #2 slimmed `ring`'s AX open/close paths, so current `main` is at least as fast on switches and faster on open/close. †150-window microbenchmark baselines use `dinky/main` (`5dfcaca`) and AeroSpace `v0.19.2-Beta` compiled in `Release -O` on Swift 6.1.2.
+- **Measurement notes**: CLI query (`1.97 ms` median over 40 runs; full `get_tree` is `2.13 ms`), idle memory (`11.97 MB` footprint / `7.27 MB` RSS, `0.00/s` package-idle wakeups), and the 150-window `Release -O` microbenchmark (`188.3 µs`) were measured live on installed `ring` (`5c7fb2f`). \*Live desktop window timings come from the M2 `stages-2` `wmbench` capture (`hide_method stage`) taken before PR #2 slimmed `ring`'s AX open/close paths, so current `main` is at least as fast on switches and faster on open/close. †150-window microbenchmark baselines use `dinky/main` (`5dfcaca`) and AeroSpace `v0.19.2-Beta` compiled in `Release -O` on Swift 6.1.2.
 
 ## Getting Started
 
