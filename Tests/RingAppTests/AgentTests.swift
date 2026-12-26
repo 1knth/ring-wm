@@ -649,39 +649,101 @@ private func listed(_ h: Harness, _ window: UInt32) -> (workspace: String?, visi
     h.expectSound()
 }
 
-@Test func stoppingRecordingMidGlideCancelsCleanlyWithoutLateClicksOrStuckButtons() {
+@Test func stoppingRecordingMidGlideCancelsCleanlyWithoutLateClicksOrStuckButtons() throws {
     let (h, _, pid) = agentDesktop()
     let w = h.desktop.open(pid, "calc", inBackground: true)
     h.wait(0.5)
 
-    #expect(h.run("[id=\(w)] agent record /tmp/cancel.mov"))
+    #expect(h.run("[id=\(w)] agent record /tmp/chained-stop.mov"))
 
-    var clickReply: [[String: Any]]?
-    h.engine.run("[id=\(w)] agent click 240 200") { clickReply = $0 }
+    let stopTarget = CGPoint(x: 240, y: 200)
+    var chainedStopReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent click 240 200, agent record stop") { chainedStopReply = $0 }
     h.settle()
     h.wait(0.05)
-    #expect(clickReply == nil)
+    #expect(chainedStopReply == nil)
+    #expect(h.desktop.recording[w] != nil)
 
-    var stopReply: [[String: Any]]?
-    h.engine.run("[id=\(w)] agent record stop") { stopReply = $0 }
+    h.wait(0.8)
+    #expect(chainedStopReply?.map { $0["success"] as? Bool } == [true, true])
+    #expect(h.desktop.recording[w] == nil)
+    let stopClickDownIdx = try #require(h.desktop.posted.lastIndex { $0.input == .mouseDown(stopTarget, right: false, count: 1) })
+    let stopClickUpIdx = try #require(h.desktop.posted.lastIndex { $0.input == .mouseUp(stopTarget, right: false, count: 1) })
+    let stoppedTime = try #require(h.desktop.recordingStoppedTimes.last { $0.window == w }?.time)
+    #expect(stopClickDownIdx < stopClickUpIdx)
+    #expect(h.desktop.postedTimes[stopClickUpIdx] <= stoppedTime)
+
+    #expect(h.run("[id=\(w)] agent record /tmp/chained-shot.mov"))
+    let shotTarget = CGPoint(x: 260, y: 220)
+    var chainedShotReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent click 260 220, agent shot /tmp/after.png") { chainedShotReply = $0 }
     h.settle()
-    #expect(clickReply?.first?["success"] as? Bool == true)
+    h.wait(0.05)
+    #expect(chainedShotReply == nil)
+    #expect(h.desktop.captured.isEmpty)
 
+    h.wait(0.8)
+    #expect(chainedShotReply?.map { $0["success"] as? Bool } == [true, true])
+    #expect(h.desktop.captured.map(\.path) == ["/tmp/after.png"])
+    let shotClickDownIdx = try #require(h.desktop.posted.lastIndex { $0.input == .mouseDown(shotTarget, right: false, count: 1) })
+    let shotClickUpIdx = try #require(h.desktop.posted.lastIndex { $0.input == .mouseUp(shotTarget, right: false, count: 1) })
+    let shotTime = try #require(h.desktop.capturedTimes.last)
+    #expect(shotClickDownIdx < shotClickUpIdx)
+    #expect(shotTime >= h.desktop.postedTimes[shotClickUpIdx])
+    #expect(h.run("[id=\(w)] agent record stop"))
+
+    #expect(h.run("[id=\(w)] agent record /tmp/unexpected-end.mov"))
+    let beforeUnexpected = h.desktop.posted.count
+    var unexpectedReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent click 240 200, agent type hello") { unexpectedReply = $0 }
+    h.settle()
+    h.wait(0.05)
+    #expect(unexpectedReply == nil)
+
+    h.desktop.endRecordingUnexpectedly(w)
     h.wait(0.5)
-    #expect(stopReply?.first?["success"] as? Bool == true)
-    #expect(!h.desktop.posted.contains { if case .mouseDown = $0.input { true } else { false } })
+    #expect(unexpectedReply?.map { $0["success"] as? Bool } == [false, false])
+    #expect(unexpectedReply?.compactMap { $0["error"] as? String } == [
+        "recording ended before action could be sent",
+        "recording ended before action could be sent",
+    ])
+    let afterUnexpected = h.desktop.posted.dropFirst(beforeUnexpected)
+    #expect(!afterUnexpected.contains { if case .mouseDown = $0.input { true } else { false } })
+    #expect(!afterUnexpected.contains { $0.input == .text("hello") })
 
-    #expect(h.run("[id=\(w)] agent record /tmp/cancel-drag.mov"))
+    #expect(h.run("[id=\(w)] agent record /tmp/unexpected-after-click.mov"))
+    let afterClickTarget = CGPoint(x: 240, y: 200)
+    var settledClickReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent click 240 200, agent type late") { settledClickReply = $0 }
+    h.settle()
+    let postedBeforeSettle = h.desktop.posted.count
+    var step = 0
+    while !h.desktop.posted.dropFirst(postedBeforeSettle).contains(where: { $0.input == .mouseUp(afterClickTarget, right: false, count: 1) }),
+          step < 40 {
+        h.wait(0.01)
+        step += 1
+    }
+    #expect(settledClickReply == nil)
+    h.desktop.endRecordingUnexpectedly(w)
+    h.wait(0.2)
+    #expect(settledClickReply?.map { $0["success"] as? Bool } == [true, false])
+    #expect(settledClickReply?.last?["error"] as? String == "recording ended before action could be sent")
+    #expect(!h.desktop.posted.contains { $0.input == .text("late") })
+
+    #expect(h.run("[id=\(w)] agent record /tmp/unexpected-drag.mov"))
+    let beforeDrag = h.desktop.posted.count
     var dragReply: [[String: Any]]?
     h.engine.run("[id=\(w)] agent drag 100 100 500 100") { dragReply = $0 }
     h.settle()
     h.wait(0.26)
     #expect(dragReply == nil)
-    #expect(h.desktop.posted.contains { $0.input == .mouseDown(CGPoint(x: 100, y: 100), right: false, count: 1) })
+    #expect(h.desktop.posted.dropFirst(beforeDrag).contains { $0.input == .mouseDown(CGPoint(x: 100, y: 100), right: false, count: 1) })
 
-    #expect(h.run("[id=\(w)] agent record stop"))
-    #expect(dragReply?.first?["success"] as? Bool == true)
-    #expect(h.desktop.posted.contains { if case .mouseUp = $0.input { true } else { false } })
+    h.desktop.endRecordingUnexpectedly(w)
+    h.wait(0.2)
+    #expect(dragReply?.first?["success"] as? Bool == false)
+    #expect(dragReply?.first?["error"] as? String == "recording ended before action could be sent")
+    #expect(h.desktop.posted.dropFirst(beforeDrag).contains { if case .mouseUp = $0.input { true } else { false } })
     h.expectSound()
 }
 
@@ -722,7 +784,8 @@ private func listed(_ h: Harness, _ window: UInt32) -> (workspace: String?, visi
     #expect(vanishReply == nil)
     h.desktop.close(w)
     h.wait(0.1)
-    #expect(vanishReply?.first?["success"] as? Bool == true)
+    #expect(vanishReply?.first?["success"] as? Bool == false)
+    #expect(vanishReply?.first?["error"] as? String == "recording ended before action could be sent")
     h.expectSound()
 }
 
@@ -954,6 +1017,16 @@ private func listed(_ h: Harness, _ window: UInt32) -> (workspace: String?, visi
     #expect(afterQuit.map { $0["recording"] as? Bool } == [false, false])
     #expect(afterQuit.map { $0["visible"] as? Bool } == [false, true])
 
+    #expect(h.run("[id=\(wAlpha1)] move container to workspace 1; workspace 1"))
+    h.wait(0.5)
+    let movedToVisible = try sessions()
+    #expect(movedToVisible.map { $0["visible"] as? Bool } == [false, true])
+
+    #expect(h.run("[id=\(wAlpha1)] move container to workspace agent-alpha"))
+    h.wait(0.5)
+    let hiddenAgain = try sessions()
+    #expect(hiddenAgain.map { $0["visible"] as? Bool } == [false, false])
+
     let saved = try h.saved()
     h.wm.stop()
     let next = Harness(continuing: h, config: plain)
@@ -966,5 +1039,35 @@ private func listed(_ h: Harness, _ window: UInt32) -> (workspace: String?, visi
     let wAlpha3 = next.desktop.open(pidAlpha1, "calc-after-restart", inBackground: true)
     next.wait(0.5)
     #expect(next.con(wAlpha3).workspace?.name == "agent-alpha")
+    next.expectSound()
+}
+
+@Test func legacySavedStateWithoutAgentSlotsDecodesAsDefaultAgentWorkspace() throws {
+    let (h, _, pid) = agentDesktop()
+    let w = h.desktop.open(pid, "calc", inBackground: true)
+    h.wait(0.5)
+
+    let encoded = try h.saved()
+    var object = try #require(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+    object.removeValue(forKey: "agentSlots")
+    let legacyData = try JSONSerialization.data(withJSONObject: object)
+
+    let decoded = try JSONDecoder().decode(SavedState.self, from: legacyData)
+    #expect(decoded.agentSlots == nil)
+    #expect(decoded.agents[pid] != nil)
+
+    h.wm.stop()
+    let next = Harness(continuing: h, config: plain)
+    let desktop = try decoded.desktop(settings: next.tree.settings)
+    #expect(desktop.agentSlots.isEmpty)
+    next.wm.start(restored: desktop)
+    next.wait(0.5)
+
+    #expect(next.wm.agents[pid]?.slot == nil)
+    #expect(next.wm.agents[pid]?.workspace == "agent")
+    #expect(next.con(w).workspace?.name == "agent")
+    let second = next.desktop.open(pid, "calc-2", inBackground: true)
+    next.wait(0.5)
+    #expect(next.con(second).workspace?.name == "agent")
     next.expectSound()
 }

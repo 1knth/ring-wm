@@ -396,6 +396,7 @@ final class Updater {
             try? FileManager.default.removeItem(at: staged.tempDir)
         }
 
+        let wasRunning = hasOtherRunningRing()
         if !stopRunningRingIfPresent() {
             FileHandle.standardError.write(Data("ring update: could not stop the running ring; quit it first and retry\n".utf8))
             return 1
@@ -415,6 +416,9 @@ final class Updater {
                 throw error
             }
         } catch {
+            if wasRunning, fm.fileExists(atPath: targetApp.path) {
+                _ = runProcess("/usr/bin/open", ["-n", targetApp.path])
+            }
             FileHandle.standardError.write(Data("ring update: \(error.localizedDescription)\n".utf8))
             return 1
         }
@@ -606,14 +610,18 @@ final class Updater {
             if [ -e "$target" ]; then
               if ! mv "$target" "$backup"; then
                 cleanup
+                /usr/bin/open -n "$target"
                 exit 1
               fi
             fi
             if ! mv "$staged" "$target"; then
               if [ -e "$backup" ]; then
                 mv "$backup" "$target" || exit 1
+                cleanup
+                /usr/bin/open -n "$target"
+              else
+                cleanup
               fi
-              cleanup
               exit 1
             fi
             cleanup

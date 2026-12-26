@@ -223,3 +223,43 @@ private let noSpaceCapabilities = ServerCapabilities(
     #expect(h.desktop.log.contains("raise \(a1)"))
     h.expectSound()
 }
+
+@Test func accordionClickPeekingWindowWhileFocusCheckScheduledRaisesClickedWindowAndSiblings() throws {
+    let h = Harness(config: accordionPlain)
+    let appA = h.desktop.launch("Safari")
+    let appB1 = h.desktop.launch("Terminal")
+    let appB2 = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(appA, "a")
+    let b1 = h.desktop.open(appB1, "b1")
+    h.start()
+
+    h.run("layout accordion")
+    h.run("split v")
+    let b2 = h.desktop.open(appB2, "b2")
+    h.wait(0.5)
+    h.run("focus left")
+    h.wait(0.5)
+    #expect(h.dump == "A{>1:H[A[a* V[b1 b2]]]}")
+    #expect(h.wm.raisedAbove?.window == a)
+    #expect(h.desktop.onScreen().first == a)
+
+    h.desktop.clearLog()
+    h.desktop.click(b1)
+    h.wm.observedFocusFromEvent(front: appB1, window: b1)
+    h.wm.scheduleFocusCheck()
+    #expect(h.wm.focusCheckScheduled)
+    h.wm.commitIfNeeded()
+    #expect(h.wm.raisedAbove?.window == a)
+    #expect(!h.desktop.log.contains("raise \(b2)"))
+    #expect(!h.desktop.log.contains("raise \(b1)"))
+
+    h.wait(0.5)
+    #expect(h.tree.focused.window?.id == b1)
+    #expect(h.wm.raisedAbove?.window == b1)
+    #expect(h.wm.raisedAbove?.siblings == [b2])
+    #expect(h.desktop.onScreen() == [b1, b2, a])
+    let b2Raise = try #require(h.desktop.log.firstIndex(of: "raise \(b2)"))
+    let b1Raise = try #require(h.desktop.log.lastIndex(of: "raise \(b1)"))
+    #expect(b2Raise < b1Raise)
+    h.expectSound()
+}

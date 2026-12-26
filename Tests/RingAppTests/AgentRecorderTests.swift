@@ -190,3 +190,39 @@ import Testing
     #expect(!hasInkNear(x: 100, y: 50))
     #expect(!hasInkNear(x: 200, y: 100))
 }
+
+@Test func frameClockReflectsElapsedWallClockTimeAndStaysStrictlyMonotonic() {
+    var clock = AgentFrameClock()
+    #expect(!clock.hasWrittenFrames)
+    #expect(clock.startTime == nil)
+    #expect(clock.lastWrittenFrameIndex == -1)
+
+    let first = clock.nextFrameIndex(at: 100.0)
+    #expect(first == 0)
+    #expect(!clock.hasWrittenFrames)
+
+    clock.recordFrame(first, at: 100.0)
+    #expect(clock.hasWrittenFrames)
+    #expect(clock.startTime == 100.0)
+    #expect(clock.lastWrittenFrameIndex == 0)
+
+    let second = clock.nextFrameIndex(at: 100.0 + 1.0 / 60.0)
+    #expect(second == 1)
+    clock.recordFrame(second, at: 100.0 + 1.0 / 60.0)
+
+    let afterDrop = clock.nextFrameIndex(at: 100.0 + 0.1)
+    #expect(afterDrop == 6)
+    clock.recordFrame(afterDrop, at: 100.0 + 0.1)
+
+    let afterHalfSecond = clock.nextFrameIndex(at: 100.0 + 0.5)
+    #expect(afterHalfSecond == 30)
+    clock.recordFrame(afterHalfSecond, at: 100.0 + 0.5)
+
+    let earlyJitter = clock.nextFrameIndex(at: 100.0 + 0.505)
+    #expect(earlyJitter == 31)
+    clock.recordFrame(earlyJitter, at: 100.0 + 0.505)
+
+    let sameInstant = clock.nextFrameIndex(at: 100.0 + 0.505)
+    #expect(sameInstant == 32)
+    clock.recordFrame(sameInstant, at: 100.0 + 0.505)
+}

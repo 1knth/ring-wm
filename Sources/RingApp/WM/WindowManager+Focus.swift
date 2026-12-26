@@ -391,10 +391,13 @@ extension WindowManager {
             }
             if agrees {
                 focusSettled()
-                if case .visible(let window) = focus, raisedAbove == nil,
-                   let render = lastRender, let placement = render.placement(of: window),
-                   !overlapGroup(for: window, placement: placement, in: render).peers.isEmpty {
-                    scheduleCommit()
+                if case .visible(let window) = focus,
+                   let render = lastRender, let placement = render.placement(of: window) {
+                    let group = overlapGroup(for: window, placement: placement, in: render)
+                    if !group.peers.isEmpty,
+                       raisedAbove?.window != window || raisedAbove?.siblings != group.siblings || raisedAbove?.peers != group.peers {
+                        scheduleCommit()
+                    }
                 }
             }
         case .wait:

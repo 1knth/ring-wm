@@ -131,6 +131,8 @@ final class FakeDesktop {
     fileprivate(set) var posted: [(window: UInt32, input: AgentInput)] = []
     fileprivate(set) var postedTimes: [TimeInterval] = []
     fileprivate(set) var captured: [(window: UInt32, path: String, native: Bool)] = []
+    fileprivate(set) var capturedTimes: [TimeInterval] = []
+    fileprivate(set) var recordingStoppedTimes: [(window: UInt32, time: TimeInterval)] = []
     /// The windows being recorded, and the files.
     fileprivate(set) var recording: [UInt32: String] = [:]
     fileprivate(set) var recordingCursor: Set<UInt32> = []
@@ -918,6 +920,7 @@ final class FakeWindowServer: WindowServer {
     func capture(_ window: UInt32, to path: String, native: Bool, completion: @escaping (String?) -> Void) {
         guard desktop.mayCapture else { return completion("ring may not record the screen") }
         desktop.captured.append((window, path, native))
+        desktop.capturedTimes.append(desktop.scheduler.now)
         // The picture takes a moment, as the real one does.
         desktop.scheduler.after(0.1) { completion(nil) }
     }
@@ -936,6 +939,7 @@ final class FakeWindowServer: WindowServer {
             return completion("window \(window) is not being recorded")
         }
         desktop.recordingCursor.remove(window)
+        desktop.recordingStoppedTimes.append((window, desktop.scheduler.now))
         let onEnded = desktop.recordingEnded.removeValue(forKey: window)
         // Closing the file takes a moment, as the real one does.
         desktop.scheduler.after(0.1) {

@@ -60,6 +60,10 @@ extension WindowManager {
         slot.map { "\(agentWorkspace)-\($0)" } ?? agentWorkspace
     }
 
+    static func isAgentWorkspace(_ name: String) -> Bool {
+        name == agentWorkspace || name.hasPrefix("\(agentWorkspace)-")
+    }
+
     func adoptAgent(_ pid: Int32, slot: String? = nil) -> Bool {
         guard let startedAt = processStart(pid) else { return false }
         agents[pid] = AgentApp(startedAt: startedAt, slot: slot)
@@ -85,9 +89,11 @@ extension WindowManager {
         }
         return ordered.map { workspace, entry in
             let pids = entry.pids.sorted()
-            let windowIDs = pids.flatMap { server.windows(of: $0).keys }.sorted()
+            let windows = pids.flatMap { server.windows(of: $0) }
+            let windowIDs = windows.map(\.key).sorted()
             let recording = windowIDs.contains { server.isRecording($0) }
-            let visible = tree.existingWorkspace(named: workspace).map { tree.isVisible(workspace: $0) } ?? false
+            let workspaceVisible = tree.existingWorkspace(named: workspace).map { tree.isVisible(workspace: $0) } ?? false
+            let visible = workspaceVisible || windows.contains { isInSight($0.key, $0.value) }
             return AgentSession(
                 slot: entry.slot,
                 workspace: workspace,

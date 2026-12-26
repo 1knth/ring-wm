@@ -197,8 +197,6 @@ public enum DebuglogArgument: String, Sendable, Equatable, CaseIterable {
     case toggle, on, off
 }
 
-/// `agent ...`: what an AI agent asks of a window of an app it started. Not i3's. Points are whole points from
-/// the top left of the window's frame, title bar included: the pixels of `agent shot`.
 public enum AgentWindowsFilter: Sendable, Equatable {
     case all
     case pid(Int)

@@ -204,6 +204,7 @@ import Testing
         #expect(args[1].contains("\"$lsreg\" -u \"$staged\""))
         #expect(args[1].contains("\"$lsreg\" -u \"$backup\""))
         #expect(args[1].contains("cleanup()"))
+        #expect(args[1].components(separatedBy: #"/usr/bin/open -n "$target""#).count == 4)
         #expect(args[3] == "1234")
         #expect(args[4] == target.path)
         #expect(args[5] == staged.path)

@@ -153,7 +153,9 @@ final class StatusItem: NSObject, NSMenuDelegate {
             return Presentation(image: image, attributedTitle: title)
         }
 
-        let shown = state.workspaces.filter { $0.output == state.focusedOutput }
+        let shown = state.workspaces.filter {
+            $0.output == state.focusedOutput && ($0.isVisible || $0.isFocused || !WindowManager.isAgentWorkspace($0.name))
+        }
         let active = shown.first(where: \.isFocused) ?? shown.first(where: \.isVisible)
         let image: NSImage?
 

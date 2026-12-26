@@ -233,6 +233,26 @@ enum AgentCursorRenderer {
     }
 }
 
+struct AgentFrameClock: Equatable {
+    static let timescale: Int32 = 60
+
+    private(set) var startTime: CFTimeInterval?
+    private(set) var lastWrittenFrameIndex: Int64 = -1
+
+    var hasWrittenFrames: Bool { lastWrittenFrameIndex >= 0 }
+
+    func nextFrameIndex(at now: CFTimeInterval) -> Int64 {
+        guard let startTime else { return 0 }
+        let target = Int64(((now - startTime) * Double(Self.timescale)).rounded())
+        return max(lastWrittenFrameIndex + 1, target)
+    }
+
+    mutating func recordFrame(_ index: Int64, at now: CFTimeInterval) {
+        if startTime == nil { startTime = now }
+        lastWrittenFrameIndex = index
+    }
+}
+
 final class AgentRecorder: NSObject, SCStreamDelegate, SCStreamOutput {
     private enum State {
         case starting
@@ -276,11 +296,11 @@ final class AgentRecorder: NSObject, SCStreamDelegate, SCStreamOutput {
     private var streamStarted = false
     private var latestFrame: CapturedFrame?
     private var cursorState = AgentCursorVisualState()
-    private var frameIndex: Int64 = 0
+    private var frameClock = AgentFrameClock()
     private var frameTimer: DispatchSourceTimer?
     private var fallbackTimer: DispatchSourceTimer?
     private var startCompletion: ((String?) -> Void)?
-    private var stopCompletion: ((String?) -> Void)?
+    private var stopCompletions: [(String?) -> Void] = []
     private var onEnded: ((String?) -> Void)?
     private var didSignalClosed = false
 
@@ -394,12 +414,15 @@ final class AgentRecorder: NSObject, SCStreamDelegate, SCStreamOutput {
 
     func stop(completion: @escaping (String?) -> Void) {
         queue.async {
-            guard self.state == .running else {
+            switch self.state {
+            case .running:
+                self.stopCompletions.append(completion)
+                self.finishOnQueue(error: nil)
+            case .stopping:
+                self.stopCompletions.append(completion)
+            case .starting, .finished:
                 DispatchQueue.main.async { completion("window is not being recorded") }
-                return
             }
-            self.stopCompletion = completion
-            self.finishOnQueue(error: nil)
         }
     }
 
@@ -411,6 +434,7 @@ final class AgentRecorder: NSObject, SCStreamDelegate, SCStreamOutput {
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard state == .starting || state == .running else { return }
         guard type == .screen, CMSampleBufferIsValid(sampleBuffer) else { return }
         let attachment = (CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first
         if let rawStatus = attachment?[.status] as? Int,
@@ -528,16 +552,18 @@ final class AgentRecorder: NSObject, SCStreamDelegate, SCStreamOutput {
         var buffer: CVPixelBuffer?
         guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) == kCVReturnSuccess,
               let destination = buffer else { return }
-        guard copyFrame(frame, into: destination) else { return }
-        let presentationTime = CMTime(value: frameIndex, timescale: 60)
+        let now = ProcessInfo.processInfo.systemUptime
+        guard copyFrame(frame, into: destination, now: now) else { return }
+        let nextIndex = frameClock.nextFrameIndex(at: now)
+        let presentationTime = CMTime(value: nextIndex, timescale: AgentFrameClock.timescale)
         if adaptor.append(destination, withPresentationTime: presentationTime) {
-            frameIndex += 1
+            frameClock.recordFrame(nextIndex, at: now)
         } else if writer.status == .failed {
             finishOnQueue(error: writer.error?.localizedDescription ?? "recording failed")
         }
     }
 
-    private func copyFrame(_ frame: CapturedFrame, into destination: CVPixelBuffer) -> Bool {
+    private func copyFrame(_ frame: CapturedFrame, into destination: CVPixelBuffer, now: CFTimeInterval) -> Bool {
         CVPixelBufferLockBaseAddress(destination, [])
         defer { CVPixelBufferUnlockBaseAddress(destination, []) }
         guard let dstBase = CVPixelBufferGetBaseAddress(destination) else { return false }
@@ -600,7 +626,7 @@ final class AgentRecorder: NSObject, SCStreamDelegate, SCStreamOutput {
                                      contentOrigin: drawOrigin,
                                      scale: drawScale,
                                      state: cursorState,
-                                     now: ProcessInfo.processInfo.systemUptime)
+                                     now: now)
         }
         return true
     }
@@ -616,10 +642,10 @@ final class AgentRecorder: NSObject, SCStreamDelegate, SCStreamOutput {
         stream = nil
 
         let finalizeWriter = {
-            if self.frameIndex == 0 {
+            if !self.frameClock.hasWrittenFrames {
                 self.writer.cancelWriting()
                 try? FileManager.default.removeItem(at: self.outputURL)
-                let finalError = error ?? (self.stopCompletion != nil ? "no frames were recorded" : nil)
+                let finalError = error ?? (!self.stopCompletions.isEmpty ? "no frames were recorded" : nil)
                 self.completeFinishOnQueue(error: finalError)
                 return
             }
@@ -652,8 +678,8 @@ final class AgentRecorder: NSObject, SCStreamDelegate, SCStreamOutput {
         latestFrame = nil
         let startReply = startCompletion
         startCompletion = nil
-        let stopReply = stopCompletion
-        stopCompletion = nil
+        let stopReplies = stopCompletions
+        stopCompletions.removeAll()
         let ended = onEnded
         onEnded = nil
         if !didSignalClosed {
@@ -663,7 +689,7 @@ final class AgentRecorder: NSObject, SCStreamDelegate, SCStreamOutput {
         DispatchQueue.main.async {
             ended?(error)
             startReply?(error)
-            stopReply?(error)
+            for reply in stopReplies { reply(error) }
         }
     }
 }

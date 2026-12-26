@@ -575,3 +575,60 @@ private func alpha(in bitmap: NSBitmapImageRep, at point: NSPoint) -> CGFloat {
         "move workspace to output 1",
     ])
 }
+
+@MainActor
+@Test func statusPresentationOmitsHiddenAgentWorkspacesFromTitleWhileKeepingMenuItems() throws {
+    let suite = "ring.tests.status-agent-workspaces.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+
+    var state = StatusSnapshot(
+        runState: .running,
+        workspaces: [
+            .init(name: "1", output: "Main", isVisible: true, isFocused: true, isUrgent: false),
+            .init(name: "2", output: "Main", isVisible: false, isFocused: false, isUrgent: false),
+            .init(name: "agent", output: "Main", isVisible: false, isFocused: false, isUrgent: false),
+            .init(name: "agent-alpha", output: "Main", isVisible: false, isFocused: false, isUrgent: false),
+            .init(name: "agent-beta", output: "Main", isVisible: false, isFocused: false, isUrgent: false),
+        ],
+        focusedOutput: "Main",
+        version: "0.4"
+    )
+
+    let hiddenAll = StatusItem.presentation(for: state, viewMode: .allWorkspaces)
+    #expect(hiddenAll.attributedTitle.string == "1 2")
+
+    let hiddenDots = try #require(StatusItem.presentation(for: state, viewMode: .dots).image)
+    #expect(hiddenDots.size == NSSize(width: 24, height: 16))
+
+    let statusItem = StatusItem(
+        snapshot: { state },
+        run: { _ in },
+        openBorders: { _ in },
+        toggleRunning: {},
+        quit: {},
+        defaults: defaults,
+        attachToStatusBar: false
+    )
+    let menu = NSMenu()
+    statusItem.menuNeedsUpdate(menu)
+    let workspaceTitles = menu.items.map(\.title).filter { $0.hasPrefix("Workspace ") }
+    #expect(workspaceTitles == [
+        "Workspace 1",
+        "Workspace 2",
+        "Workspace agent",
+        "Workspace agent-alpha",
+        "Workspace agent-beta",
+    ])
+
+    state.workspaces[0].isVisible = false
+    state.workspaces[0].isFocused = false
+    state.workspaces[3].isVisible = true
+    state.workspaces[3].isFocused = true
+
+    let focusedAll = StatusItem.presentation(for: state, viewMode: .allWorkspaces)
+    #expect(focusedAll.attributedTitle.string == "1 2 agent-alpha")
+
+    let focusedActive = StatusItem.presentation(for: state, viewMode: .activeWorkspace)
+    #expect(focusedActive.attributedTitle.string == "agent-alpha")
+}

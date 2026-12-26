@@ -14,7 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Per-monitor workspaces (`workspace_scope = "output"`) with canonical 1-based monitor indexing, unplug/replug workspace preservation, and a one-handed `` Alt + ` `` (`mode "monitor"`) leader mode.
 - Built-in GitHub Releases self-updater (`Misc ▸ Check for Updates…` and `ring update [--check]`).
 - Bundled general agent skill (`skills/ring/SKILL.md` inside `ring.app`) and `ring skill [show|install|uninstall]` CLI command.
-- Constant 60 FPS hidden-workspace recording in `agent record` with a smooth synchronized virtual cursor and click ripple (`agent record raw` records at 60 FPS with no virtual cursor and instant pointer actions).
+- Real-time paced 60 FPS hidden-workspace recording in `agent record` with a smooth synchronized virtual cursor and click ripple (`agent record raw` records at up to 60 FPS with no virtual cursor and instant pointer actions).
 - Isolated multi-workspace agent sessions (`agent @<slot> launch`, `agent @<slot> windows`, `agent @<slot> release`, `agent release all`) and top-level session monitoring (`agent sessions`) so concurrent agents run in separate `agent-<slot>` workspaces without colliding.
 - Consent-gated onboarding window with clearer setup pointers and a post-permission Keyboard Shortcuts guide (also reachable directly from `Keyboard Shortcuts…` in the Ring menu bar menu).
 
@@ -24,7 +24,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Symmetric default layout shortcuts (`Alt + ,` accordion / tabbed, `Alt + /` tiled / toggle split, `Alt + Tab` previous workspace).
 - Removed default top-level `Alt + Arrow` and `Alt + Shift + Arrow` focus/move bindings so macOS Option+Arrow word navigation and selection work normally in text fields (`Alt + h/j/k/l` and modal arrow bindings remain).
 - Reorganized menu bar into native zones (`Appearance`, `Misc`, multi-monitor workspace groups and `Monitor` controls, wrapped warnings, and `Restart ring` in the main menu).
-- Redesigned the experimental Window Borders panel (off by default in starter configs, fixed-height `Basic` / `Advanced` tabs, `Enable Borders` toggle, `1–4 pt` chips, 1-click accent presets, `Undo`, `Reset`, `Done`) and removed painted i3 title-bar overlays while preserving full `ring-msg`, i3 IPC, and QuickZsh compatibility.
+- Redesigned the experimental Window Borders panel (off by default in starter configs, fixed-height `Basic` / `Advanced` tabs, `Enable Borders` toggle, `1–4 pt` chips, 1-click accent presets, `Undo`, `Reset`, `Done`) and removed painted i3 title-bar overlays (including `tab_bars` title rows) while preserving full `ring-msg`, i3 IPC, and QuickZsh compatibility.
 
 ### Fixed
 
