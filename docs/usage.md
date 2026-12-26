@@ -35,7 +35,7 @@ Apply edits live:
 
 - **Reload config:** `ring reload` (default `$mod+Shift+c`)
 - **Restart in place (preserves layout):** `ring restart` (default `$mod+Shift+r`)
-- **Menu bar panel:** Window borders are experimental and off by default in the starter config (`default_border none`, `default_floating_border none`). Click the `ring` menu bar icon → **Preferences & Config** → **Borders (Experimental)…** (or set `default_border pixel 2` in your config) to enable and live-edit border styles, widths, floating rules, edge/smart border rules, and colors; changes patch `~/.config/ring/config` in place without disturbing comments or bindings.
+- **Menu bar panel:** Window borders are experimental and off by default in the starter config (`default_border none`, `default_floating_border none`). Click the `ring` menu bar icon → **Appearance** → **Borders (Experimental)…** (or set `default_border pixel 2` in your config) to enable and live-edit border styles, widths, floating rules, edge/smart border rules, and colors; changes patch `~/.config/ring/config` in place without disturbing comments or bindings.
 
 ### Modifiers
 

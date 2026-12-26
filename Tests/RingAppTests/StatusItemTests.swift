@@ -135,8 +135,8 @@ private func alpha(in bitmap: NSBitmapImageRep, at point: NSPoint) -> CGFloat {
 
     let menu = NSMenu()
     statusItem.menuNeedsUpdate(menu)
-    let prefsMenu = try #require(menu.items.first { $0.title == "Preferences & Config" }?.submenu)
-    let viewMenu = try #require(prefsMenu.items.first { $0.title == "Menu Bar" }?.submenu)
+    let appearanceMenu = try #require(menu.items.first { $0.title == "Appearance" }?.submenu)
+    let viewMenu = try #require(appearanceMenu.items.first { $0.title == "Menu Bar" }?.submenu)
     #expect(viewMenu.items.map(\.title) == StatusItem.ViewMode.allCases.map(\.title))
     #expect(viewMenu.items.first { $0.title == "All Workspaces" }?.state == .on)
 
@@ -147,8 +147,8 @@ private func alpha(in bitmap: NSBitmapImageRep, at point: NSPoint) -> CGFloat {
     #expect(statusItem.viewMode == .iconOnly)
 
     statusItem.menuNeedsUpdate(menu)
-    let refreshedPrefsMenu = try #require(menu.items.first { $0.title == "Preferences & Config" }?.submenu)
-    let refreshedViewMenu = try #require(refreshedPrefsMenu.items.first { $0.title == "Menu Bar" }?.submenu)
+    let refreshedAppearanceMenu = try #require(menu.items.first { $0.title == "Appearance" }?.submenu)
+    let refreshedViewMenu = try #require(refreshedAppearanceMenu.items.first { $0.title == "Menu Bar" }?.submenu)
     #expect(refreshedViewMenu.items.first { $0.title == "Icon Only" }?.state == .on)
     #expect(refreshedViewMenu.items.first { $0.title == "All Workspaces" }?.state == .off)
 
@@ -208,14 +208,14 @@ private func alpha(in bitmap: NSBitmapImageRep, at point: NSPoint) -> CGFloat {
         "Workspace 1",
         "Layout",
         "Window",
-        "Preferences & Config",
+        "Appearance",
         "Misc",
         "Pause Tiling",
         "Restart ring",
         "Quit ring",
     ])
 
-    let runningPrefs = try #require(menu.items.first { $0.title == "Preferences & Config" }?.submenu)
+    let runningAppearance = try #require(menu.items.first { $0.title == "Appearance" }?.submenu)
     let layoutMenu = try #require(menu.items.first { $0.title == "Layout" }?.submenu)
     #expect(layoutMenu.items.filter { !$0.isSeparatorItem }.map(\.title) == [
         "Split Horizontally",
@@ -223,14 +223,14 @@ private func alpha(in bitmap: NSBitmapImageRep, at point: NSPoint) -> CGFloat {
         "Tabbed",
         "Toggle Split",
     ])
-    #expect(runningPrefs.items.filter { !$0.isSeparatorItem }.map(\.title) == [
+    #expect(runningAppearance.items.filter { !$0.isSeparatorItem }.map(\.title) == [
         "Borders (Experimental)…",
         "Menu Bar",
         "Open Config",
         "Reload Config",
         "Keyboard Shortcuts…",
     ])
-    let shortcutsItem = try #require(runningPrefs.items.first { $0.title == "Keyboard Shortcuts…" })
+    let shortcutsItem = try #require(runningAppearance.items.first { $0.title == "Keyboard Shortcuts…" })
     #expect(shortcutsItem.isEnabled)
     try trigger(shortcutsItem)
     #expect(shortcutsCalls == 1)
@@ -260,14 +260,14 @@ private func alpha(in bitmap: NSBitmapImageRep, at point: NSPoint) -> CGFloat {
     let stoppingTitles = menu.items.filter { !$0.isSeparatorItem }.map(\.title)
     #expect(stoppingTitles == [
         "Stopping ring…",
-        "Preferences & Config",
+        "Appearance",
         "Misc",
         "Quit ring",
     ])
     let stoppingItem = try #require(menu.items.first { $0.title == "Stopping ring…" })
     #expect(!stoppingItem.isEnabled)
-    let stoppingPrefs = try #require(menu.items.first { $0.title == "Preferences & Config" }?.submenu)
-    #expect(stoppingPrefs.items.filter { !$0.isSeparatorItem }.map(\.title) == [
+    let stoppingAppearance = try #require(menu.items.first { $0.title == "Appearance" }?.submenu)
+    #expect(stoppingAppearance.items.filter { !$0.isSeparatorItem }.map(\.title) == [
         "Borders (Experimental)…",
         "Menu Bar",
         "Open Config",
@@ -287,12 +287,12 @@ private func alpha(in bitmap: NSBitmapImageRep, at point: NSPoint) -> CGFloat {
     #expect(stoppedTitles == [
         "Another ring is already running",
         "Start ring",
-        "Preferences & Config",
+        "Appearance",
         "Misc",
         "Quit ring",
     ])
-    let stoppedPrefs = try #require(menu.items.first { $0.title == "Preferences & Config" }?.submenu)
-    #expect(stoppedPrefs.items.filter { !$0.isSeparatorItem }.map(\.title) == [
+    let stoppedAppearance = try #require(menu.items.first { $0.title == "Appearance" }?.submenu)
+    #expect(stoppedAppearance.items.filter { !$0.isSeparatorItem }.map(\.title) == [
         "Borders (Experimental)…",
         "Menu Bar",
         "Open Config",
