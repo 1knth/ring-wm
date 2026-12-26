@@ -61,7 +61,7 @@ Your windows now tile themselves. The default modifier is Option (`⌥`):
 | `⌥ 1` to `⌥ 0` | Switch to workspace 1 to 10 |
 | `⌥ ⇧ 1` to `⌥ ⇧ 0` | Send the window to a workspace |
 | `⌥ Tab` | Switch to the previous workspace |
-| `⌥ ,` / `⌥ /` | Tabbed / tiled (toggle split) layout |
+| `⌥ ,` / `⌥ .` / `⌥ /` | Tabbed / toggle accordion–split / tiled (toggle split) layout |
 | `` ⌥ ` `` | Enter monitor leader mode (`1`–`4`, `Tab`, `H/J/K/L`, plus `⇧` to move) |
 | `⌥ F` | Toggle fullscreen |
 | `⌥ ⇧ Space` | Float or tile the window |

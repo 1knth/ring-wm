@@ -25,7 +25,13 @@ extension WindowManager {
         } else {
             let (toHide, deferred) = ringHiddenCandidates(in: result)
             let now = scheduler.now
-            for pid in ringHiddenPIDs.subtracting(toHide).subtracting(deferred).sorted() {
+            let focusedPID = result.focusedWindow.flatMap { records[$0]?.pid }
+            let toUnhide = ringHiddenPIDs.subtracting(toHide).subtracting(deferred).sorted { lhs, rhs in
+                if lhs == focusedPID { return false }
+                if rhs == focusedPID { return true }
+                return lhs < rhs
+            }
+            for pid in toUnhide {
                 ringHiddenPIDs.remove(pid)
                 beginUnhide(pid, at: now)
             }

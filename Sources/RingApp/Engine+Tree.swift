@@ -43,6 +43,7 @@ extension Engine {
             case .default: mode = .default
             case .stacked: mode = .stacked
             case .tabbed: mode = .tabbed
+            case .accordion: mode = .accordion
             case .splitv: mode = .splitv
             case .splith: mode = .splith
             }
@@ -60,6 +61,7 @@ extension Engine {
                     case .split: return .split
                     case .stacked: return .stacked
                     case .tabbed: return .tabbed
+                    case .accordion: return .accordion
                     case .splitv: return .splitv
                     case .splith: return .splith
                     }

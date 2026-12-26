@@ -72,6 +72,7 @@ public struct TreeSettings: Sendable, Equatable {
     /// external bar can show the tabs from the IPC tree.
     public var tabBars = false
     public var showMarks = true
+    public var accordionPadding: Int = 30
 
     public init() {}
 }

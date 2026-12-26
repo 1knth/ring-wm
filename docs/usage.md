@@ -53,6 +53,7 @@ mod = "Alt"
 floating_modifier = "$mod"
 focus_follows_mouse = false
 workspace_scope = "output"
+accordion_padding = 30
 start_at_login = true
 hide_method = "auto"
 
@@ -73,6 +74,7 @@ top = 34
 "$mod+Return" = "exec open -na Terminal"
 "$mod+h" = "focus left"
 "$mod+comma" = "layout tabbed"
+"$mod+period" = "layout toggle accordion split"
 "$mod+slash" = "layout toggle split"
 "$mod+r" = 'mode "resize"'
 
@@ -114,7 +116,7 @@ The default config sets `mod = "Alt"` (or `set $mod Alt` in i3 `config`).
 | `$mod+Shift+h / j / k / l` (or arrows) | Move window left / down / up / right |
 | `$mod+b` / `$mod+v` | Split horizontal / vertical |
 | `$mod+f` | Toggle fullscreen |
-| `$mod+comma` / `$mod+slash` | Tabbed / tiled (toggle split) layout |
+| `$mod+comma` / `$mod+period` / `$mod+slash` | Tabbed / toggle accordion–split / tiled (toggle split) layout |
 | `$mod+Shift+space` | Toggle floating |
 | `$mod+space` | Toggle focus between tiling and floating |
 | `$mod+a` | Focus parent container |
@@ -140,6 +142,10 @@ In addition to standard i3 directives (`bindsym`, `bindcode`, `mode`, `gaps`, `d
 # Output commands (`focus output`, `move container to output`, `move workspace to output`) also accept
 # 1-based monitor indices ordered primary first, then left-to-right, then top-to-bottom.
 workspace_scope output
+
+# Horizontal peeking strip width (in points) for `layout accordion` (and `workspace_layout accordion`).
+# Default is 30; set to 0 to hide peeking neighbors.
+accordion_padding 30
 
 # Start ring automatically at macOS login.
 start_at_login yes

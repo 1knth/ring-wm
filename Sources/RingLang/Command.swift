@@ -13,7 +13,7 @@ public enum SplitMode: String, Sendable, Equatable, CaseIterable {
 
 /// `layout <name>`. `stacking` and `stacked` are the same layout.
 public enum LayoutName: String, Sendable, Equatable, CaseIterable {
-    case `default`, stacked, tabbed, splitv, splith
+    case `default`, stacked, tabbed, accordion, splitv, splith
 
     /// The spelling the user guide uses: `stacking` for stacked.
     public var keyword: String { self == .stacked ? "stacking" : rawValue }
@@ -34,7 +34,7 @@ public enum LayoutToggle: Sendable, Equatable {
 public enum LayoutCycleItem: String, Sendable, Equatable, CaseIterable {
     /// The split layout other than the current one (or the last split layout).
     case split
-    case stacked, tabbed, splitv, splith
+    case stacked, tabbed, accordion, splitv, splith
 
     public var keyword: String { self == .stacked ? "stacking" : rawValue }
 }

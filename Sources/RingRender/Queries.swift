@@ -19,11 +19,15 @@ func isStackedOrTabbed(_ con: Con) -> Bool {
     return layout == .stacked || layout == .tabbed
 }
 
-/// i3's `con_inside_stacked_or_tabbed`: whether any ancestor is a tabbed or stacked container.
-func isInsideStackedOrTabbed(_ con: Con) -> Bool {
+func isGroupedLayout(_ con: Con) -> Bool {
+    let layout = arrangement(of: con)
+    return layout == .stacked || layout == .tabbed || layout == .accordion
+}
+
+func isInsideGroupedLayout(_ con: Con) -> Bool {
     var ancestor = con.parent
     while let current = ancestor {
-        if isStackedOrTabbed(current) { return true }
+        if isGroupedLayout(current) { return true }
         ancestor = current.parent
     }
     return false
@@ -91,14 +95,38 @@ func focusedTilingChild(of con: Con) -> Con? {
     return nodes.first
 }
 
-/// i3's `con_num_visible_children`: the tiling leaves below `con` that no tabbed or stacked ancestor hides.
-/// Floating containers do not count.
-func visibleLeafCount(in con: Con) -> Int {
-    let shown = isStackedOrTabbed(con) ? focusedTilingChild(of: con) : nil
+func focusedTilingChildIndex(of con: Con) -> Int {
+    guard let focused = focusedTilingChild(of: con),
+          let index = con.nodes.firstIndex(where: { $0 === focused }) else { return 0 }
+    return index
+}
+
+func visibleLeafCount(in con: Con, accordionPadding: Int = 0) -> Int {
+    let layout = arrangement(of: con)
+    if layout == .stacked || layout == .tabbed {
+        guard let shown = focusedTilingChild(of: con) else { return 0 }
+        return shown.nodes.isEmpty ? 1 : visibleLeafCount(in: shown, accordionPadding: accordionPadding)
+    }
+    if layout == .accordion {
+        let nodes = con.nodes
+        guard !nodes.isEmpty else { return 0 }
+        let focusedIndex = focusedTilingChildIndex(of: con)
+        if nodes.count >= 2 && accordionPadding > 0 {
+            let low = max(0, focusedIndex - 1)
+            let high = min(nodes.count - 1, focusedIndex + 1)
+            var count = 0
+            for index in low...high {
+                let child = nodes[index]
+                count += child.nodes.isEmpty ? 1 : visibleLeafCount(in: child, accordionPadding: accordionPadding)
+            }
+            return count
+        }
+        let child = nodes[focusedIndex]
+        return child.nodes.isEmpty ? 1 : visibleLeafCount(in: child, accordionPadding: accordionPadding)
+    }
     var count = 0
     for child in con.nodes {
-        if let shown, child !== shown { continue }
-        count += child.nodes.isEmpty ? 1 : visibleLeafCount(in: child)
+        count += child.nodes.isEmpty ? 1 : visibleLeafCount(in: child, accordionPadding: accordionPadding)
     }
     return count
 }
@@ -196,10 +224,9 @@ func hasOuterGaps(_ gaps: Gaps) -> Bool {
 /// so its rect only ever loses the outer gaps.
 func shouldInset(_ con: Con) -> Bool {
     guard let parent = con.parent, !con.isInsideFloating else { return false }
-    guard con.nodes.isEmpty || isStackedOrTabbed(con) else { return false }
-    // A tabbed or stacked workspace's children are inset together by the layout pass instead.
-    if parent.kind == .workspace { return !isStackedOrTabbed(parent) }
-    return parent.kind == .con && arrangement(of: parent).isSplit && !isInsideStackedOrTabbed(con)
+    guard con.nodes.isEmpty || isGroupedLayout(con) else { return false }
+    if parent.kind == .workspace { return !isGroupedLayout(parent) }
+    return parent.kind == .con && arrangement(of: parent).isSplit && !isInsideGroupedLayout(con)
 }
 
 /// i3's `gaps_has_adjacent_container`: whether a tiling container lies beside `con` in `direction`, found

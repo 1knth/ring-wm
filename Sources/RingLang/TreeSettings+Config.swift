@@ -34,6 +34,7 @@ extension Config {
         settings.titleBarHeight = Self.titleBarHeight(font: font)
         settings.showMarks = showMarks
         settings.tabBars = tabBars
+        settings.accordionPadding = accordionPadding
         return settings
     }
 

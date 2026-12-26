@@ -28,14 +28,35 @@ extension WindowManager {
         // app's until the display comes back.
         let focusedKey = tree.focusedOutput?.output.flatMap { spaceKeys[$0.uuid] }
         if let focusedKey, displaySpaces.first(where: { $0.display == focusedKey })?.showsFullscreen == true { return }
+        let overlapPeers: Set<UInt32>
+        if let wanted, let placement = result.placement(of: wanted) {
+            overlapPeers = overlappingVisibleTiled(wanted, placement: placement, in: result)
+        } else {
+            overlapPeers = []
+        }
+        if overlapPeers.isEmpty { raisedAbove = nil }
+        func raiseOverlappingIfNeeded(_ window: UInt32) {
+            guard !overlapPeers.isEmpty, unraisedFocus != window,
+                  raisedAbove?.window != window || raisedAbove?.peers != overlapPeers,
+                  let record = records[window] else { return }
+            apps.raise(window, pid: record.pid)
+            overlays.restack(window)
+            raisedAbove = (window, overlapPeers)
+        }
         if !mustApplyFocus {
             // Only when the tree's choice is new. A commit for a title or a layout change must not take the
             // keyboard back from a menu, Spotlight or a panel that has it for the moment.
-            if case .some(let handled) = handledFocus, handled == wanted { return }
+            if case .some(let handled) = handledFocus, handled == wanted {
+                if let wanted, observedFocus == .visible(wanted) { raiseOverlappingIfNeeded(wanted) }
+                return
+            }
             handledFocus = .some(wanted)
             reassertions = 0
             // macOS is there already: the tree followed it.
-            if let wanted, observedFocus == .visible(wanted) { return }
+            if let wanted, observedFocus == .visible(wanted) {
+                raiseOverlappingIfNeeded(wanted)
+                return
+            }
             if wanted == nil, observedFocus == .desktop { return }
         }
         handledFocus = .some(wanted)
@@ -52,8 +73,7 @@ extension WindowManager {
         }
         guard let record = records[wanted], let placement = result.placement(of: wanted) else { return }
         noteFront(record.pid, on: placement.outputUUID)
-        let raise = (placement.isFloating || placement.isFullscreen
-            || overlapsVisibleTiled(wanted, placement: placement, in: result)) && unraisedFocus != wanted
+        let raise = (placement.isFloating || placement.isFullscreen || !overlapPeers.isEmpty) && unraisedFocus != wanted
         // Within one app the window that is key now is told it lost the keyboard, hidden or not.
         var previous: UInt32?
         switch observedFocus {
@@ -65,25 +85,58 @@ extension WindowManager {
         if raise || !server.capabilities.focus {
             apps.raise(wanted, pid: record.pid)
             overlays.restack(wanted)
+            if !overlapPeers.isEmpty { raisedAbove = (wanted, overlapPeers) }
         }
     }
 
-    private func overlapsVisibleTiled(_ window: UInt32, placement: WindowPlacement, in result: RenderResult) -> Bool {
-        guard !placement.isFloating, !placement.isFullscreen else { return false }
+    func noteVisiblePIDUnhidden(_ pid: Int32, in render: RenderResult) -> Bool {
+        var affected = false
+        let focused = render.focusedWindow
+        let focusedPlacement = focused.flatMap { render.placement(of: $0) }
+        var checkedOverlap = false
+        var focusedHasOverlap = false
+        for placement in render.windows where placement.isVisible {
+            guard let record = records[placement.window], record.stage == .managed, record.pid == pid else { continue }
+            affected = true
+            if let workspace = placement.workspace { drawnStacking[workspace] = nil }
+            if let focused, let focusedPlacement, placement.window != focused,
+               placement.workspace == focusedPlacement.workspace {
+                if !checkedOverlap {
+                    checkedOverlap = true
+                    focusedHasOverlap = !overlappingVisibleTiled(focused, placement: focusedPlacement, in: render).isEmpty
+                }
+                if focusedHasOverlap {
+                    raisedAbove = nil
+                    if observedFocus != .visible(focused) { mustApplyFocus = true }
+                }
+            }
+        }
+        return affected
+    }
+
+    func overlappingVisibleTiled(_ window: UInt32, placement: WindowPlacement, in result: RenderResult) -> Set<UInt32> {
+        guard !placement.isFloating, !placement.isFullscreen else { return [] }
         let wantedFrame = actualFrame(of: window) ?? placement.frame
+        var peers: Set<UInt32> = []
         for other in result.windows where other.window != window {
             if other.isVisible, !other.isFloating, !other.isFullscreen, other.workspace == placement.workspace {
                 let otherFrame = actualFrame(of: other.window) ?? records[other.window]?.facts.frame ?? other.frame
-                let overlap = wantedFrame.intersection(otherFrame)
-                if !overlap.isNull && overlap.width > 1 && overlap.height > 1 { return true }
+                let actualOverlap = wantedFrame.intersection(otherFrame)
+                let plannedOverlap = placement.frame.intersection(other.frame)
+                if (!actualOverlap.isNull && actualOverlap.width > 1 && actualOverlap.height > 1)
+                    || (!plannedOverlap.isNull && plannedOverlap.width > 1 && plannedOverlap.height > 1) {
+                    peers.insert(other.window)
+                }
             } else if cornerParked.contains(other.window) {
                 let otherFrame = actualFrame(of: other.window) ?? ledger.requested(other.window)
                     ?? records[other.window]?.facts.frame ?? other.frame
                 let overlap = wantedFrame.intersection(otherFrame)
-                if !overlap.isNull && overlap.width > 0 && overlap.height > 0 { return true }
+                if !overlap.isNull && overlap.width > 0 && overlap.height > 0 {
+                    peers.insert(other.window)
+                }
             }
         }
-        return false
+        return peers
     }
 
     private func noteFront(_ pid: Int32, on outputUUID: String?) {

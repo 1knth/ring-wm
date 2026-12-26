@@ -64,8 +64,17 @@ private struct TomlConfigCompiler {
                     case "default": config.workspaceLayout = .default
                     case "tabbed": config.workspaceLayout = .tabbed
                     case "stacking", "stacked": config.workspaceLayout = .stacked
+                    case "accordion": config.workspaceLayout = .accordion
                     default:
-                        report(entry.value.location, "Invalid workspace_layout \"\(raw)\" (expected \"default\", \"tabbed\", or \"stacking\")")
+                        report(entry.value.location, "Invalid workspace_layout \"\(raw)\" (expected \"default\", \"tabbed\", \"stacking\", or \"accordion\")")
+                    }
+                }
+            case "accordion_padding":
+                if let value = expectInt(entry.value, key: entry.key) {
+                    if value >= 0 {
+                        config.accordionPadding = value
+                    } else {
+                        report(entry.value.location, "accordion_padding must be a non-negative integer")
                     }
                 }
             case "default_orientation":

@@ -186,6 +186,7 @@ final class WindowManager {
     /// Focus has to be applied by the next commit whatever was applied before.
     var mustApplyFocus = false
     var unraisedFocus: UInt32?
+    var raisedAbove: (window: UInt32, peers: Set<UInt32>)?
     /// The next thing macOS is seen to have focused becomes the tree's focus: after startup, the window the
     /// user was working in.
     var adoptsNextFocus = false
@@ -301,6 +302,7 @@ final class WindowManager {
         unhidingPIDs.removeAll()
         deferredHidePIDs.removeAll()
         cornerParked.removeAll()
+        raisedAbove = nil
         startupDeadline?.cancel()
         tabDeadline?.cancel()
         verification?.cancel()
@@ -520,11 +522,7 @@ final class WindowManager {
                 mustApplyFocus = true
                 needsCommit = true
             }
-            for placement in render.windows where placement.isVisible {
-                guard let record = records[placement.window], record.stage == .managed, record.pid == pid else { continue }
-                needsCommit = true
-                if let workspace = placement.workspace { drawnStacking[workspace] = nil }
-            }
+            if noteVisiblePIDUnhidden(pid, in: render) { needsCommit = true }
             if needsCommit { scheduleCommit() }
         }
         scheduleSync()

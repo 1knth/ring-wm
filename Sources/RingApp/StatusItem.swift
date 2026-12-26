@@ -332,7 +332,7 @@ final class StatusItem: NSObject, NSMenuDelegate {
 
         menu.addItem(submenu("Layout", [
             ("Split Horizontally", "split h"), ("Split Vertically", "split v"), nil,
-            ("Tabbed", "layout tabbed"), ("Toggle Split", "layout toggle split"),
+            ("Tabbed", "layout tabbed"), ("Accordion", "layout accordion"), ("Toggle Split", "layout toggle split"),
         ]))
         var windowEntries: [(String, String)?] = [
             ("Toggle Floating", "floating toggle"), ("Toggle Fullscreen", "fullscreen toggle"), ("Toggle Sticky", "sticky toggle"), nil,

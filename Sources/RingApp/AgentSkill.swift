@@ -210,6 +210,8 @@ $M 'workspace 3'
 $M 'focus left'
 $M 'move right'
 $M 'layout tabbed'
+$M 'layout accordion'
+$M 'layout toggle accordion split'
 $M 'layout toggle split'
 $M 'floating toggle'
 $M 'fullscreen toggle'
@@ -247,6 +249,7 @@ Key `ring.toml` options and sections:
 - `mod = "Alt"` — default modifier (`Alt`/`Option`/`Mod1`, `Cmd`/`Super`/`Mod4`, `Ctrl`, `Shift`) referenced as `$mod` in bindings
 - `start_at_login = true` — launch Ring automatically at macOS login
 - `workspace_scope = "output"` (`"output"` for per-monitor workspaces, `"global"` for shared i3-style workspaces)
+- `accordion_padding = 30` — peeking strip width in points for `layout accordion` (`0` disables peeking)
 - `hide_method = "auto"` (`auto` uses `space` on macOS 15–27.2 and falls back to `corner` + app hiding on macOS 27.3+; `stage`, `space`, and `corner` can also be set explicitly)
 - `[gaps]` — `inner`, `outer`, `top`, `right`, `bottom`, `left`
 - `[borders]` — experimental, off by default (`style = "none"`, `floating_style = "none"`; enable with `style = "pixel"` and `width = 2`)

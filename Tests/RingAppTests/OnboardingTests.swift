@@ -157,6 +157,7 @@ import Testing
             #expect(groups.count == 4)
             let allKeys = groups.flatMap { $0.items.map(\.keys) }
             #expect(allKeys.contains { $0.contains("Alt + ,") })
+            #expect(allKeys.contains { $0.contains("Alt + .") })
             #expect(allKeys.contains { $0.contains("Alt + /") })
             #expect(!allKeys.contains { $0.contains("Alt + e") })
             #expect(allKeys.contains { $0.contains("Alt + `") && $0.contains("1..4") })
@@ -164,6 +165,7 @@ import Testing
             let layouts = groups.first { $0.title == "Layouts" }?.items ?? []
             #expect(layouts == [
                 Onboarding.ShortcutItem(keys: "Alt + ,", description: "Tabbed"),
+                Onboarding.ShortcutItem(keys: "Alt + .", description: "Toggle accordion / split"),
                 Onboarding.ShortcutItem(keys: "Alt + /", description: "Tiled / toggle split"),
                 Onboarding.ShortcutItem(keys: "Alt + Shift + Space", description: "Float"),
             ])

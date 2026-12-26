@@ -222,6 +222,7 @@ private func alpha(in bitmap: NSBitmapImageRep, at point: NSPoint) -> CGFloat {
         "Split Horizontally",
         "Split Vertically",
         "Tabbed",
+        "Accordion",
         "Toggle Split",
     ])
     #expect(runningAppearance.items.filter { !$0.isSeparatorItem }.map(\.title) == [

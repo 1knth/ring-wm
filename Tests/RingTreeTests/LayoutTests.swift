@@ -187,3 +187,60 @@ import Testing
     #expect(tree.dump() == "A{>1:H[V[a^]^ b*]}")
     expectSound(tree)
 }
+
+@Test func accordionLayoutOrientationToggleFocusMoveAndWorkspaceLayout() throws {
+    #expect(Layout.accordion.orientation == .horizontal)
+    #expect(!Layout.accordion.isSplit)
+
+    let tree = oneOutput()
+    let a = open(tree, "a")
+    let b = open(tree, "b")
+    let c = open(tree, "c")
+    #expect(tree.dump() == "A{>1:H[a b c*]}")
+
+    tree.toggleLayout(c, .cycle([.accordion, .split]))
+    #expect(tree.dump() == "A{>1:H[A[a b c*]]}")
+    #expect(c.parent?.layout == .accordion)
+    #expect(c.parent?.orientation == .horizontal)
+
+    tree.focusDirection(.left)
+    #expect(tree.focused === b)
+    tree.focusDirection(.left)
+    #expect(tree.focused === a)
+    tree.focusDirection(.right)
+    #expect(tree.focused === b)
+
+    try tree.move(b, .right)
+    #expect(tree.dump() == "A{>1:H[A[a c b*]]}")
+    try tree.move(b, .left)
+    #expect(tree.dump() == "A{>1:H[A[a b* c]]}")
+
+    #expect(tree.focusParent())
+    #expect(tree.focused === b.parent)
+    #expect(tree.focusChild())
+    #expect(tree.focused === b)
+
+    #expect(throws: TreeError.self) {
+        try tree.resize(b, grow: true, .width, px: 0, ppt: 10)
+    }
+
+    tree.toggleLayout(b, .cycle([.accordion, .split]))
+    #expect(tree.dump() == "A{>1:H[H[a b* c]]}")
+    #expect(b.parent?.layout == .splith)
+
+    tree.setLayout(b, .splitv)
+    tree.toggleLayout(b, .cycle([.accordion, .split]))
+    #expect(b.parent?.layout == .accordion)
+    tree.toggleLayout(b, .cycle([.accordion, .split]))
+    #expect(b.parent?.layout == .splitv)
+
+    var settings = TreeSettings()
+    settings.workspaceLayout = .accordion
+    let wsTree = oneOutput(settings)
+    let x = open(wsTree, "x")
+    try wsTree.move(x, to: .name("2"))
+    #expect(wsTree.workspace(named: "2")?.workspaceLayout == .accordion)
+    #expect(wsTree.dump() == "A{>1:H[]* 2:H[A[x]]}")
+    expectSound(tree)
+    expectSound(wsTree)
+}

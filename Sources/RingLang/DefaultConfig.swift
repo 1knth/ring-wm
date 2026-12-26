@@ -48,6 +48,7 @@ floating_style = "none"
 "$mod+v" = "split v"
 "$mod+f" = "fullscreen toggle"
 "$mod+comma" = "layout tabbed"
+"$mod+period" = "layout toggle accordion split"
 "$mod+slash" = "layout toggle split"
 "$mod+Shift+space" = "floating toggle"
 "$mod+space" = "focus mode_toggle"
@@ -215,6 +216,7 @@ bindsym $mod+f fullscreen toggle
 
 # change container layout (tabbed or tiled splits)
 bindsym $mod+comma layout tabbed
+bindsym $mod+period layout toggle accordion split
 bindsym $mod+slash layout toggle split
 
 # toggle tiling / floating

@@ -47,13 +47,14 @@ public enum Layout: String, Codable, Sendable, CaseIterable {
     case stacked
     /// One child shown, a tab per child above it.
     case tabbed
+    case accordion
     /// The root's and an output's own layout: children are not arranged against each other.
     case output
 
     public var isSplit: Bool { self == .splith || self == .splitv }
     public var orientation: Orientation? {
         switch self {
-        case .splith: .horizontal
+        case .splith, .accordion: .horizontal
         case .splitv: .vertical
         default: nil
         }
@@ -64,7 +65,7 @@ public enum Layout: String, Codable, Sendable, CaseIterable {
 
 /// What new containers on a workspace are wrapped in. i3's `workspace_layout`.
 public enum WorkspaceLayout: String, Codable, Sendable {
-    case `default`, stacked, tabbed
+    case `default`, stacked, tabbed, accordion
 }
 
 public enum WorkspaceScope: String, Codable, Equatable, Sendable {

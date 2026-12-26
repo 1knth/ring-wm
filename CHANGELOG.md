@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - Native `~/.config/ring/ring.toml` configuration format as the default for fresh installs; existing `~/.config/ring/config` i3 files continue loading untouched.
+- Horizontal AeroSpace-style Accordion layout (`layout accordion`, `layout toggle accordion split`, `workspace_layout accordion`, and `accordion_padding` defaulting to `30` pt) with peeking immediate neighbors, `Alt + .` default binding, and **Layout ▸ Accordion** menu item.
 - macOS 27.3+ support (live-tested on macOS 27.3.1): guided full-access onboarding, clean hidden-workspace switching, and fresh-PID restarts that keep the menu bar icon visible.
 - Per-monitor workspaces (`workspace_scope = "output"`) with canonical 1-based monitor indexing, unplug/replug workspace preservation, and a one-handed `` Alt + ` `` (`mode "monitor"`) leader mode.
 - Built-in GitHub Releases self-updater (`Misc ▸ Check for Updates…` and `ring update [--check]`).
@@ -18,7 +19,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 - `hide_method auto` now defaults to `space` on macOS 15–27.2 to avoid menu bar tinting and auto-hide flicker (`hide_method stage` remains opt-in).
-- AeroSpace-aligned default layout shortcuts (`Alt + ,` tabbed, `Alt + /` tiled / toggle split, `Alt + Tab` previous workspace).
+- AeroSpace-aligned default layout shortcuts (`Alt + ,` tabbed, `Alt + .` toggle accordion / split, `Alt + /` tiled / toggle split, `Alt + Tab` previous workspace).
 - Reorganized menu bar into native zones (`Appearance`, `Misc`, multi-monitor workspace groups and `Monitor` controls, wrapped warnings, and `Restart ring` in the main menu).
 - Redesigned the experimental Window Borders panel (off by default in starter configs, fixed-height `Basic` / `Advanced` tabs, `Enable Borders` toggle, `1–4 pt` chips, 1-click accent presets, `Undo`, `Reset`, `Done`) and removed painted i3 title-bar overlays while preserving full `ring-msg`, i3 IPC, and QuickZsh compatibility.
 

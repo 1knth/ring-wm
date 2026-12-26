@@ -35,10 +35,7 @@ extension WindowManager {
                            observedFocus != .visible(focused) || pendingFocus?.window == focused {
                             mustApplyFocus = true
                         }
-                        for placement in render.windows where placement.isVisible {
-                            guard records[placement.window]?.pid == pid, let workspace = placement.workspace else { continue }
-                            drawnStacking[workspace] = nil
-                        }
+                        _ = noteVisiblePIDUnhidden(pid, in: render)
                     }
                 }
             }

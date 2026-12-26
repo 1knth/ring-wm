@@ -76,7 +76,7 @@ struct CommandReader {
     private static let splitTokens: [Token] = Token.literals("horizontal", "vertical", "toggle", "v", "h", "t")
     private static let killTokens: [Token] = Token.literals("window", "client") + [.end]
     private static let borderTokens: [Token] = Token.literals("normal", "pixel", "toggle", "none", "1pixel")
-    private static let layoutTokens: [Token] = Token.literals("default", "stacked", "stacking", "tabbed", "splitv", "splith", "toggle")
+    private static let layoutTokens: [Token] = Token.literals("default", "stacked", "stacking", "tabbed", "accordion", "splitv", "splith", "toggle")
     private static let workspaceTokens: [Token] = Token.literals(
         "--no-auto-back-and-forth", "next_on_output", "prev_on_output", "next", "prev", "back_and_forth", "number"
     ) + [.string]
@@ -285,11 +285,12 @@ struct CommandReader {
             case "split": items.append(.split)
             case "stacked", "stacking": items.append(.stacked)
             case "tabbed": items.append(.tabbed)
+            case "accordion": items.append(.accordion)
             case "splitv": items.append(.splitv)
             case "splith": items.append(.splith)
             default:
                 throw invalid("Unknown layout \"\(token)\" in layout toggle (expected split, stacking, tabbed, "
-                    + "splitv or splith)")
+                    + "accordion, splitv or splith)")
             }
         }
         return .cycle(items)

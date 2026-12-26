@@ -13,12 +13,15 @@ import Testing
     #expect(config.floatingModifier == .option)
     #expect(config.focusFollowsMouse == false)
     #expect(config.workspaceScope == .output)
+    #expect(config.accordionPadding == 30)
+    #expect(config.treeSettings.accordionPadding == 30)
     #expect(config.gaps == Gaps(inner: 8, top: 0, right: 0, bottom: 0, left: 0))
     #expect(config.defaultBorder == BorderSetting(style: .none, width: 0))
     #expect(config.defaultFloatingBorder == BorderSetting(style: .none, width: 0))
 
     let defaultBindings = Dictionary(uniqueKeysWithValues: config.bindings.map { ($0.keyDescription, $0.commands.description) })
     #expect(defaultBindings["Mod1+comma"] == "layout tabbed")
+    #expect(defaultBindings["Mod1+period"] == "layout toggle accordion split")
     #expect(defaultBindings["Mod1+slash"] == "layout toggle split")
     #expect(defaultBindings["Mod1+e"] == nil)
     #expect(defaultBindings["Mod1+Tab"] == "workspace back_and_forth")
@@ -333,4 +336,29 @@ import Testing
     #expect(arrayResult.errors.count == 1)
     #expect(arrayResult.errors[0].line == 2)
     #expect(arrayResult.config.focusFollowsMouse == true)
+}
+
+@Test func tomlConfigParsesAndValidatesAccordionSettings() {
+    let valid = TomlConfigParser.parse("""
+        workspace_layout = "accordion"
+        accordion_padding = 42
+        """, path: "/tmp/accordion.toml")
+    #expect(valid.errors.isEmpty)
+    #expect(valid.config.workspaceLayout == .accordion)
+    #expect(valid.config.accordionPadding == 42)
+    #expect(valid.config.treeSettings.accordionPadding == 42)
+
+    let zero = TomlConfigParser.parse("accordion_padding = 0\n", path: "/tmp/accordion-zero.toml")
+    #expect(zero.errors.isEmpty)
+    #expect(zero.config.accordionPadding == 0)
+
+    let negative = TomlConfigParser.parse("accordion_padding = -5\n", path: "/tmp/accordion-neg.toml")
+    #expect(negative.errors.count == 1)
+    #expect(negative.errors[0].message.contains("non-negative"))
+    #expect(negative.config.accordionPadding == 30)
+
+    let wrongType = TomlConfigParser.parse("accordion_padding = \"30\"\n", path: "/tmp/accordion-str.toml")
+    #expect(wrongType.errors.count == 1)
+    #expect(wrongType.errors[0].message.contains("integer"))
+    #expect(wrongType.config.accordionPadding == 30)
 }

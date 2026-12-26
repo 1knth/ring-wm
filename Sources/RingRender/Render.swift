@@ -46,6 +46,7 @@ private struct RenderPass {
 
     var leafWidths: [ObjectIdentifier: EdgeWidths] = [:]
     var shown: Set<ObjectIdentifier> = []
+    var accordionPeeking: Set<ObjectIdentifier> = []
     var fullscreenRegions: [HitRegion] = []
     var hasUrgent = false
 
@@ -177,7 +178,7 @@ private struct RenderPass {
 
     private mutating func layout(workspace: Con, usable: IntRect, fullscreenRect: IntRect, outputUUID: String,
                                  isVisible: Bool) -> WorkspaceContext {
-        let visibleLeaves = visibleLeafCount(in: workspace)
+        let visibleLeaves = visibleLeafCount(in: workspace, accordionPadding: settings.accordionPadding)
         let gaps = effectiveGaps(for: workspace, settings: settings, visibleLeaves: visibleLeaves)
         let rect = usable.inset(top: gaps.top, left: gaps.left, bottom: gaps.bottom, right: gaps.right).sanitized
         workspace.rect = rect.cgRect
@@ -187,14 +188,14 @@ private struct RenderPass {
         let context = WorkspaceContext(workspace: workspace, rect: rect, fullscreenRect: fullscreenRect,
                                        outputUUID: outputUUID, gaps: gaps, visibleLeaves: visibleLeaves,
                                        fullscreen: fullscreenContainer(of: workspace), isVisible: isVisible)
-        let wsStackedOrTabbed = isStackedOrTabbed(workspace)
+        let wsGrouped = isGroupedLayout(workspace)
         var area = rect
-        if wsStackedOrTabbed {
+        if wsGrouped {
             let inner = gaps.inner
             area = rect.inset(top: inner, left: inner, bottom: inner, right: inner).sanitized
         }
         layoutChildren(of: workspace, in: area, context: context, insideFullscreen: false, isFloating: false,
-                       adjacentMask: 0, insideStackedOrTabbed: wsStackedOrTabbed)
+                       adjacentMask: 0, insideStackedOrTabbed: wsGrouped)
         for wrapper in workspace.floatingNodes {
             wrapper.windowRect = .zero
             wrapper.decoRect = .zero
@@ -284,6 +285,40 @@ private struct RenderPass {
                        adjacentMask: adjacentMask, insideStackedOrTabbed: true,
                        parentIsSplit: false)
             }
+
+        case .accordion:
+            let body = area.sanitized
+            let padding = count >= 2 && settings.accordionPadding > 0
+                ? min(settings.accordionPadding, max(0, (body.width - 100) / 2))
+                : 0
+            if padding > 0 {
+                accordionPeeking.insert(ObjectIdentifier(parent))
+                let focusedIndex = focusedTilingChildIndex(of: parent)
+                for index in 0..<count {
+                    let cell: IntRect
+                    if index == focusedIndex {
+                        let leadInset = index > 0 ? padding : 0
+                        let trailInset = index < count - 1 ? padding : 0
+                        cell = IntRect(x: body.x + leadInset, y: body.y,
+                                       width: body.width - leadInset - trailInset, height: body.height)
+                    } else if index < focusedIndex {
+                        cell = IntRect(x: body.x, y: body.y, width: body.width - padding, height: body.height)
+                    } else {
+                        cell = IntRect(x: body.x + padding, y: body.y, width: body.width - padding, height: body.height)
+                    }
+                    layout(children[index], cell: cell.sanitized, context: context,
+                           insideFullscreen: insideFullscreen, isFloating: isFloating,
+                           adjacentMask: adjacentMask, insideStackedOrTabbed: true,
+                           parentIsSplit: false)
+                }
+            } else {
+                for child in children {
+                    layout(child, cell: body, context: context,
+                           insideFullscreen: insideFullscreen, isFloating: isFloating,
+                           adjacentMask: adjacentMask, insideStackedOrTabbed: true,
+                           parentIsSplit: false)
+                }
+            }
         }
     }
 
@@ -298,7 +333,7 @@ private struct RenderPass {
         if isFullscreen {
             rect = context.fullscreenRect
         } else if !isFloating, context.gaps.inner != 0, parentIsSplit, !insideStackedOrTabbed,
-                  con.nodes.isEmpty || isStackedOrTabbed(con) {
+                  con.nodes.isEmpty || isGroupedLayout(con) {
             let inner = context.gaps.inner
             let half = inner / 2
             rect = rect.inset(
@@ -316,7 +351,7 @@ private struct RenderPass {
             let nextAdj: UInt8 = isFullscreen ? 0 : adjacentMask
             layoutChildren(of: con, in: rect, context: context, insideFullscreen: nowInsideFullscreen,
                            isFloating: isFloating, adjacentMask: nextAdj,
-                           insideStackedOrTabbed: insideStackedOrTabbed || isStackedOrTabbed(con))
+                           insideStackedOrTabbed: insideStackedOrTabbed || isGroupedLayout(con))
             return
         }
 
@@ -414,11 +449,22 @@ private struct RenderPass {
                                           isFloating: Bool, focusTarget: Con, insideFocus: Bool,
                                           context: WorkspaceContext, into regions: inout [HitRegion]) {
         guard !parent.nodes.isEmpty else { return }
-        let hasTabs = isStackedOrTabbed(parent)
-        let front = hasTabs ? focusedTilingChild(of: parent) : nil
+        let parentLayout = arrangement(of: parent)
+        let isPeekingAccordion = parentLayout == .accordion && accordionPeeking.contains(ObjectIdentifier(parent))
+        let hasTabs = parentLayout == .stacked || parentLayout == .tabbed
+            || (parentLayout == .accordion && !isPeekingAccordion)
+        let focusedIndex = (isPeekingAccordion || hasTabs) ? focusedTilingChildIndex(of: parent) : -1
+        var neighborRegions: [HitRegion] = []
 
-        for child in parent.nodes {
-            let isFront = !hasTabs || child === front
+        for (index, child) in parent.nodes.enumerated() {
+            let isShownChild: Bool
+            if isPeekingAccordion {
+                isShownChild = abs(index - focusedIndex) <= 1
+            } else if hasTabs {
+                isShownChild = index == focusedIndex
+            } else {
+                isShownChild = true
+            }
             if child === context.fullscreen, !insideFullscreen {
                 let nextShown = context.isVisible
                 let nextFocus = nextShown ? tree.focused : stagedFocus ?? tree.focused
@@ -429,10 +475,21 @@ private struct RenderPass {
                 fullscreenRegions.append(contentsOf: fsRegions)
             } else {
                 let childInside = insideFocus || child === focusTarget
-                collect(child, shown: shown && isFront, staged: staged && isFront, insideFullscreen: insideFullscreen,
-                        isFloating: isFloating, focusTarget: focusTarget, insideFocus: childInside,
-                        context: context, into: &regions)
+                if isPeekingAccordion && index != focusedIndex {
+                    collect(child, shown: shown && isShownChild, staged: staged && isShownChild,
+                            insideFullscreen: insideFullscreen, isFloating: isFloating,
+                            focusTarget: focusTarget, insideFocus: childInside, context: context,
+                            into: &neighborRegions)
+                } else {
+                    collect(child, shown: shown && isShownChild, staged: staged && isShownChild,
+                            insideFullscreen: insideFullscreen, isFloating: isFloating,
+                            focusTarget: focusTarget, insideFocus: childInside, context: context,
+                            into: &regions)
+                }
             }
+        }
+        if !neighborRegions.isEmpty {
+            regions.append(contentsOf: neighborRegions)
         }
     }
 

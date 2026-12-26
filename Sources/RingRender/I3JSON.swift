@@ -551,6 +551,7 @@ public enum I3JSON {
         case .splitv: "\"splitv\""
         case .stacked: "\"stacked\""
         case .tabbed: "\"tabbed\""
+        case .accordion: "\"accordion\""
         case .output: "\"output\""
         }
     }
@@ -559,7 +560,7 @@ public enum I3JSON {
     private static func orientationLiteral(of con: Con) -> StaticString {
         guard !con.nodes.isEmpty, con.kind != .output else { return "\"none\"" }
         switch con.kind == .root ? .splith : con.layout {
-        case .splith, .tabbed: return "\"horizontal\""
+        case .splith, .tabbed, .accordion: return "\"horizontal\""
         case .splitv, .stacked: return "\"vertical\""
         case .output: return "\"none\""
         }
@@ -591,6 +592,7 @@ public enum I3JSON {
         case .default: "\"default\""
         case .stacked: "\"stacking\""
         case .tabbed: "\"tabbed\""
+        case .accordion: "\"accordion\""
         }
     }
 
@@ -1007,7 +1009,7 @@ public enum I3JSON {
     private static func orientation(of con: Con) -> String {
         guard !con.nodes.isEmpty, con.kind != .output else { return "none" }
         switch con.kind == .root ? .splith : con.layout {
-        case .splith, .tabbed: return "horizontal"
+        case .splith, .tabbed, .accordion: return "horizontal"
         case .splitv, .stacked: return "vertical"
         case .output: return "none"
         }
