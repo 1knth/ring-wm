@@ -548,17 +548,19 @@ struct CommandReader {
             guard Self.isValidAgentSlot(slot) else {
                 throw invalid("Invalid agent slot \"\(token)\": expected 1-48 characters of A-Z, a-z, 0-9, _ or -")
             }
-            switch try keyword("launch", "windows", "release") {
+            switch try keyword("launch", "windows", "borrow", "release") {
             case "launch":
                 return try agentLaunch(slot: slot)
             case "windows":
                 return .windows(.slot(slot))
+            case "borrow":
+                return .borrow(slot: slot)
             default:
                 return .release(.slot(slot))
             }
         }
         switch try keyword("launch", "shot", "record", "click", "move", "drag", "type", "key", "scroll", "windows",
-                          "release", "sessions") {
+                          "borrow", "release", "sessions") {
         case "launch":
             return try agentLaunch(slot: nil)
         case "shot":
@@ -594,6 +596,8 @@ struct CommandReader {
         case "windows":
             guard case .number(let pid) = try next(Self.numberOrEndTokens) else { return .windows(.all) }
             return .windows(.pid(pid))
+        case "borrow":
+            return .borrow(slot: nil)
         case "release":
             if try keyword([.literal("all"), .end]) == "all" { return .release(.all) }
             return .release(.defaultSlot)

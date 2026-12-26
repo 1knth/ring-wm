@@ -225,6 +225,7 @@ extension WindowManager {
         windowMinSizes[record.id] = nil
         clearTrailingReassert(record.id)
         dragged.remove(record.id)
+        borrowedWindows[record.id] = nil
         apps.forget(record.id, pid: record.pid)
         records[record.id] = nil
         pruneRingHiddenPID(record.pid)

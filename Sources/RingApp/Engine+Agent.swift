@@ -4,10 +4,6 @@ import RingLang
 import RingModel
 import Foundation
 
-// `agent ...`: an AI agent starts an app and works it, looking at its window and clicking and typing in it,
-// while the window is on a workspace the user is not looking at and the user's pointer, front app and key
-// window stay as they are. ring is the one to ask because it holds the permissions.
-
 private typealias TargetWindow = (id: UInt32, pid: Int32)
 
 extension Engine {
@@ -19,28 +15,47 @@ extension Engine {
         case .windows(let filter):
             wm.forgetEndedAgents()
             let pids: [Int32]
+            let borrowedIDs: [UInt32]
             switch filter {
             case .all:
                 pids = wm.agents.keys.sorted()
+                borrowedIDs = Array(wm.borrowedWindows.keys)
             case .pid(let asked):
                 guard let pid = Int32(exactly: asked), pid > 0 else {
                     return .failed("invalid pid \(asked)")
                 }
                 pids = [pid]
+                borrowedIDs = []
             case .slot(let slot):
                 pids = wm.agents.compactMap { $0.value.slot == slot ? $0.key : nil }.sorted()
+                borrowedIDs = wm.borrowedWindows.compactMap { $0.value.slot == slot ? $0.key : nil }
             }
-            return CommandOutcome(success: true, error: nil, windows: wm.windows(ofApps: pids))
+            return CommandOutcome(success: true, error: nil, windows: wm.windows(ofApps: pids, borrowedIDs: borrowedIDs))
+        case .borrow(let slot):
+            wm.forgetEndedAgents()
+            return withOneWindow(targets, for: command) { window in
+                if wm.agents[window.pid] != nil { return .ok }
+                if let existing = wm.borrowedWindows[window.id] {
+                    if existing.pid == window.pid && existing.slot == slot { return .ok }
+                    let owner = existing.slot.map { "@\($0)" } ?? "the default slot"
+                    return .failed("window \(window.id) is already borrowed by \(owner)")
+                }
+                wm.borrowedWindows[window.id] = BorrowedWindow(pid: window.pid, slot: slot)
+                return .ok
+            }
         case .release(let target):
             wm.forgetEndedAgents()
             for record in wm.records.values where record.stage == .managed {
-                guard let agent = wm.agents[record.pid] else { continue }
-                switch target {
-                case .defaultSlot where agent.slot != nil: continue
-                case .slot(let slot) where agent.slot != slot: continue
-                case .defaultSlot, .slot, .all:
-                    wm.server.post(.active(false), to: record.id, pid: record.pid)
+                guard let agent = wm.agents[record.pid], matchesRelease(target, slot: agent.slot) else { continue }
+                wm.server.post(.active(false), to: record.id, pid: record.pid)
+            }
+            let frontPID = wm.server.frontPID()
+            for (window, borrowed) in wm.borrowedWindows.sorted(by: { $0.key < $1.key }) {
+                guard matchesRelease(target, slot: borrowed.slot) else { continue }
+                if borrowed.pid != frontPID && wm.agents[borrowed.pid] == nil && wm.server.facts(window) != nil {
+                    wm.server.post(.active(false), to: window, pid: borrowed.pid)
                 }
+                wm.borrowedWindows[window] = nil
             }
             return .ok
         case .sessions:
@@ -52,17 +67,42 @@ extension Engine {
         }
     }
 
+    private func matchesRelease(_ target: AgentReleaseTarget, slot: String?) -> Bool {
+        switch target {
+        case .defaultSlot: slot == nil
+        case .slot(let wanted): slot == wanted
+        case .all: true
+        }
+    }
+
     private func launchForAgent(_ app: String, _ arguments: [String], slot: String?) {
         let done = awaited()
         launch(app, arguments) { [weak self] pid, problem in
             guard let self, let pid else { return done(.failed(problem ?? "Could not start \(app)")) }
-            guard self.wm.adoptAgent(pid, slot: slot) else { return done(.failed("\(app) quit as soon as it started")) }
-            let workspace = WorkspaceTarget.name(WindowManager.agentWorkspace(for: slot))
-            self.run(CommandList([CommandGroup(criteria: Criteria([.pid(pid)]),
-                                               commands: [.moveToWorkspace(workspace, noAutoBackAndForth: true)])]))
-            self.wm.scheduleSync()
-            done(CommandOutcome(success: true, error: nil, pid: pid))
+            self.finishLaunch(app, pid: pid, slot: slot, done: done)
         }
+    }
+
+    private func finishLaunch(_ app: String, pid: Int32, slot: String?, done: @escaping (CommandOutcome) -> Void) {
+        guard wm.adoptAgent(pid, slot: slot) else { return done(.failed("\(app) quit as soon as it started")) }
+        let workspace = WorkspaceTarget.name(WindowManager.agentWorkspace(for: slot))
+        run(CommandList([CommandGroup(criteria: Criteria([.pid(pid)]),
+                                      commands: [.moveToWorkspace(workspace, noAutoBackAndForth: true)])]))
+        wm.scheduleSync()
+        let launched = CommandOutcome(success: true, error: nil, pid: pid)
+        guard hasAnotherCopyRunning(pid) else { return done(launched) }
+        wm.scheduler.after(2) { [weak self] in
+            guard let self, self.wm.processStart(pid) == nil else { return done(launched) }
+            self.wm.agents[pid] = nil
+            let borrow = slot.map { "[id=<window>] agent @\($0) borrow" } ?? "[id=<window>] agent borrow"
+            done(.failed("\(app) was already running and took over the launch, so any window it opened is the user's. "
+                + "To work in a window of the running \(app), use \(borrow)"))
+        }
+    }
+
+    private func hasAnotherCopyRunning(_ pid: Int32) -> Bool {
+        let bundleID = wm.appIdentity(pid).bundleID
+        return Set(wm.records.values.map(\.pid)).contains { $0 != pid && wm.appIdentity($0).bundleID == bundleID }
     }
 
     private func withOneWindow(_ targets: [Con]?, for command: AgentCommand,
@@ -89,7 +129,7 @@ extension Engine {
         func runAfterActiveWork(stopsRecording: Bool = false,
                                 _ work: @escaping (@escaping (String?) -> Void) -> Void) {
             let reply = finish()
-            pointerAnimator.enqueueBarrier(window: window.id, stopsRecording: stopsRecording) { done in
+            pointerAnimator.enqueueBarrier(window: window.id, pid: window.pid, stopsRecording: stopsRecording) { done in
                 work { problem in
                     reply(problem)
                     done()
@@ -122,12 +162,11 @@ extension Engine {
     }
 
     private func act(_ action: AgentAction, on window: TargetWindow) -> CommandOutcome {
-        // Input goes only to apps an agent started, so that none is typed into the user's own by mistake.
-        guard wm.agents[window.pid] != nil else {
-            return .failed("window \(window.id) belongs to \(wm.appIdentity(window.pid).name), which agent launch did not start")
+        if !pointerAnimator.hasActiveWork(for: window.pid), let refusal = refusalToAct(window: window.id, pid: window.pid) {
+            return .failed(refusal)
         }
         if wm.server.isRecordingWithCursor(window.id),
-           !pointerAnimator.hasPendingRecordingStop(for: window.id),
+           !pointerAnimator.hasPendingRecordingStop(for: window.id, pid: window.pid),
            let pointerAction = AgentPointerAnimator.Action(action) {
             pointerAnimator.enqueue(window: window.id, pid: window.pid, action: pointerAction, done: awaited())
             return .ok
@@ -157,14 +196,113 @@ extension Engine {
             }
             input = .key(code, flags)
         }
-        if pointerAnimator.hasActiveWork(for: window.id) {
-            pointerAnimator.enqueue(window: window.id, pid: window.pid, input: input, done: awaited())
-            return .ok
-        }
-        guard wm.server.post(input, to: window.id, pid: window.pid) else {
-            return .failed("This macOS has no way to send input to a window that is not in front")
+        let done = awaited()
+        pointerAnimator.enqueueInput(window: window.id, pid: window.pid, done: done) { [weak self] finished in
+            guard let self else { return finished() }
+            self.send(input, to: window) { problem in
+                done(problem.map(CommandOutcome.failed) ?? .ok)
+                finished()
+            }
         }
         return .ok
+    }
+
+    private func send(_ input: AgentInput, to window: TargetWindow, completion: @escaping (String?) -> Void) {
+        if let problem = preflight(window) { return completion(problem) }
+        let multiWindow = otherTopLevelWindows(of: window)
+        let needsKeyboard: Bool
+        switch input {
+        case .text, .key: needsKeyboard = multiWindow.canSwitchKeyboard
+        default: needsKeyboard = false
+        }
+        if needsKeyboard {
+            giveKeyboard(to: window, others: multiWindow.others) { [weak self] hasKeyboard in
+                guard let self else { return }
+                if let problem = self.preflight(window) { return completion(problem) }
+                guard hasKeyboard else {
+                    return completion("\(self.wm.appIdentity(window.pid).name) did not give window \(window.id) the keyboard, so nothing was typed")
+                }
+                self.post(input, to: window, settleAfter: multiWindow.hasOthers, completion: completion)
+            }
+        } else {
+            post(input, to: window, settleAfter: multiWindow.hasOthers, completion: completion)
+        }
+    }
+
+    private func preflight(_ window: TargetWindow) -> String? {
+        guard wm.server.facts(window.id) != nil else {
+            return "window \(window.id) closed before action could be sent"
+        }
+        return refusalToAct(window: window.id, pid: window.pid)
+    }
+
+    private func post(_ input: AgentInput, to window: TargetWindow, settleAfter: Bool,
+                      completion: @escaping (String?) -> Void) {
+        guard wm.server.post(input, to: window.id, pid: window.pid) else {
+            return completion("This macOS has no way to send input to a window that is not in front")
+        }
+        guard settleAfter else { return completion(nil) }
+        wm.scheduler.after(secondsToHandle(input)) { completion(nil) }
+    }
+
+    private func secondsToHandle(_ input: AgentInput) -> TimeInterval {
+        guard case .text(let text) = input else { return 0.1 }
+        return 0.1 + 0.001 * Double(text.count)
+    }
+
+    private func otherTopLevelWindows(of window: TargetWindow) -> (hasOthers: Bool, others: [UInt32], canSwitchKeyboard: Bool) {
+        let windows = wm.server.windows(of: window.pid)
+        let others = windows.filter { $0.key != window.id && $0.value.level == 0 && $0.value.parentID == 0 }.keys.sorted()
+        let menuLevel = Int(CGWindowLevelForKey(.popUpMenuWindow))
+        let isMenuOpen = windows.values.contains { $0.level >= menuLevel }
+        let isTopLevel = windows[window.id].map { $0.level == 0 && $0.parentID == 0 } ?? false
+        return (!others.isEmpty, others, !others.isEmpty && !isMenuOpen && isTopLevel)
+    }
+
+    private func giveKeyboard(to window: TargetWindow, others: [UInt32], completion: @escaping (Bool) -> Void) {
+        wm.apps.focusedWindow(pid: window.pid) { [weak self] focused in
+            guard let self else { return }
+            if focused == window.id || self.preflight(window) != nil { return completion(true) }
+            for other in others {
+                self.wm.server.post(.active(false), to: other, pid: window.pid)
+            }
+            self.wm.server.post(.active(true), to: window.id, pid: window.pid)
+            self.waitForKeyboard(in: window, until: self.wm.scheduler.now + 2, completion: completion)
+        }
+    }
+
+    private func waitForKeyboard(in window: TargetWindow, until deadline: TimeInterval,
+                                 completion: @escaping (Bool) -> Void) {
+        wm.apps.focusedWindow(pid: window.pid) { [weak self] focused in
+            guard let self else { return }
+            if focused == window.id || self.preflight(window) != nil { return completion(true) }
+            if self.wm.scheduler.now >= deadline { return completion(false) }
+            self.scheduleKeyboardPoll(in: window, until: deadline, completion: completion)
+        }
+    }
+
+    private func scheduleKeyboardPoll(in window: TargetWindow, until deadline: TimeInterval,
+                                      completion: @escaping (Bool) -> Void) {
+        wm.scheduler.after(0.02) { [weak self] in
+            self?.waitForKeyboard(in: window, until: deadline, completion: completion)
+        }
+    }
+
+    func refusalToAct(window: UInt32, pid: Int32) -> String? {
+        wm.forgetEndedAgents()
+        if wm.agents[pid] != nil { return nil }
+        let app = wm.appIdentity(pid).name
+        let isPopupOfBorrowedApp = tree.con(window: window) == nil
+            && wm.borrowedWindows.contains { $0.value.pid == pid && tree.con(window: $0.key) != nil }
+        guard wm.borrowedWindows[window]?.pid == pid || isPopupOfBorrowedApp else {
+            return "window \(window) belongs to \(app), which agent launch did not start. "
+                + "If the user agreed to it, [id=\(window)] agent borrow lets input into this window"
+        }
+        if wm.server.frontPID() == pid, let focused = tree.focused.window, focused.pid == pid,
+           wm.borrowedWindows[focused.id] == nil {
+            return "the user is working in another window of \(app)"
+        }
+        return nil
     }
 }
 
@@ -225,7 +363,14 @@ final class AgentPointerAnimator {
 
     private enum ActiveWork {
         case session(Session)
-        case barrier(UUID, stopsRecording: Bool)
+        case task(UUID, window: UInt32, stopsRecording: Bool)
+
+        var window: UInt32 {
+            switch self {
+            case .session(let session): session.window
+            case .task(_, let window, _): window
+            }
+        }
     }
 
     private enum QueuedKind {
@@ -235,6 +380,7 @@ final class AgentPointerAnimator {
     }
 
     private struct QueuedAction {
+        let window: UInt32
         let kind: QueuedKind
         let start: () -> Void
         let cancel: (() -> Void)?
@@ -242,10 +388,11 @@ final class AgentPointerAnimator {
 
     private unowned let server: WindowServer
     private unowned let scheduler: Scheduler
+    var refusal: (UInt32, Int32) -> String? = { _, _ in nil }
     private var cursorPositions: [UInt32: CGPoint] = [:]
     private var curveSigns: [UInt32: CGFloat] = [:]
-    private var active: [UInt32: ActiveWork] = [:]
-    private var queues: [UInt32: [QueuedAction]] = [:]
+    private var active: [Int32: ActiveWork] = [:]
+    private var queues: [Int32: [QueuedAction]] = [:]
 
     init(server: WindowServer, scheduler: Scheduler) {
         self.server = server
@@ -258,54 +405,48 @@ final class AgentPointerAnimator {
     }
 
     func cancel(window: UInt32) {
-        switch active[window] {
-        case .session(let session):
-            cancelSession(session)
-        case .barrier(_, stopsRecording: true):
-            resetCursor(for: window)
-        case .barrier(_, stopsRecording: false), nil:
-            let cancelled = pruneRecordingWork(for: window)
-            resetCursor(for: window)
-            for cancel in cancelled { cancel() }
-            startNext(for: window)
+        let pids = Set(active.compactMap { $0.value.window == window ? $0.key : nil })
+            .union(queues.compactMap { $0.value.contains(where: { $0.window == window }) ? $0.key : nil })
+        for pid in pids {
+            switch active[pid] {
+            case .session(let session) where session.window == window:
+                cancelSession(session)
+            case .task(_, let activeWindow, stopsRecording: true) where activeWindow == window:
+                resetCursor(for: window)
+            default:
+                let cancelled = pruneRecordingWork(for: window, pid: pid)
+                resetCursor(for: window)
+                for cancel in cancelled { cancel() }
+                startNext(for: pid)
+            }
         }
+        if pids.isEmpty { resetCursor(for: window) }
     }
 
-    func hasActiveWork(for window: UInt32) -> Bool {
-        active[window] != nil || queues[window] != nil
+    func hasActiveWork(for pid: Int32) -> Bool {
+        active[pid] != nil || queues[pid] != nil
     }
 
-    func hasPendingRecordingStop(for window: UInt32) -> Bool {
-        if case .barrier(_, stopsRecording: true) = active[window] { return true }
-        return queues[window]?.contains {
-            if case .barrier(stopsRecording: true) = $0.kind { return true }
-            return false
+    func hasPendingRecordingStop(for window: UInt32, pid: Int32) -> Bool {
+        if case .task(_, let activeWindow, stopsRecording: true) = active[pid], activeWindow == window {
+            return true
+        }
+        return queues[pid]?.contains { item in
+            guard item.window == window, case .barrier(stopsRecording: true) = item.kind else { return false }
+            return true
         } ?? false
     }
 
-    func enqueueBarrier(window: UInt32, stopsRecording: Bool = false, run: @escaping (@escaping () -> Void) -> Void) {
-        let start = { [weak self] in
-            guard let self else { return }
-            let token = UUID()
-            self.active[window] = .barrier(token, stopsRecording: stopsRecording)
-            run { [weak self] in
-                guard let self else { return }
-                if case .barrier(let current, _) = self.active[window], current == token {
-                    self.active[window] = nil
-                }
-                self.startNext(for: window)
-            }
-        }
-        if hasActiveWork(for: window) {
-            queues[window, default: []].append(QueuedAction(kind: .barrier(stopsRecording: stopsRecording), start: start, cancel: nil))
-            return
-        }
-        start()
+    func enqueueBarrier(window: UInt32, pid: Int32, stopsRecording: Bool = false,
+                        run: @escaping (@escaping () -> Void) -> Void) {
+        enqueueTask(window: window, pid: pid, kind: .barrier(stopsRecording: stopsRecording),
+                    stopsRecording: stopsRecording, cancel: nil, run: run)
     }
 
     func enqueue(window: UInt32, pid: Int32, action: Action, done: @escaping (CommandOutcome) -> Void) {
-        if hasActiveWork(for: window) {
-            queues[window, default: []].append(QueuedAction(
+        if hasActiveWork(for: pid) {
+            queues[pid, default: []].append(QueuedAction(
+                window: window,
                 kind: .pointerAction,
                 start: { [weak self] in self?.begin(window: window, pid: pid, action: action, done: done) },
                 cancel: { done(.failed(Self.recordingEndedError)) }
@@ -315,38 +456,51 @@ final class AgentPointerAnimator {
         begin(window: window, pid: pid, action: action, done: done)
     }
 
-    func enqueue(window: UInt32, pid: Int32, input: AgentInput, done: @escaping (CommandOutcome) -> Void) {
-        let run = { [weak self] in
-            guard let self else { return }
-            guard self.server.facts(window) != nil else {
-                done(.failed("window \(window) closed before action could be sent"))
-                self.startNext(for: window)
-                return
-            }
-            let ok = self.server.post(input, to: window, pid: pid)
-            done(ok ? .ok : .failed(Self.noInputError))
-            self.startNext(for: window)
+    func enqueueInput(window: UInt32, pid: Int32, done: @escaping (CommandOutcome) -> Void,
+                      run: @escaping (@escaping () -> Void) -> Void) {
+        enqueueTask(window: window, pid: pid, kind: .input, stopsRecording: false,
+                    cancel: { done(.failed(Self.recordingEndedError)) }, run: run)
+    }
+
+    private func enqueueTask(window: UInt32, pid: Int32, kind: QueuedKind, stopsRecording: Bool,
+                             cancel: (() -> Void)?, run: @escaping (@escaping () -> Void) -> Void) {
+        let start: () -> Void = { [weak self] in
+            self?.runTask(window: window, pid: pid, stopsRecording: stopsRecording, run: run)
         }
-        if hasActiveWork(for: window) {
-            queues[window, default: []].append(QueuedAction(
-                kind: .input,
-                start: run,
-                cancel: { done(.failed(Self.recordingEndedError)) }
-            ))
+        if hasActiveWork(for: pid) {
+            queues[pid, default: []].append(QueuedAction(window: window, kind: kind, start: start, cancel: cancel))
             return
         }
-        run()
+        start()
+    }
+
+    private func runTask(window: UInt32, pid: Int32, stopsRecording: Bool,
+                         run: @escaping (@escaping () -> Void) -> Void) {
+        let token = UUID()
+        active[pid] = .task(token, window: window, stopsRecording: stopsRecording)
+        run { [weak self] in
+            guard let self else { return }
+            if case .task(let current, _, _) = self.active[pid], current == token {
+                self.active[pid] = nil
+            }
+            self.startNext(for: pid)
+        }
     }
 
     private func begin(window: UInt32, pid: Int32, action: Action, done: @escaping (CommandOutcome) -> Void) {
         guard server.isRecordingWithCursor(window), server.facts(window) != nil else {
             resetCursor(for: window)
             done(.failed(Self.recordingEndedError))
-            startNext(for: window)
+            startNext(for: pid)
+            return
+        }
+        if let error = refusal(window, pid) {
+            done(.failed(error))
+            startNext(for: pid)
             return
         }
         let session = Session(window: window, pid: pid, done: done)
-        active[window] = .session(session)
+        active[pid] = .session(session)
 
         switch action {
         case .click(let target, let right, let double):
@@ -489,16 +643,24 @@ final class AgentPointerAnimator {
                 self.cancelSession(session)
                 return
             }
+            if !session.didPostInput, let error = self.refusal(session.window, session.pid) {
+                self.complete(session, .failed(error))
+                return
+            }
             body()
         }
     }
 
-    private func pruneRecordingWork(for window: UInt32) -> [() -> Void] {
-        guard let pending = queues.removeValue(forKey: window) else { return [] }
+    private func pruneRecordingWork(for window: UInt32, pid: Int32) -> [() -> Void] {
+        guard let pending = queues.removeValue(forKey: pid) else { return [] }
         var kept: [QueuedAction] = []
         var cancelled: [() -> Void] = []
         var sawRecordingStop = false
         for item in pending {
+            guard item.window == window else {
+                kept.append(item)
+                continue
+            }
             switch item.kind {
             case .barrier(let stopsRecording):
                 if stopsRecording { sawRecordingStop = true }
@@ -509,17 +671,17 @@ final class AgentPointerAnimator {
                 if let cancel = item.cancel { cancelled.append(cancel) }
             }
         }
-        if !kept.isEmpty { queues[window] = kept }
+        if !kept.isEmpty { queues[pid] = kept }
         return cancelled
     }
 
     private func cancelSession(_ session: Session) {
         guard !session.finished else { return }
-        let cancelled = pruneRecordingWork(for: session.window)
+        let cancelled = pruneRecordingWork(for: session.window, pid: session.pid)
         resetCursor(for: session.window)
         complete(session, session.didPostInput ? .ok : .failed(Self.recordingEndedError), advance: false)
         for cancel in cancelled { cancel() }
-        startNext(for: session.window)
+        startNext(for: session.pid)
     }
 
     private func complete(_ session: Session, _ outcome: CommandOutcome, advance: Bool = true) {
@@ -535,19 +697,19 @@ final class AgentPointerAnimator {
             }
             server.updateRecordingCursor(.release(held.point), for: session.window)
         }
-        if case .session(let current) = active[session.window], current === session {
-            active[session.window] = nil
+        if case .session(let current) = active[session.pid], current === session {
+            active[session.pid] = nil
         }
         let callback = session.done
         session.done = nil
         callback?(outcome)
-        if advance { startNext(for: session.window) }
+        if advance { startNext(for: session.pid) }
     }
 
-    private func startNext(for window: UInt32) {
-        guard active[window] == nil, var queue = queues[window], !queue.isEmpty else { return }
+    private func startNext(for pid: Int32) {
+        guard active[pid] == nil, var queue = queues[pid], !queue.isEmpty else { return }
         let next = queue.removeFirst()
-        if queue.isEmpty { queues[window] = nil } else { queues[window] = queue }
+        if queue.isEmpty { queues[pid] = nil } else { queues[pid] = queue }
         next.start()
     }
 }

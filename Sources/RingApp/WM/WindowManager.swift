@@ -68,6 +68,7 @@ final class WindowManager {
 
     var records: [UInt32: WindowRecord] = [:]
     var agents: [Int32: AgentApp] = [:]
+    var borrowedWindows: [UInt32: BorrowedWindow] = [:]
     /// Which Space every workspace lives on. See WindowManager+Stages.swift.
     var stages = Stages()
     /// Each display's Spaces as of the last look.

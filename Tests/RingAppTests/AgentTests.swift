@@ -1285,3 +1285,298 @@ private let noSpaceCapabilities = ServerCapabilities(
     #expect(closeDuringShotReply?.last?["error"] as? String == "window \(w) closed before action could be sent")
     h.expectSound()
 }
+
+@Test func aBorrowedWindowTakesInputUntilItIsReleasedAndTheAppsOtherWindowsDoNot() {
+    let h = Harness(config: plain)
+    let zen = h.desktop.launch("Zen")
+    let borrowed = h.desktop.open(zen, "borrowed")
+    let other = h.desktop.open(zen, "other")
+    let t = h.desktop.open(h.desktop.launch("Ghostty"), "t")
+    h.start()
+    #expect(h.run("[id=\(borrowed)] move container to workspace 2"))
+    h.wait(0.5)
+
+    let denied = h.reply(to: "[id=\(borrowed)] agent type hello")
+    #expect(denied[0]["success"] as? Bool == false)
+    #expect((denied[0]["error"] as? String)?.contains("[id=\(borrowed)] agent borrow") == true)
+
+    #expect(h.run("[id=\(borrowed)] agent borrow"))
+    #expect(h.run("[id=\(borrowed)] agent type hello"))
+    #expect(h.desktop.posted.last?.window == borrowed)
+    #expect(h.desktop.posted.last?.input == .text("hello"))
+    #expect(!h.run("[id=\(other)] agent type hello"))
+    #expect(!h.run("[id=\(t)] agent type hello"))
+    #expect(h.con(borrowed).workspace?.name == "2")
+
+    let menu = popup(h, zen)
+    h.wait(0.5)
+    #expect(h.run("[id=\(menu)] agent click 5 6"))
+
+    #expect(h.run("agent release"))
+    #expect(h.desktop.posted.last?.window == borrowed)
+    #expect(h.desktop.posted.last?.input == .active(false))
+    #expect(!h.run("[id=\(borrowed)] agent type hello"))
+    #expect(!h.run("[id=\(menu)] agent click 5 6"))
+
+    #expect(h.run("[id=\(borrowed)] agent borrow"))
+    h.desktop.click(other)
+    h.wait(0.5)
+    let beforeFrontRelease = h.desktop.posted.count
+    #expect(h.run("agent release"))
+    #expect(h.desktop.posted.count == beforeFrontRelease)
+    h.expectSound()
+}
+
+@Test func aBorrowedWindowTakesNoInputWhileTheUserWorksInAnotherWindowOfItsApp() {
+    let h = Harness(config: plain)
+    let zen = h.desktop.launch("Zen")
+    let borrowed = h.desktop.open(zen, "borrowed")
+    let other = h.desktop.open(zen, "other")
+    let ghostty = h.desktop.open(h.desktop.launch("Ghostty"), "t")
+    h.start()
+    #expect(h.run("[id=\(borrowed)] agent borrow"))
+    h.desktop.click(other)
+    h.wait(0.5)
+    let reply = h.reply(to: "[id=\(borrowed)] agent type hello")
+    #expect(reply[0]["error"] as? String == "the user is working in another window of Zen")
+    #expect(h.desktop.posted.isEmpty)
+
+    h.desktop.click(borrowed)
+    h.wait(0.5)
+    #expect(h.run("[id=\(borrowed)] agent type hello"))
+    #expect(h.desktop.posted.map(\.input) == [.text("hello")])
+
+    h.desktop.click(ghostty)
+    h.wait(0.5)
+    #expect(h.run("[id=\(borrowed)] agent record /tmp/borrowed.mov"))
+    let beforeGlide = h.desktop.posted.count
+    var midGlideReply: [[String: Any]]?
+    h.engine.run("[id=\(borrowed)] agent click 240 200, agent type late") { midGlideReply = $0 }
+    h.settle()
+    h.wait(0.05)
+    #expect(midGlideReply == nil)
+
+    h.desktop.click(other)
+    h.wait(0.6)
+    #expect(midGlideReply?.map { $0["success"] as? Bool } == [false, false])
+    #expect(midGlideReply?.compactMap { $0["error"] as? String } == [
+        "the user is working in another window of Zen",
+        "the user is working in another window of Zen",
+    ])
+    let afterGlide = h.desktop.posted.dropFirst(beforeGlide)
+    #expect(!afterGlide.contains { if case .mouseDown = $0.input { true } else { false } })
+    #expect(!afterGlide.contains { $0.input == .text("late") })
+    #expect(h.run("[id=\(borrowed)] agent record stop"))
+    h.expectSound()
+}
+
+@Test func slotScopedBorrowOwnershipConflictsWindowsSessionsAndRelease() throws {
+    let h = Harness(config: plain)
+    let zen = h.desktop.launch("Zen")
+    let w1 = h.desktop.open(zen, "tab-one")
+    let w2 = h.desktop.open(zen, "tab-two")
+    let other = h.desktop.open(zen, "private")
+    let _ = h.desktop.open(h.desktop.launch("Ghostty"), "t")
+    h.start()
+    #expect(h.run("[id=\(w1)] move container to workspace 2; [id=\(w2)] move container to workspace 3"))
+    h.wait(0.5)
+
+    let calcPID = Int32(try #require(h.reply(to: "agent @alpha launch Calculator")[0]["pid"] as? Int))
+    let calc = h.desktop.open(calcPID, "calc", inBackground: true)
+    h.wait(0.5)
+
+    #expect(h.run("[id=\(w1)] agent @alpha borrow"))
+    #expect(h.run("[id=\(w1)] agent @alpha borrow"))
+    #expect(h.run("[id=\(w2)] agent borrow"))
+    #expect(h.run("[id=\(calc)] agent @alpha borrow"))
+    #expect(h.wm.borrowedWindows[calc] == nil)
+
+    let conflictBeta = h.reply(to: "[id=\(w1)] agent @beta borrow")
+    #expect(conflictBeta[0]["success"] as? Bool == false)
+    #expect(conflictBeta[0]["error"] as? String == "window \(w1) is already borrowed by @alpha")
+
+    let conflictDefault = h.reply(to: "[id=\(w1)] agent borrow")
+    #expect(conflictDefault[0]["success"] as? Bool == false)
+    #expect(conflictDefault[0]["error"] as? String == "window \(w1) is already borrowed by @alpha")
+
+    let conflictFromDefault = h.reply(to: "[id=\(w2)] agent @beta borrow")
+    #expect(conflictFromDefault[0]["success"] as? Bool == false)
+    #expect(conflictFromDefault[0]["error"] as? String == "window \(w2) is already borrowed by the default slot")
+
+    let alphaWindows = try #require(h.reply(to: "agent @alpha windows")[0]["windows"] as? [[String: Any]])
+    #expect(alphaWindows.compactMap { $0["id"] as? Int }.sorted() == [Int(calc), Int(w1)].sorted())
+    let alphaBorrowed = Dictionary(uniqueKeysWithValues: alphaWindows.compactMap { entry -> (Int, Bool)? in
+        guard let id = entry["id"] as? Int, let borrowed = entry["borrowed"] as? Bool else { return nil }
+        return (id, borrowed)
+    })
+    #expect(alphaBorrowed == [Int(calc): false, Int(w1): true])
+
+    let allWindows = try #require(h.reply(to: "agent windows")[0]["windows"] as? [[String: Any]])
+    #expect(allWindows.compactMap { $0["id"] as? Int }.sorted() == [Int(calc), Int(w1), Int(w2)].sorted())
+    #expect(!allWindows.contains { $0["id"] as? Int == Int(other) })
+
+    let sessions = try #require(h.reply(to: "agent sessions")[0]["sessions"] as? [[String: Any]])
+    #expect(sessions.count == 2)
+    #expect(sessions[0]["slot"] is NSNull)
+    #expect(sessions[0]["workspace"] as? String == "3")
+    #expect(sessions[0]["pids"] as? [Int] == [Int(zen)])
+    #expect(sessions[0]["window_ids"] as? [Int] == [Int(w2)])
+    #expect(sessions[0]["borrowed_window_ids"] as? [Int] == [Int(w2)])
+    #expect(sessions[0]["visible"] as? Bool == false)
+    #expect(sessions[0]["recording"] as? Bool == false)
+
+    #expect(sessions[1]["slot"] as? String == "alpha")
+    #expect(sessions[1]["workspace"] as? String == "agent-alpha")
+    #expect(sessions[1]["pids"] as? [Int] == [Int(zen), Int(calcPID)].sorted())
+    #expect(sessions[1]["window_ids"] as? [Int] == [Int(w1), Int(calc)].sorted())
+    #expect(sessions[1]["borrowed_window_ids"] as? [Int] == [Int(w1)])
+    #expect(sessions[1]["visible"] as? Bool == false)
+
+    #expect(h.run("[id=\(w2)] agent record raw /tmp/w2.mov"))
+    #expect(h.run("workspace 3"))
+    h.wait(0.5)
+    let visibleDefault = try #require(h.reply(to: "agent sessions")[0]["sessions"] as? [[String: Any]])[0]
+    #expect(visibleDefault["visible"] as? Bool == true)
+    #expect(visibleDefault["recording"] as? Bool == true)
+    #expect(h.run("[id=\(w2)] agent record stop; workspace 1"))
+    h.wait(0.5)
+
+    let beforeAlphaRelease = h.desktop.posted.count
+    #expect(h.run("agent @alpha release"))
+    let alphaReleased = h.desktop.posted.dropFirst(beforeAlphaRelease)
+    #expect(alphaReleased.allSatisfy { $0.input == .active(false) })
+    #expect(alphaReleased.map(\.window).sorted() == [calc, w1].sorted())
+    #expect(!h.run("[id=\(w1)] agent type nope"))
+    #expect(h.run("[id=\(w2)] agent type still-mine"))
+
+    #expect(h.run("[id=\(w1)] agent @beta borrow"))
+    #expect(h.run("agent release all"))
+    #expect(!h.run("[id=\(w1)] agent type nope"))
+    #expect(!h.run("[id=\(w2)] agent type nope"))
+    #expect(h.wm.borrowedWindows.isEmpty)
+    h.expectSound()
+}
+
+@Test func closingABorrowedWindowAutomaticallyPrunesIt() throws {
+    let h = Harness(config: plain)
+    let zen = h.desktop.launch("Zen")
+    let borrowed = h.desktop.open(zen, "borrowed")
+    let _ = h.desktop.open(h.desktop.launch("Ghostty"), "t")
+    h.start()
+
+    #expect(h.run("[id=\(borrowed)] agent @demo borrow"))
+    #expect(h.wm.borrowedWindows[borrowed] == BorrowedWindow(pid: zen, slot: "demo"))
+
+    h.desktop.close(borrowed)
+    h.wait(0.5)
+
+    #expect(h.wm.borrowedWindows.isEmpty)
+    let sessions = try #require(h.reply(to: "agent sessions")[0]["sessions"] as? [[String: Any]])
+    #expect(sessions.isEmpty)
+    let demoWindows = try #require(h.reply(to: "agent @demo windows")[0]["windows"] as? [[String: Any]])
+    #expect(demoWindows.isEmpty)
+    h.expectSound()
+}
+
+@Test func textIsTypedOnlyOnceTheAppGivesTheNamedWindowTheKeyboard() {
+    let (h, t, pid) = agentDesktop()
+    let one = h.desktop.open(pid, "one", inBackground: true)
+    let two = h.desktop.open(pid, "two", inBackground: true)
+    h.wait(0.5)
+    func posted(_ command: String) -> [String] {
+        let before = h.desktop.posted.count
+        var reply: [[String: Any]]?
+        h.engine.run(command) { reply = $0 }
+        h.wait(1)
+        #expect(reply?.allSatisfy { $0["success"] as? Bool == true } == true)
+        return h.desktop.posted.dropFirst(before).map { "\($0.window == one ? "one" : "two") \($0.input)" }
+    }
+    #expect(posted("[id=\(two)] agent type a").last == "two text(\"a\")")
+    #expect(posted("[id=\(one)] agent type b") == ["two active(false)", "one active(true)", "one text(\"b\")"])
+    #expect(posted("[id=\(one)] agent type c") == ["one text(\"c\")"])
+    #expect(posted("[id=\(two)] agent type d; [id=\(two)] agent key Return; [id=\(one)] agent type e").filter { !$0.contains("active") }
+        == ["two text(\"d\")", "two key(36, __C.CGEventFlags(rawValue: 0))", "one text(\"e\")"])
+    expectUndisturbed(h, t)
+
+    h.engine.run("[id=\(two)] agent type \(String(repeating: "f", count: 300)); [id=\(one)] agent type g") { _ in }
+    h.wait(0.3)
+    #expect(h.desktop.posted.last?.window == two)
+    h.wait(0.5)
+    #expect(h.desktop.posted.last?.input == .text("g"))
+
+    h.desktop.ignoresAgentActivation = true
+    var reply: [[String: Any]]?
+    h.engine.run("[id=\(two)] agent type lost") { reply = $0 }
+    h.wait(3)
+    #expect((reply?.first?["error"] as? String)?.contains("so nothing was typed") == true)
+    #expect(h.desktop.posted.last?.input == .active(true))
+    #expect(h.run("[id=\(two)] agent click 5 6"))
+}
+
+@Test func multiWindowGiveKeyboardWorksWithCursorSyncedRecording() throws {
+    let (h, t, pid) = agentDesktop()
+    let one = h.desktop.open(pid, "one", inBackground: true)
+    let two = h.desktop.open(pid, "two", inBackground: true)
+    h.wait(0.5)
+
+    #expect(h.run("[id=\(one)] agent type focus-one"))
+    #expect(h.run("[id=\(two)] agent record /tmp/multi.mov"))
+
+    let before = h.desktop.posted.count
+    var reply: [[String: Any]]?
+    h.engine.run("[id=\(two)] agent click 200 150, agent type hello, agent shot /tmp/multi.png, agent record stop") {
+        reply = $0
+    }
+    h.settle()
+    #expect(reply == nil)
+
+    h.wait(1.2)
+    #expect(reply?.map { $0["success"] as? Bool } == [true, true, true, true])
+    #expect(h.desktop.recording[two] == nil)
+    #expect(h.desktop.captured.map(\.path) == ["/tmp/multi.png"])
+
+    let slice = Array(h.desktop.posted.dropFirst(before))
+    let times = Array(h.desktop.postedTimes.dropFirst(before))
+    let clickUpIdx = try #require(slice.firstIndex { $0.window == two && $0.input == .mouseUp(CGPoint(x: 200, y: 150), right: false, count: 1) })
+    let deactivateOneIdx = try #require(slice.firstIndex { $0.window == one && $0.input == .active(false) })
+    let activateTwoIdx = try #require(slice.firstIndex { $0.window == two && $0.input == .active(true) })
+    let textIdx = try #require(slice.firstIndex { $0.window == two && $0.input == .text("hello") })
+    #expect(clickUpIdx < deactivateOneIdx)
+    #expect(deactivateOneIdx < activateTwoIdx)
+    #expect(activateTwoIdx < textIdx)
+
+    let shotTime = try #require(h.desktop.capturedTimes.last)
+    let stopTime = try #require(h.desktop.recordingStoppedTimes.last { $0.window == two }?.time)
+    #expect(shotTime >= times[textIdx])
+    #expect(stopTime >= shotTime)
+    expectUndisturbed(h, t)
+    h.expectSound()
+}
+
+@Test func agentLaunchSaysWhenARunningCopyTookItOver() {
+    let h = Harness(config: plain)
+    let zen = h.desktop.launch("Zen")
+    let users = h.desktop.open(zen, "user's")
+    h.start()
+    h.engine.launch = { [unowned h] _, _, done in
+        let pid = h.desktop.launch("Zen")
+        done(pid, nil)
+        h.desktop.scheduler.after(0.7) { h.desktop.quit(pid) }
+    }
+    var reply: [[String: Any]]?
+    h.engine.run("agent launch Zen") { reply = $0 }
+    h.wait(3)
+    #expect(reply?[0]["success"] as? Bool == false)
+    #expect((reply?[0]["error"] as? String)?.contains("already running") == true)
+    #expect((reply?[0]["error"] as? String)?.contains("[id=<window>] agent borrow") == true)
+    #expect(h.wm.agents.isEmpty)
+    #expect(h.con(users).workspace?.name == "1")
+
+    var slottedReply: [[String: Any]]?
+    h.engine.run("agent @demo launch Zen") { slottedReply = $0 }
+    h.wait(3)
+    #expect(slottedReply?[0]["success"] as? Bool == false)
+    #expect((slottedReply?[0]["error"] as? String)?.contains("[id=<window>] agent @demo borrow") == true)
+    #expect(h.wm.agents.isEmpty)
+    #expect(h.con(users).workspace?.name == "1")
+}

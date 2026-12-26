@@ -130,6 +130,7 @@ final class FakeDesktop {
     /// What agents sent to windows, and the pictures they took.
     fileprivate(set) var posted: [(window: UInt32, input: AgentInput)] = []
     fileprivate(set) var postedTimes: [TimeInterval] = []
+    var ignoresAgentActivation = false
     fileprivate(set) var captured: [(window: UInt32, path: String, native: Bool)] = []
     fileprivate(set) var capturedTimes: [TimeInterval] = []
     fileprivate(set) var recordingStoppedTimes: [(window: UInt32, time: TimeInterval)] = []
@@ -282,6 +283,12 @@ final class FakeDesktop {
     func reusePID(_ pid: Int32, for name: String) {
         quit(pid)
         apps[pid] = App(pid: pid, name: name, bundleID: "com.example.\(name.lowercased())", startedAt: scheduler.now + 1)
+    }
+
+    func receive(_ input: AgentInput, window: UInt32, pid: Int32) {
+        posted.append((window, input))
+        postedTimes.append(scheduler.now)
+        if input == .active(true), !ignoresAgentActivation { apps[pid]?.keyWindow = window }
     }
 
     func setHung(_ pid: Int32, _ hung: Bool) { apps[pid]?.hung = hung }
@@ -912,8 +919,7 @@ final class FakeWindowServer: WindowServer {
     func post(_ input: AgentInput, to window: UInt32, pid: Int32) -> Bool {
         if desktop.windows[window]?.pid != pid { desktop.violation("input for window \(window) sent to pid \(pid)") }
         guard desktop.shouldPost(window, input) else { return false }
-        desktop.posted.append((window, input))
-        desktop.postedTimes.append(desktop.scheduler.now)
+        desktop.receive(input, window: window, pid: pid)
         return true
     }
 
