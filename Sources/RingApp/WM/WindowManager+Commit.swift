@@ -343,29 +343,40 @@ extension WindowManager {
         var found: Set<UInt32> = []
         for placement in lastRender?.windows ?? [] where placement.isVisible {
             guard let record = records[placement.window], record.stage == .managed else { continue }
-            let reach = record.facts.frame.insetBy(dx: -Self.grabMargin, dy: -Self.grabMargin)
+            let frame = record.facts.frame.isEmpty ? placement.frame : record.facts.frame
+            let reach = frame.insetBy(dx: -Self.grabMargin, dy: -Self.grabMargin)
             if reach.contains(point) { found.insert(placement.window) }
         }
         return found
     }
 
-    /// Brings `held` in line with the button. Whether the button is down is WindowServer's to say, and it is
-    /// asked every time: the event tap's reports of a press and a release are hints like any other, and one
-    /// that never came changes nothing. A press that was not reported is taken to be where the pointer is
-    /// when the button is first found down; a release that was not reported ends the hold all the same, only
-    /// without a place where the window was dropped.
     func checkHold(pressedAt press: CGPoint? = nil, releasedAt release: CGPoint? = nil) {
-        guard server.isLeftMouseDown else {
+        if let release {
+            for id in held ?? [] where !dragged.contains(id) {
+                guard let record = records[id], record.stage == .managed,
+                      let live = server.facts(id)?.frame,
+                      ledger.sighted(id, at: live) == .foreign else { continue }
+                clearTrailingReassert(id)
+                record.isDragged = true
+                dragged.insert(id)
+            }
             let wasHeld = held != nil
             held = nil
             if wasHeld || !dragged.isEmpty { finishDrags(at: release) }
             return
         }
         if let press {
-            // A new press. What an earlier one was dragging was let go without a word.
             if !dragged.isEmpty { finishDrags(at: nil) }
             held = grabbable(at: press)
-        } else if held == nil {
+            return
+        }
+        guard server.isLeftMouseDown else {
+            let wasHeld = held != nil
+            held = nil
+            if wasHeld || !dragged.isEmpty { finishDrags(at: nil) }
+            return
+        }
+        if held == nil {
             held = grabbable(at: server.cursor)
         }
     }

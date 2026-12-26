@@ -1319,6 +1319,69 @@ func draggingATiledWindowAcrossMonitorsDropsItEvenWhenResized(extraConfig: Strin
     h.expectSound()
 }
 
+@Test func leftMouseDownBeforeButtonStateUpdatesStartsAndTracksDrag() {
+    let h = Harness(config: plain, displays: dualMonitorDisplays())
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a", display: 0)
+    h.start()
+
+    h.desktop.isLeftMouseDown = false
+    h.desktop.cursor = CGPoint(x: 400, y: 10)
+    h.input.onAction?(.leftMouseDown(at: CGPoint(x: 400, y: 10)))
+    #expect(h.wm.held == [a])
+
+    h.desktop.isLeftMouseDown = true
+    h.desktop.cursor = CGPoint(x: 2000, y: 120)
+    h.desktop.setFrame(a, rect(1700, 100, 1200, 800))
+    h.settle()
+    #expect(h.wm.dragged == [a])
+
+    h.releaseMouse()
+    #expect(h.con(a).workspace?.outputCon?.name == "B")
+    #expect(h.desktop.frame(of: a) == rect(1512, 0, 1920, 1080))
+    h.expectSound()
+}
+
+@Test func leftMouseUpBeforeButtonStateClearsDropsWindowAcrossMonitors() {
+    let h = Harness(config: plain, displays: dualMonitorDisplays())
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a", display: 0)
+    h.start()
+
+    h.pressMouse(at: CGPoint(x: 400, y: 10))
+    h.desktop.setFrame(a, rect(1700, 100, 1200, 800))
+    h.desktop.cursor = CGPoint(x: 2000, y: 120)
+    h.settle()
+    #expect(h.wm.dragged == [a])
+
+    h.input.onAction?(.leftMouseUp(at: CGPoint(x: 2000, y: 120)))
+    #expect(h.wm.held == nil && h.wm.dragged.isEmpty)
+    h.desktop.isLeftMouseDown = false
+    h.settle()
+    #expect(h.wm.held == nil && h.wm.dragged.isEmpty)
+    #expect(h.con(a).workspace?.outputCon?.name == "B")
+    #expect(h.desktop.frame(of: a) == rect(1512, 0, 1920, 1080))
+    h.expectSound()
+}
+
+@Test func fastDragReleasedBeforeFrameChangedDropsWindowOnTargetMonitor() {
+    let h = Harness(config: plain, displays: dualMonitorDisplays())
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a", display: 0)
+    h.start()
+
+    h.pressMouse(at: CGPoint(x: 400, y: 10))
+    h.desktop.setFrame(a, rect(1700, 100, 1200, 800))
+    h.desktop.cursor = CGPoint(x: 2000, y: 120)
+    #expect(h.wm.dragged.isEmpty)
+
+    h.releaseMouse()
+    #expect(h.wm.held == nil && h.wm.dragged.isEmpty)
+    #expect(h.con(a).workspace?.outputCon?.name == "B")
+    #expect(h.desktop.frame(of: a) == rect(1512, 0, 1920, 1080))
+    h.expectSound()
+}
+
 // MARK: WindowServer not answering
 
 @Test func aLookAtTheWindowsThatGetsNoAnswerLosesNothing() {
