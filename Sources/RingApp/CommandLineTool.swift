@@ -13,6 +13,8 @@ public enum CommandLineTool {
         \(Listing.usage)
         ring doctor [-c <config>]    check the config, permissions and what this macOS provides
         ring update [--check]        check for a newer GitHub release, or download and install it
+        ring skill [show|install|uninstall] [--dir <path>]
+                                     show, install, or remove the Ring agent skill
         ring -C [-c <config>]        check a config file
         ring --get-socketpath
         ring --version
@@ -69,6 +71,8 @@ public enum CommandLineTool {
             return Doctor.run(configPath: configPath ?? optionValue("-c", in: rest))
         case "update":
             return Updater.runCLI(arguments: rest)
+        case "skill":
+            return AgentSkill.runCLI(arguments: rest)
         case "msg":
             return MsgCommand.run(arguments: rest, version: Ring.version)
         case "list-workspaces", "list-windows", "list-outputs":

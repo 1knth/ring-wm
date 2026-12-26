@@ -81,6 +81,8 @@ ln -sf /Applications/ring.app/Contents/MacOS/ring-msg ~/.local/bin/ring-msg
 ring doctor
 ```
 
+To install the bundled agent skill for coding agents (`~/.agents/skills/ring`, plus `~/.claude/skills/ring` and `~/.codex/skills/ring` when present), run `ring skill install`.
+
 ### Build from source
 
 Needs Xcode with the Swift 6 toolchain.

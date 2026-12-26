@@ -40,6 +40,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 lipo -create "${RING_BINARIES[@]}" -output "$APP/Contents/MacOS/ring"
 lipo -create "${RING_MSG_BINARIES[@]}" -output "$APP/Contents/MacOS/ring-msg"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
+cp skills/ring/SKILL.md "$APP/Contents/Resources/SKILL.md"
 plutil -replace CFBundleShortVersionString -string "$VERSION" "$APP/Contents/Info.plist"
 plutil -replace CFBundleVersion -string "$BUILD" "$APP/Contents/Info.plist"
 

@@ -182,6 +182,7 @@ ring [-c <config>] [-V]      # Start the window manager
 ring --replace               # Replace a running ring, preserving layout
 ring <command>               # Send an i3 command to the running ring (e.g. `ring workspace 3`)
 ring doctor [-c <config>]    # Check config, Accessibility, and macOS Space support
+ring skill [show|install|uninstall] [--dir <path>]  # Show, install, or remove the Ring agent skill
 ring -C [-c <config>]        # Validate config syntax and keybindings
 ring --get-socketpath        # Print the active IPC socket path
 ring --version
@@ -233,7 +234,7 @@ reserve top 0 bottom 30
 
 ### Isolated agent workspaces (`agent` commands)
 
-`ring` includes built-in `agent` commands for launching and driving apps off-screen without disturbing your active workspace or pointer:
+`ring` includes built-in `agent` commands for launching and driving apps off-screen without disturbing your active workspace or pointer. Install the bundled agent skill for coding assistants with `ring skill install` (or inspect it with `ring skill show`):
 
 ```sh
 ring-msg 'agent launch com.apple.TextEdit'
