@@ -175,51 +175,356 @@ import Testing
 }
 
 @MainActor
-@Test func borderCustomizerPanelMarksBordersExperimentalAndFitsContent() throws {
+private func allViews<T: NSView>(of type: T.Type, in view: NSView) -> [T] {
+    var result: [T] = []
+    if let match = view as? T { result.append(match) }
+    for subview in view.subviews { result += allViews(of: type, in: subview) }
+    return result
+}
+
+@MainActor
+private func segmentLabels(_ control: NSSegmentedControl) -> [String] {
+    (0..<control.segmentCount).map { control.label(forSegment: $0) ?? "" }
+}
+
+@MainActor
+private func segmentedControl(in root: NSView, labels: [String]) throws -> NSSegmentedControl {
+    try #require(allViews(of: NSSegmentedControl.self, in: root).first { segmentLabels($0) == labels })
+}
+
+@MainActor
+private func assertNoClippedControls(in root: NSView) {
+    for control in allViews(of: NSControl.self, in: root) {
+        if control.isHiddenOrHasHiddenAncestor { continue }
+        let frameInRoot = control.convert(control.bounds, to: root)
+        #expect(frameInRoot.width > 0)
+        #expect(frameInRoot.height > 0)
+        #expect(frameInRoot.minX >= root.bounds.minX - 0.5)
+        #expect(frameInRoot.maxX <= root.bounds.maxX + 0.5)
+        #expect(frameInRoot.minY >= root.bounds.minY - 0.5)
+        #expect(frameInRoot.maxY <= root.bounds.maxY + 0.5)
+    }
+}
+
+@MainActor
+@Test func borderCustomizerPanelHasCleanHeaderTabsAndZeroHeightJump() throws {
     let customizer = BorderCustomizer(
         onApply: { _, _, _, _ in },
         onWrite: { _, _ in true }
     )
     let panel = customizer.ensurePanel()
-    #expect(panel.title == "Window Borders (Experimental)")
+    #expect(panel.title == "Window Borders")
     let contentView = try #require(panel.contentView)
     contentView.layoutSubtreeIfNeeded()
-    #expect(contentView.frame.width == 320)
     #expect(contentView.frame.height >= contentView.fittingSize.height)
 
-    func allTextFields(in view: NSView) -> [NSTextField] {
-        var result: [NSTextField] = []
-        if let field = view as? NSTextField { result.append(field) }
-        for subview in view.subviews { result += allTextFields(in: subview) }
-        return result
-    }
+    let labels = allViews(of: NSTextField.self, in: contentView)
+    #expect(labels.contains { $0.stringValue == "Enable Borders" })
+    let badge = try #require(labels.first { $0.stringValue == "Experimental" })
+    #expect(badge.textColor == .systemYellow)
 
-    let note = try #require(allTextFields(in: contentView).first { $0.stringValue.contains("Experimental") })
-    #expect(note.textColor == .secondaryLabelColor)
-    #expect(note.alignmentRect(forFrame: note.frame).width <= 288)
-    #expect(note.frame.height >= 24)
+    let tabControl = try segmentedControl(in: contentView, labels: ["Basic", "Advanced"])
+    let thicknessControl = try segmentedControl(in: contentView, labels: ["1 pt", "2 pt", "3 pt", "4 pt"])
 
-    func allControls<T: NSView>(of type: T.Type, in view: NSView) -> [T] {
-        var result: [T] = []
-        if let match = view as? T { result.append(match) }
-        for subview in view.subviews { result += allControls(of: type, in: subview) }
-        return result
-    }
-
-    let segmented = try #require(allControls(of: NSSegmentedControl.self, in: contentView).first)
-    #expect((0..<segmented.segmentCount).map { segmented.label(forSegment: $0) } == ["None", "Pixel"])
-
-    let popups = allControls(of: NSPopUpButton.self, in: contentView)
+    let popups = allViews(of: NSPopUpButton.self, in: contentView)
     let floatingPopup = try #require(popups.first { $0.itemTitles.contains("Match Tiled") })
-    #expect(floatingPopup.itemTitles == ["Match Tiled", "None", "Pixel"])
+    #expect(floatingPopup.itemTitles == ["Match Tiled", "Off", "Custom Width"])
 
-    let loaded = ConfigLoader.parse("default_border normal 3\ndefault_floating_border pixel 16\n", path: "", fileSystem: .inMemory([:]))
+    let loaded = ConfigLoader.parse(
+        "[borders]\nstyle = \"pixel\"\nwidth = 6\nfloating_style = \"pixel\"\nfloating_width = 16\n",
+        path: "/tmp/ring.toml",
+        fileSystem: .inMemory([:])
+    )
     customizer.present(snapshot: .init(loaded: loaded, containerBorders: [:]), anchor: nil)
-    #expect(segmented.selectedSegment == 1)
+    contentView.layoutSubtreeIfNeeded()
+
+    let basicFrameHeight = panel.frame.height
+    assertNoClippedControls(in: contentView)
+    #expect(!thicknessControl.isHiddenOrHasHiddenAncestor)
+    #expect(floatingPopup.isHiddenOrHasHiddenAncestor)
+
+    tabControl.selectedSegment = 1
+    _ = tabControl.sendAction(tabControl.action, to: tabControl.target)
+    contentView.layoutSubtreeIfNeeded()
+
+    #expect(panel.frame.height == basicFrameHeight)
+    #expect(thicknessControl.isHiddenOrHasHiddenAncestor)
+    #expect(!floatingPopup.isHiddenOrHasHiddenAncestor)
+    assertNoClippedControls(in: contentView)
+
+    tabControl.selectedSegment = 0
+    _ = tabControl.sendAction(tabControl.action, to: tabControl.target)
+    contentView.layoutSubtreeIfNeeded()
+    #expect(panel.frame.height == basicFrameHeight)
+    assertNoClippedControls(in: contentView)
+
+    customizer.flushAndClose()
+}
+
+@MainActor
+@Test func borderCustomizerSwitchTogglesBordersAndRestoresLastTiledWidth() throws {
+    var applied: [BorderCustomization] = []
+    let customizer = BorderCustomizer(
+        onApply: { updated, _, _, _ in applied.append(updated) },
+        onWrite: { _, _ in true }
+    )
+    let loaded = ConfigLoader.parse(
+        "[borders]\nstyle = \"none\"\nfloating_style = \"none\"\n",
+        path: "/tmp/ring.toml",
+        fileSystem: .inMemory([:])
+    )
+    let panel = customizer.ensurePanel()
+    let contentView = try #require(panel.contentView)
+    customizer.present(snapshot: .init(loaded: loaded, containerBorders: [:]), anchor: nil)
+
+    let enableSwitch = try #require(allViews(of: NSSwitch.self, in: contentView).first)
+    let tabControl = try segmentedControl(in: contentView, labels: ["Basic", "Advanced"])
+    let thicknessControl = try segmentedControl(in: contentView, labels: ["1 pt", "2 pt", "3 pt", "4 pt"])
+
+    #expect(enableSwitch.state == .off)
+    #expect(!thicknessControl.isEnabled)
+    #expect(tabControl.isEnabled)
+    let card = try #require(
+        sequence(first: thicknessControl as NSView, next: \.superview).first { abs($0.alphaValue - 0.45) < 0.01 }
+    )
+
+    enableSwitch.state = .on
+    _ = enableSwitch.sendAction(enableSwitch.action, to: enableSwitch.target)
+    #expect(applied.last?.defaultBorder == BorderSetting(style: .pixel, width: 2))
+    #expect(thicknessControl.isEnabled)
+    #expect(thicknessControl.selectedSegment == 1)
+    #expect(card.alphaValue == 1)
+
+    thicknessControl.selectedSegment = 3
+    _ = thicknessControl.sendAction(thicknessControl.action, to: thicknessControl.target)
+    #expect(applied.last?.defaultBorder == BorderSetting(style: .pixel, width: 4))
+
+    enableSwitch.state = .off
+    _ = enableSwitch.sendAction(enableSwitch.action, to: enableSwitch.target)
+    #expect(applied.last?.defaultBorder == BorderSetting(style: .none, width: 0))
+    #expect(!thicknessControl.isEnabled)
+    #expect(tabControl.isEnabled)
+
+    enableSwitch.state = .on
+    _ = enableSwitch.sendAction(enableSwitch.action, to: enableSwitch.target)
+    #expect(applied.last?.defaultBorder == BorderSetting(style: .pixel, width: 4))
+    #expect(thicknessControl.selectedSegment == 3)
+
+    customizer.flushAndClose()
+}
+
+@MainActor
+@Test func borderCustomizerThicknessChipsAndCustomWidthStepper() throws {
+    var applied: [BorderCustomization] = []
+    let customizer = BorderCustomizer(
+        onApply: { updated, _, _, _ in applied.append(updated) },
+        onWrite: { _, _ in true }
+    )
+    let loaded = ConfigLoader.parse(
+        "[borders]\nstyle = \"pixel\"\nwidth = 6\n",
+        path: "/tmp/ring.toml",
+        fileSystem: .inMemory([:])
+    )
+    let panel = customizer.ensurePanel()
+    let contentView = try #require(panel.contentView)
+    customizer.present(snapshot: .init(loaded: loaded, containerBorders: [:]), anchor: nil)
+
+    let thicknessControl = try segmentedControl(in: contentView, labels: ["1 pt", "2 pt", "3 pt", "4 pt"])
+    let thicknessStepper = try #require(allViews(of: NSStepper.self, in: contentView).first {
+        !$0.isHiddenOrHasHiddenAncestor
+    })
+    let readout = try #require(allViews(of: NSTextField.self, in: contentView).first {
+        $0.stringValue == "6 pt"
+    })
+
+    #expect(thicknessControl.selectedSegment == -1)
+    #expect(!readout.isHidden)
+    #expect(thicknessStepper.doubleValue == 6)
+
+    thicknessControl.selectedSegment = 0
+    _ = thicknessControl.sendAction(thicknessControl.action, to: thicknessControl.target)
+    #expect(applied.last?.defaultBorder == BorderSetting(style: .pixel, width: 1))
+    #expect(thicknessControl.selectedSegment == 0)
+    #expect(readout.isHidden)
+
+    thicknessControl.selectedSegment = 2
+    _ = thicknessControl.sendAction(thicknessControl.action, to: thicknessControl.target)
+    #expect(applied.last?.defaultBorder == BorderSetting(style: .pixel, width: 3))
+    #expect(thicknessStepper.doubleValue == 3)
+
+    thicknessStepper.doubleValue = 7
+    _ = thicknessStepper.sendAction(thicknessStepper.action, to: thicknessStepper.target)
+    #expect(applied.last?.defaultBorder == BorderSetting(style: .pixel, width: 7))
+    #expect(thicknessControl.selectedSegment == -1)
+    #expect(!readout.isHidden)
+    #expect(readout.stringValue == "7 pt")
+
+    customizer.flushAndClose()
+}
+
+@MainActor
+@Test func borderCustomizerPresetsApplyColorsAndHighlightActive() throws {
+    var applied: [BorderCustomization] = []
+    let customizer = BorderCustomizer(
+        onApply: { updated, _, _, _ in applied.append(updated) },
+        onWrite: { _, _ in true }
+    )
+    let loaded = ConfigLoader.parse(
+        "[borders]\nstyle = \"pixel\"\nwidth = 2\n",
+        path: "/tmp/ring.toml",
+        fileSystem: .inMemory([:])
+    )
+    let panel = customizer.ensurePanel()
+    let contentView = try #require(panel.contentView)
+    customizer.present(snapshot: .init(loaded: loaded, containerBorders: [:]), anchor: nil)
+
+    let buttons = allViews(of: NSButton.self, in: contentView)
+    let teal = try #require(buttons.first { $0.toolTip == "Teal" })
+    let blue = try #require(buttons.first { $0.toolTip == "Blue" })
+    let white = try #require(buttons.first { $0.toolTip == "White" })
+    let amber = try #require(buttons.first { $0.toolTip == "Amber" })
+    let mint = try #require(buttons.first { $0.toolTip == "Mint" })
+
+    teal.performClick(nil)
+    #expect(applied.last?.focused.childBorder == Color(red: 0x00, green: 0x8c, blue: 0xb4))
+    #expect(applied.last?.unfocused.childBorder == Color(red: 0x44, green: 0x44, blue: 0x44))
+    #expect(teal.state == .on)
+    #expect(blue.state == .off)
+
+    white.performClick(nil)
+    #expect(applied.last?.focused.childBorder == Color(red: 0xff, green: 0xff, blue: 0xff))
+    #expect(applied.last?.unfocused.childBorder == Color(red: 0x48, green: 0x48, blue: 0x4a))
+    #expect(white.state == .on)
+    #expect(teal.state == .off)
+
+    amber.performClick(nil)
+    #expect(applied.last?.focused.childBorder == Color(red: 0xff, green: 0x9f, blue: 0x0a))
+    #expect(applied.last?.unfocused.childBorder == Color(red: 0x3a, green: 0x3a, blue: 0x3c))
+    #expect(amber.state == .on)
+    #expect(white.state == .off)
+
+    mint.performClick(nil)
+    #expect(applied.last?.focused.childBorder == Color(red: 0x30, green: 0xd1, blue: 0x58))
+    #expect(applied.last?.unfocused.childBorder == Color(red: 0x3a, green: 0x3a, blue: 0x3c))
+    #expect(mint.state == .on)
+
+    blue.performClick(nil)
+    #expect(applied.last?.focused.childBorder == Color(red: 0x0a, green: 0x84, blue: 0xff))
+    #expect(applied.last?.unfocused.childBorder == Color(red: 0x3a, green: 0x3a, blue: 0x3c))
+    #expect(blue.state == .on)
+    #expect(mint.state == .off)
+
+    customizer.flushAndClose()
+}
+
+@MainActor
+@Test func borderCustomizerDoneFlushesPendingWriteClosesAndShowsConfigFilename() throws {
+    var writes: [(path: String, text: String)] = []
+    let customizer = BorderCustomizer(
+        onApply: { _, _, _, _ in },
+        onWrite: { path, text in
+            writes.append((path, text))
+            return true
+        }
+    )
+
+    let tomlLoaded = ConfigLoader.parse(
+        "[borders]\nstyle = \"pixel\"\nwidth = 2\n",
+        path: "/Users/test/.config/ring/ring.toml",
+        fileSystem: .inMemory([:])
+    )
+    let panel = customizer.ensurePanel()
+    let contentView = try #require(panel.contentView)
+    customizer.present(snapshot: .init(loaded: tomlLoaded, containerBorders: [:]), anchor: nil)
+
+    #expect(!(panel.firstResponder is NSTextField))
+    #expect(!(panel.firstResponder is NSTextView))
+
+    let statusLabels = { allViews(of: NSTextField.self, in: contentView).map(\.stringValue) }
+    #expect(statusLabels().contains("Saved to ring.toml"))
+
+    let thicknessControl = try segmentedControl(in: contentView, labels: ["1 pt", "2 pt", "3 pt", "4 pt"])
+    thicknessControl.selectedSegment = 2
+    _ = thicknessControl.sendAction(thicknessControl.action, to: thicknessControl.target)
+
+    #expect(writes.isEmpty)
+    #expect(statusLabels().contains("Saving…"))
+
+    let doneButton = try #require(allViews(of: NSButton.self, in: contentView).first { $0.title == "Done" })
+    #expect(doneButton.bezelColor == .controlAccentColor)
+    doneButton.performClick(nil)
+
+    #expect(writes.count == 1)
+    #expect(writes.first?.path == "/Users/test/.config/ring/ring.toml")
+    #expect(writes.first?.text.contains("width = 3") == true)
+    #expect(!panel.isVisible)
+    #expect(statusLabels().contains("Saved to ring.toml"))
+
+    let i3Loaded = ConfigLoader.parse(
+        "default_border pixel 2\n",
+        path: "/Users/test/.config/ring/config",
+        fileSystem: .inMemory([:])
+    )
+    customizer.present(snapshot: .init(loaded: i3Loaded, containerBorders: [:]), anchor: nil)
+    #expect(statusLabels().contains("Saved to config"))
+    #expect(!(panel.firstResponder is NSTextField))
+    #expect(!(panel.firstResponder is NSTextView))
+    customizer.flushAndClose()
+
+    let failingCustomizer = BorderCustomizer(
+        onApply: { _, _, _, _ in },
+        onWrite: { _, _ in false }
+    )
+    let failingPanel = failingCustomizer.ensurePanel()
+    let failingContent = try #require(failingPanel.contentView)
+    failingCustomizer.present(snapshot: .init(loaded: tomlLoaded, containerBorders: [:]), anchor: nil)
+    let failingThickness = try segmentedControl(in: failingContent, labels: ["1 pt", "2 pt", "3 pt", "4 pt"])
+    failingThickness.selectedSegment = 3
+    _ = failingThickness.sendAction(failingThickness.action, to: failingThickness.target)
+    failingCustomizer.flushAndClose()
+    #expect(allViews(of: NSTextField.self, in: failingContent).map(\.stringValue).contains("Could not save"))
+}
+
+@MainActor
+@Test func borderCustomizerHandlesLegacyNormalBorderConfigAsEnabled() throws {
+    let customizer = BorderCustomizer(
+        onApply: { _, _, _, _ in },
+        onWrite: { _, _ in true }
+    )
+    let panel = customizer.ensurePanel()
+    let contentView = try #require(panel.contentView)
+
+    let bareNormal = ConfigLoader.parse("default_border normal\n", path: "", fileSystem: .inMemory([:]))
+    customizer.present(snapshot: .init(loaded: bareNormal, containerBorders: [:]), anchor: nil)
+
+    let enableSwitch = try #require(allViews(of: NSSwitch.self, in: contentView).first)
+    let thicknessControl = try segmentedControl(in: contentView, labels: ["1 pt", "2 pt", "3 pt", "4 pt"])
+    #expect(enableSwitch.state == .on)
+    #expect(thicknessControl.isEnabled)
+    customizer.flushAndClose()
+
+    let loaded = ConfigLoader.parse(
+        "default_border normal 3\ndefault_floating_border pixel 16\n",
+        path: "",
+        fileSystem: .inMemory([:])
+    )
+    customizer.present(snapshot: .init(loaded: loaded, containerBorders: [:]), anchor: nil)
+    #expect(enableSwitch.state == .on)
+    #expect(thicknessControl.selectedSegment == 2)
+
+    let tabControl = try segmentedControl(in: contentView, labels: ["Basic", "Advanced"])
+    tabControl.selectedSegment = 1
+    _ = tabControl.sendAction(tabControl.action, to: tabControl.target)
+
+    let floatingPopup = try #require(allViews(of: NSPopUpButton.self, in: contentView).first {
+        $0.itemTitles.contains("Match Tiled")
+    })
     #expect(floatingPopup.indexOfSelectedItem == 2)
-    let stepper = try #require(allControls(of: NSStepper.self, in: contentView).first)
-    #expect(stepper.maxValue == 16)
-    #expect(stepper.doubleValue == 16)
+    let floatingStepper = try #require(allViews(of: NSStepper.self, in: contentView).first {
+        !$0.isHiddenOrHasHiddenAncestor
+    })
+    #expect(floatingStepper.maxValue == 16)
+    #expect(floatingStepper.doubleValue == 16)
     customizer.flushAndClose()
 }
 
