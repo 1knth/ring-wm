@@ -8,6 +8,28 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         var containerBorders: [ConID: (BorderStyle, Int)]
     }
 
+    private enum ColorRole {
+        case focused
+        case unfocused
+        case inactive
+        case indicator
+
+        func apply(_ color: RingLang.Color, to customization: inout BorderCustomization) {
+            switch self {
+            case .focused:
+                customization.focused.childBorder = color
+            case .unfocused:
+                customization.unfocused.childBorder = color
+                customization.unfocused.indicator = color
+            case .inactive:
+                customization.focusedInactive.childBorder = color
+                customization.focusedInactive.indicator = color
+            case .indicator:
+                customization.focused.indicator = color
+            }
+        }
+    }
+
     private struct ColorPreset {
         let name: String
         let focused: RingLang.Color
@@ -427,16 +449,11 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         floatingPopup.target = self
         floatingPopup.action = #selector(floatingStyleChanged)
 
-        for (well, action) in [
-            (focusedWell, #selector(focusedColorChanged)),
-            (unfocusedWell, #selector(unfocusedColorChanged)),
-            (inactiveWell, #selector(inactiveColorChanged)),
-            (indicatorWell, #selector(indicatorColorChanged)),
-        ] {
+        for well in [focusedWell, unfocusedWell, inactiveWell, indicatorWell] {
             well.supportsAlpha = true
             well.controlSize = .small
             well.target = self
-            well.action = action
+            well.action = #selector(colorWellChanged(_:))
         }
 
         for field in [focusedHexField, unfocusedHexField, inactiveHexField, indicatorHexField] {
@@ -705,6 +722,22 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         statusLabel.stringValue = saved ? savedStatusText : "Could not save"
     }
 
+    private func colorRole(for field: NSTextField) -> ColorRole? {
+        if field === focusedHexField { return .focused }
+        if field === unfocusedHexField { return .unfocused }
+        if field === inactiveHexField { return .inactive }
+        if field === indicatorHexField { return .indicator }
+        return nil
+    }
+
+    private func colorRole(for well: NSColorWell) -> ColorRole? {
+        if well === focusedWell { return .focused }
+        if well === unfocusedWell { return .unfocused }
+        if well === inactiveWell { return .inactive }
+        if well === indicatorWell { return .indicator }
+        return nil
+    }
+
     private func applyHexInput(from field: NSTextField) {
         let trimmed = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let candidate = trimmed.hasPrefix("#") ? trimmed : "#" + trimmed
@@ -712,20 +745,9 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
             syncControls()
             return
         }
+        guard let role = colorRole(for: field) else { return }
         var next = current
-        if field === focusedHexField {
-            next.focused.childBorder = parsed
-        } else if field === unfocusedHexField {
-            next.unfocused.childBorder = parsed
-            next.unfocused.indicator = parsed
-        } else if field === inactiveHexField {
-            next.focusedInactive.childBorder = parsed
-            next.focusedInactive.indicator = parsed
-        } else if field === indicatorHexField {
-            next.focused.indicator = parsed
-        } else {
-            return
-        }
+        role.apply(parsed, to: &next)
         if next == current {
             syncControls()
         } else {
@@ -783,9 +805,8 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         else { return }
         let preset = Self.presets[sender.tag]
         var next = current
-        next.focused.childBorder = preset.focused
-        next.unfocused.childBorder = preset.unfocused
-        next.unfocused.indicator = preset.unfocused
+        ColorRole.focused.apply(preset.focused, to: &next)
+        ColorRole.unfocused.apply(preset.unfocused, to: &next)
         applyChange(next)
     }
 
@@ -818,35 +839,10 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         applyChange(next)
     }
 
-    @objc private func focusedColorChanged() {
-        guard !isSyncingControls, isBordersEnabled else { return }
+    @objc private func colorWellChanged(_ sender: NSColorWell) {
+        guard !isSyncingControls, isBordersEnabled, let role = colorRole(for: sender) else { return }
         var next = current
-        next.focused.childBorder = ringColor(focusedWell.color)
-        applyChange(next)
-    }
-
-    @objc private func unfocusedColorChanged() {
-        guard !isSyncingControls, isBordersEnabled else { return }
-        let color = ringColor(unfocusedWell.color)
-        var next = current
-        next.unfocused.childBorder = color
-        next.unfocused.indicator = color
-        applyChange(next)
-    }
-
-    @objc private func inactiveColorChanged() {
-        guard !isSyncingControls, isBordersEnabled else { return }
-        let color = ringColor(inactiveWell.color)
-        var next = current
-        next.focusedInactive.childBorder = color
-        next.focusedInactive.indicator = color
-        applyChange(next)
-    }
-
-    @objc private func indicatorColorChanged() {
-        guard !isSyncingControls, isBordersEnabled else { return }
-        var next = current
-        next.focused.indicator = ringColor(indicatorWell.color)
+        role.apply(ringColor(sender.color), to: &next)
         applyChange(next)
     }
 

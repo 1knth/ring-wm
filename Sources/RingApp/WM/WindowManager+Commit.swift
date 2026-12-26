@@ -580,26 +580,44 @@ extension WindowManager {
         write(wanted, to: record)
     }
 
+    struct FloatingWrapperInsets {
+        let left: CGFloat
+        let top: CGFloat
+        let extraWidth: CGFloat
+        let extraHeight: CGFloat
+
+        init(con: Con, wrapper: Con) {
+            let old = con.windowRect
+            left = old.isEmpty ? 0 : old.minX - wrapper.rect.minX
+            top = old.isEmpty ? 0 : old.minY - wrapper.rect.minY
+            extraWidth = old.isEmpty ? 0 : wrapper.rect.width - old.width
+            extraHeight = old.isEmpty ? 0 : wrapper.rect.height - old.height
+        }
+
+        func wrapperRect(for frame: CGRect) -> CGRect {
+            CGRect(
+                x: frame.minX - left,
+                y: frame.minY - top,
+                width: frame.width + extraWidth,
+                height: frame.height + extraHeight
+            )
+        }
+
+        func windowRect(in wrapperRect: CGRect) -> CGRect {
+            CGRect(
+                x: wrapperRect.minX + left,
+                y: wrapperRect.minY + top,
+                width: max(0, wrapperRect.width - extraWidth),
+                height: max(0, wrapperRect.height - extraHeight)
+            )
+        }
+    }
+
     private func floatingWindow(_ con: Con, _ record: WindowRecord, movedTo frame: CGRect, adopt: Bool = true) {
         guard let wrapper = con.floatingWrapper else { return }
-        let old = con.windowRect
-        let leftInset = old.isEmpty ? 0 : old.minX - wrapper.rect.minX
-        let topInset = old.isEmpty ? 0 : old.minY - wrapper.rect.minY
-        let extraWidth = old.isEmpty ? 0 : wrapper.rect.width - old.width
-        let extraHeight = old.isEmpty ? 0 : wrapper.rect.height - old.height
-        let rect = CGRect(
-            x: frame.minX - leftInset,
-            y: frame.minY - topInset,
-            width: frame.width + extraWidth,
-            height: frame.height + extraHeight
-        )
-        treeFloatingMoved(wrapper, to: rect)
-        con.windowRect = CGRect(
-            x: wrapper.rect.minX + leftInset,
-            y: wrapper.rect.minY + topInset,
-            width: max(0, wrapper.rect.width - extraWidth),
-            height: max(0, wrapper.rect.height - extraHeight)
-        )
+        let insets = FloatingWrapperInsets(con: con, wrapper: wrapper)
+        treeFloatingMoved(wrapper, to: insets.wrapperRect(for: frame))
+        con.windowRect = insets.windowRect(in: wrapper.rect)
         if adopt { ledger.adopt(record.id, frame) }
         scheduleCommit()
     }

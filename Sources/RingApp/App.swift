@@ -718,35 +718,31 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         if verbose { forward.append("-V") }
         forward.append("-a")
 
+        let target: String
+        let targetVar: String
+        let launchCommand: String
         if let resolved = bundleURL?.resolvingSymlinksInPath(), resolved.pathExtension == "app" {
-            let script = """
-                trap '' HUP
-                old_pid="$1"
-                target="$2"
-                shift 2
-                i=0
-                while kill -0 "$old_pid" 2>/dev/null && [ "$i" -lt 100 ]; do
-                  sleep 0.05
-                  i=$((i + 1))
-                done
-                /usr/bin/open -n -g "$target" --args "$@"
-                """
-            return ["-c", script, "ring-restart", String(oldPID), resolved.path] + forward
+            target = resolved.path
+            targetVar = "target"
+            launchCommand = #"/usr/bin/open -n -g "$target" --args "$@""#
+        } else {
+            target = executablePath
+            targetVar = "exe"
+            launchCommand = #"\#(restartMarker)=1 exec "$exe" "$@""#
         }
-
         let script = """
             trap '' HUP
             old_pid="$1"
-            exe="$2"
+            \(targetVar)="$2"
             shift 2
             i=0
             while kill -0 "$old_pid" 2>/dev/null && [ "$i" -lt 100 ]; do
               sleep 0.05
               i=$((i + 1))
             done
-            \(restartMarker)=1 exec "$exe" "$@"
+            \(launchCommand)
             """
-        return ["-c", script, "ring-restart", String(oldPID), executablePath] + forward
+        return ["-c", script, "ring-restart", String(oldPID), target] + forward
     }
 
     private func restart() {

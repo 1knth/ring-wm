@@ -96,6 +96,28 @@ enum BorderConfigPatcher {
         }
     }
 
+    private struct LineDocument {
+        var lines: [String]
+        let lineEnding: String
+        let hasTrailingNewline: Bool
+        let wasEmpty: Bool
+
+        init(_ text: String) {
+            wasEmpty = text.isEmpty
+            hasTrailingNewline = text.hasSuffix("\n")
+            var physical = text.components(separatedBy: "\n")
+            if hasTrailingNewline { physical.removeLast() }
+            lineEnding = physical.first?.hasSuffix("\r") == true ? "\r\n" : "\n"
+            lines = physical.map { $0.hasSuffix("\r") ? String($0.dropLast()) : $0 }
+        }
+
+        func rendered() -> String {
+            if lines.isEmpty { return "" }
+            let joined = lines.joined(separator: lineEnding)
+            return hasTrailingNewline || wasEmpty ? joined + lineEnding : joined
+        }
+    }
+
     private struct LineSpan {
         var range: ClosedRange<Int>
         var text: String
@@ -118,13 +140,9 @@ enum BorderConfigPatcher {
         let changed = Directive.allCases.filter { $0.changed(from: original, to: updated) }
         guard !changed.isEmpty else { return text }
 
-        let hasTrailingNewline = text.hasSuffix("\n")
-        var physical = text.components(separatedBy: "\n")
-        if hasTrailingNewline { physical.removeLast() }
-        let lineEnding = physical.first?.hasSuffix("\r") == true ? "\r\n" : "\n"
-        let stripped = physical.map { $0.hasSuffix("\r") ? String($0.dropLast()) : $0 }
+        var document = LineDocument(text)
 
-        let spans = logicalSpans(stripped)
+        let spans = logicalSpans(document.lines)
         var lastMatch: [Directive: LineSpan] = [:]
         var anchorLine: Int?
         var blockDepth = 0
@@ -178,11 +196,10 @@ enum BorderConfigPatcher {
             }
         }
 
-        var output = stripped
         var anchor = anchorLine
         for replacement in replacements.sorted(by: { $0.range.lowerBound > $1.range.lowerBound }) {
             let removedCount = replacement.range.count - 1
-            output.replaceSubrange(replacement.range, with: [replacement.line])
+            document.lines.replaceSubrange(replacement.range, with: [replacement.line])
             if let current = anchor {
                 if current >= replacement.range.upperBound {
                     anchor = current - removedCount
@@ -193,13 +210,11 @@ enum BorderConfigPatcher {
         }
 
         if !insertions.isEmpty {
-            let index = anchor.map { $0 + 1 } ?? fallbackInsertIndex(in: output)
-            output.insert(contentsOf: insertions, at: min(index, output.count))
+            let index = anchor.map { $0 + 1 } ?? fallbackInsertIndex(in: document.lines)
+            document.lines.insert(contentsOf: insertions, at: min(index, document.lines.count))
         }
 
-        if output.isEmpty { return "" }
-        let joined = output.joined(separator: lineEnding)
-        return hasTrailingNewline || text.isEmpty ? joined + lineEnding : joined
+        return document.rendered()
     }
 
     private static func logicalSpans(_ lines: [String]) -> [LineSpan] {
@@ -303,28 +318,24 @@ enum BorderConfigPatcher {
         }
 
         var updates: [TomlUpdate] = []
-        if original.defaultBorder != updated.defaultBorder {
-            if original.defaultBorder.style != updated.defaultBorder.style {
-                updates.append(TomlUpdate(key: "style", value: "\"\(updated.defaultBorder.style.rawValue)\"", insertIfMissing: true))
+        func appendBorderUpdates(from old: BorderSetting, to new: BorderSetting, styleKey: String, widthKey: String) {
+            guard old != new else { return }
+            if old.style != new.style {
+                updates.append(TomlUpdate(key: styleKey, value: "\"\(new.style.rawValue)\"", insertIfMissing: true))
             }
-            if updated.defaultBorder.style != .none {
-                updates.append(TomlUpdate(key: "width", value: "\(max(0, updated.defaultBorder.width))", insertIfMissing: true))
+            if new.style != .none {
+                updates.append(TomlUpdate(key: widthKey, value: "\(max(0, new.width))", insertIfMissing: true))
             } else {
-                updates.append(TomlUpdate(key: "width", value: "0", insertIfMissing: false))
+                updates.append(TomlUpdate(key: widthKey, value: "0", insertIfMissing: false))
             }
         }
-        if original.defaultFloatingBorder != updated.defaultFloatingBorder {
-            if original.defaultFloatingBorder.style != updated.defaultFloatingBorder.style {
-                updates.append(
-                    TomlUpdate(key: "floating_style", value: "\"\(updated.defaultFloatingBorder.style.rawValue)\"", insertIfMissing: true)
-                )
-            }
-            if updated.defaultFloatingBorder.style != .none {
-                updates.append(TomlUpdate(key: "floating_width", value: "\(max(0, updated.defaultFloatingBorder.width))", insertIfMissing: true))
-            } else {
-                updates.append(TomlUpdate(key: "floating_width", value: "0", insertIfMissing: false))
-            }
-        }
+        appendBorderUpdates(from: original.defaultBorder, to: updated.defaultBorder, styleKey: "style", widthKey: "width")
+        appendBorderUpdates(
+            from: original.defaultFloatingBorder,
+            to: updated.defaultFloatingBorder,
+            styleKey: "floating_style",
+            widthKey: "floating_width"
+        )
         if original.smartBorders != updated.smartBorders {
             updates.append(TomlUpdate(key: "smart", value: "\"\(formatSmartBorders(updated.smartBorders))\"", insertIfMissing: true))
         }
@@ -345,17 +356,13 @@ enum BorderConfigPatcher {
         }
         guard !updates.isEmpty else { return text }
 
-        let hasTrailingNewline = text.hasSuffix("\n")
-        var physical = text.components(separatedBy: "\n")
-        if hasTrailingNewline { physical.removeLast() }
-        let lineEnding = physical.first?.hasSuffix("\r") == true ? "\r\n" : "\n"
-        var output = physical.map { $0.hasSuffix("\r") ? String($0.dropLast()) : $0 }
+        var document = LineDocument(text)
 
         var migrated: [(key: String, value: String)] = []
         var topLevelRemovals: [Int] = []
         var topLevelArrayDepth = 0
 
-        for (index, line) in output.enumerated() {
+        for (index, line) in document.lines.enumerated() {
             let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
             if topLevelArrayDepth == 0 {
                 if trimmed.hasPrefix("[") { break }
@@ -382,7 +389,7 @@ enum BorderConfigPatcher {
         }
 
         for index in topLevelRemovals.reversed() {
-            output.remove(at: index)
+            document.lines.remove(at: index)
         }
 
         var arrayDepth = 0
@@ -392,7 +399,7 @@ enum BorderConfigPatcher {
         var sectionIndent: String?
         var existingKeys: [String: (index: Int, indent: String)] = [:]
 
-        for (index, line) in output.enumerated() {
+        for (index, line) in document.lines.enumerated() {
             let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
             if arrayDepth == 0 {
                 if trimmed.hasPrefix("[[") {
@@ -431,14 +438,14 @@ enum BorderConfigPatcher {
             }
             for update in updates where !handledUpdates.contains(update.key) {
                 if let existing = existingKeys[update.key] {
-                    output[existing.index] = "\(existing.indent)\(update.key) = \(update.value)"
+                    document.lines[existing.index] = "\(existing.indent)\(update.key) = \(update.value)"
                 } else if update.insertIfMissing {
                     insertions.append("\(indent)\(update.key) = \(update.value)")
                 }
             }
             if !insertions.isEmpty {
                 let insertAt = (bordersLastContentIndex ?? headerIndex) + 1
-                output.insert(contentsOf: insertions, at: min(insertAt, output.count))
+                document.lines.insert(contentsOf: insertions, at: min(insertAt, document.lines.count))
             }
         } else {
             var entries = migrated
@@ -450,19 +457,17 @@ enum BorderConfigPatcher {
                 }
             }
             if !entries.isEmpty {
-                if let last = output.last, !last.trimmingCharacters(in: .whitespaces).isEmpty {
-                    output.append("")
+                if let last = document.lines.last, !last.trimmingCharacters(in: .whitespaces).isEmpty {
+                    document.lines.append("")
                 }
-                output.append("[borders]")
+                document.lines.append("[borders]")
                 for entry in entries {
-                    output.append("\(entry.key) = \(entry.value)")
+                    document.lines.append("\(entry.key) = \(entry.value)")
                 }
             }
         }
 
-        if output.isEmpty { return "" }
-        let joined = output.joined(separator: lineEnding)
-        return hasTrailingNewline || text.isEmpty ? joined + lineEnding : joined
+        return document.rendered()
     }
 
     private static func parseTomlTableHeader(_ trimmed: Substring) -> String? {

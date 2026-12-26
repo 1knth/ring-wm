@@ -1,4 +1,5 @@
 import AppKit
+import RingIPC
 import RingLang
 import RingModel
 
@@ -48,6 +49,14 @@ enum ConfigLoader {
 
     static func isTomlPath(_ path: String) -> Bool {
         path.lowercased().hasSuffix(".toml")
+    }
+
+    static func socketPath(
+        for config: Config,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> String {
+        let envSocket = IPCSocketPath.environmentVariables.compactMap { environment[$0] }.first { !$0.isEmpty }
+        return envSocket ?? config.ipcSocket.map { absolute($0) } ?? IPCSocketPath.defaultPath(environment: environment)
     }
 
     /// A path as the user gave it, made absolute.

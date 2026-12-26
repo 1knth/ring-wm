@@ -235,21 +235,27 @@ extension WindowManager {
 
     // MARK: Asking the app
 
-    private func describeBatch(_ batch: [WindowRecord]) {
-        guard !batch.isEmpty else { return }
-        var byPID: [Int32: [(id: UInt32, generation: Int, bundleID: String)]] = [:]
+    private func groupedByPID(_ batch: [WindowRecord]) -> [(pid: Int32, records: [WindowRecord], checkFullscreen: Bool)] {
+        var byPID: [Int32: [WindowRecord]] = [:]
         var pidOrder: [Int32] = []
         for record in batch {
             if byPID[record.pid] == nil { pidOrder.append(record.pid) }
-            byPID[record.pid, default: []].append((record.id, record.generation, record.bundleID))
+            byPID[record.pid, default: []].append(record)
         }
-        for pid in pidOrder {
-            guard let group = byPID[pid] else { continue }
-            let ids = group.map(\.id)
+        return pidOrder.compactMap { pid in
+            guard let group = byPID[pid] else { return nil }
             let checkFullscreen = group.contains { !WindowClassifier.titleBarOptional.contains($0.bundleID) }
-            apps.describe(ids, pid: pid, checkFullscreenButton: checkFullscreen) { [weak self] descriptions in
+            return (pid, group, checkFullscreen)
+        }
+    }
+
+    private func describeBatch(_ batch: [WindowRecord]) {
+        guard !batch.isEmpty else { return }
+        for (pid, group, checkFullscreen) in groupedByPID(batch) {
+            let entries = group.map { (id: $0.id, generation: $0.generation) }
+            apps.describe(entries.map(\.id), pid: pid, checkFullscreenButton: checkFullscreen) { [weak self] descriptions in
                 guard let self, self.isRunning else { return }
-                for entry in group {
+                for entry in entries {
                     self.handleDescribed(entry.id, generation: entry.generation, description: descriptions[entry.id])
                 }
                 if !self.isStartingUp { self.commitIfNeeded() }
@@ -304,20 +310,12 @@ extension WindowManager {
 
     private func reacquaintBatch(_ batch: [WindowRecord]) {
         guard !batch.isEmpty else { return }
-        var byPID: [Int32: [WindowRecord]] = [:]
-        var pidOrder: [Int32] = []
-        for record in batch {
-            if byPID[record.pid] == nil { pidOrder.append(record.pid) }
-            byPID[record.pid, default: []].append(record)
-        }
-        for pid in pidOrder {
-            guard let group = byPID[pid] else { continue }
+        for (pid, group, checkFullscreen) in groupedByPID(batch) {
             let ids = group.map(\.id)
-            let checkFullscreen = group.contains { !WindowClassifier.titleBarOptional.contains($0.bundleID) }
             apps.describe(ids, pid: pid, checkFullscreenButton: checkFullscreen) { [weak self] descriptions in
                 guard let self, self.isRunning else { return }
-                for record in group {
-                    self.handleReacquainted(record.id, description: descriptions[record.id], attempt: 0)
+                for id in ids {
+                    self.handleReacquainted(id, description: descriptions[id], attempt: 0)
                 }
             }
         }
@@ -560,17 +558,7 @@ extension WindowManager {
         let adoptFloatingFrame = reason == .minimized && kept.floatingContainer != nil
             && record.facts.frame.width >= 1 && record.facts.frame.height >= 1
         if adoptFloatingFrame, let wrapper = kept.floatingContainer {
-            let old = kept.con.windowRect
-            let leftInset = old.isEmpty ? 0 : old.minX - wrapper.rect.minX
-            let topInset = old.isEmpty ? 0 : old.minY - wrapper.rect.minY
-            let extraWidth = old.isEmpty ? 0 : wrapper.rect.width - old.width
-            let extraHeight = old.isEmpty ? 0 : wrapper.rect.height - old.height
-            wrapper.rect = CGRect(
-                x: record.facts.frame.minX - leftInset,
-                y: record.facts.frame.minY - topInset,
-                width: record.facts.frame.width + extraWidth,
-                height: record.facts.frame.height + extraHeight
-            )
+            wrapper.rect = FloatingWrapperInsets(con: kept.con, wrapper: wrapper).wrapperRect(for: record.facts.frame)
         }
         guard treeUnpark(kept, record.info, geometry: geometry, focus: takesFocus) != nil else {
             manage(record, hint: kept.place, returning: true)

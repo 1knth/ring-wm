@@ -66,11 +66,9 @@ enum Doctor {
         let os = systemVersion()
         let grantsPerApp = AXRegistry.grantsPerApp
         let loaded = ConfigLoader.load(path: configPath)
-        let env = ProcessInfo.processInfo.environment
-        let envSocket = IPCSocketPath.environmentVariables.compactMap { env[$0] }.first { !$0.isEmpty }
-        let socket = envSocket ?? loaded.config.ipcSocket.map { ConfigLoader.absolute($0) } ?? IPCSocketPath.defaultPath()
+        let socket = ConfigLoader.socketPath(for: loaded.config)
         let running = queryRunning(socket: socket)
-        let pidWithoutIPC = running == nil ? runningRingPID() : nil
+        let pidWithoutIPC = running == nil ? Session.otherRingPID() : nil
 
         _ = NSApplication.shared
         let found = rn_capabilities()
@@ -290,20 +288,6 @@ enum Doctor {
             hideMethod: json["hide_method"] as? String,
             pausedForPermission: json["paused_for_permission"] as? Bool
         )
-    }
-
-    private static func runningRingPID() -> pid_t? {
-        let selfPID = getpid()
-        let parentPID = getppid()
-        var pids = [pid_t](repeating: 0, count: Int(proc_listallpids(nil, 0)) + 64)
-        let count = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size))
-        var name = [CChar](repeating: 0, count: 64)
-        for pid in pids.prefix(Int(max(count, 0))) where pid > 0 && pid != selfPID && pid != parentPID {
-            if proc_name(pid, &name, UInt32(name.count)) > 0, String(cString: name) == "ring" {
-                return pid
-            }
-        }
-        return nil
     }
 
     private static func systemVersion() -> (version: String, build: String?, major: Int) {

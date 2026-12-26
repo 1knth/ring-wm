@@ -397,7 +397,7 @@ final class Updater {
             }
         }
 
-        let wasRunning = hasOtherRunningRing()
+        let wasRunning = Session.otherRingPID() != nil
         if !stopRunningRingIfPresent() {
             FileHandle.standardError.write(Data("ring update: could not stop the running ring; quit it first and retry\n".utf8))
             return 1
@@ -458,34 +458,17 @@ final class Updater {
     }
 
     private static func stopRunningRingIfPresent() -> Bool {
-        let env = ProcessInfo.processInfo.environment
-        let envSocket = IPCSocketPath.environmentVariables.compactMap { env[$0] }.first { !$0.isEmpty }
-        let configSocket = ConfigLoader.load(path: nil).config.ipcSocket.map { ConfigLoader.absolute($0) }
-        let socket = envSocket ?? configSocket ?? IPCSocketPath.defaultPath()
+        let socket = ConfigLoader.socketPath(for: ConfigLoader.load(path: nil).config)
         if let client = try? IPCClient(path: socket, connectTimeout: 1, timeout: 2) {
             _ = try? client.request(.runCommand, "exit")
             client.close()
         }
         let deadline = Date().addingTimeInterval(4)
         while Date() < deadline {
-            if !hasOtherRunningRing() { return true }
+            if Session.otherRingPID() == nil { return true }
             usleep(100_000)
         }
-        return !hasOtherRunningRing()
-    }
-
-    private static func hasOtherRunningRing() -> Bool {
-        let selfPID = getpid()
-        let parentPID = getppid()
-        var pids = [pid_t](repeating: 0, count: Int(proc_listallpids(nil, 0)) + 64)
-        let count = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size))
-        var name = [CChar](repeating: 0, count: 64)
-        for pid in pids.prefix(Int(max(count, 0))) where pid > 0 && pid != selfPID && pid != parentPID {
-            if proc_name(pid, &name, UInt32(name.count)) > 0, String(cString: name) == "ring" {
-                return true
-            }
-        }
-        return false
+        return Session.otherRingPID() == nil
     }
 
     static func isUpdateAvailable(current: String, latest: ReleaseVersion) -> Bool {

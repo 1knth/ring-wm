@@ -38,6 +38,20 @@ enum Session {
         let started = process.kp_proc.p_starttime
         return TimeInterval(started.tv_sec) + TimeInterval(started.tv_usec) / 1_000_000
     }
+
+    static func otherRingPID() -> pid_t? {
+        let selfPID = getpid()
+        let parentPID = getppid()
+        var pids = [pid_t](repeating: 0, count: Int(proc_listallpids(nil, 0)) + 64)
+        let count = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size))
+        var name = [CChar](repeating: 0, count: 64)
+        for pid in pids.prefix(Int(max(count, 0))) where pid > 0 && pid != selfPID && pid != parentPID {
+            if proc_name(pid, &name, UInt32(name.count)) > 0, String(cString: name) == "ring" {
+                return pid
+            }
+        }
+        return nil
+    }
 }
 
 /// A Codable value kept in a file under Application Support, written atomically.
