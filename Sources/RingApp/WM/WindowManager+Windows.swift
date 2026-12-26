@@ -160,6 +160,7 @@ extension WindowManager {
         suspendHints[record.id] = nil
         tabs.forget(record.id)
         ledger.forget(record.id)
+        clearTrailingReassert(record.id)
         dragged.remove(record.id)
         apps.forget(record.id, pid: record.pid)
         records[record.id] = nil
@@ -429,6 +430,7 @@ extension WindowManager {
         record.isDragged = false
         dragged.remove(id)
         ledger.forget(id)
+        clearTrailingReassert(id)
         guard let con = tree.con(window: id) else { return }
         if keyWhenHidden == id { keyWhenHidden = nil }
         let tile = TabTracker.Tile(id: id, pid: record.pid, frame: frame)
@@ -451,6 +453,7 @@ extension WindowManager {
         record.stage = .suspended(reason)
         record.isDragged = false
         dragged.remove(record.id)
+        clearTrailingReassert(record.id)
         guard let con = tree.con(window: record.id) else { return }
         park(con, window: record.id)
     }

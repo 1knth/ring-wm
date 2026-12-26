@@ -97,6 +97,8 @@ final class WindowManager {
     /// The stacking order each workspace's borders and title bars were last put in, by workspace.
     var drawnStacking: [ConID: [UInt32]] = [:]
     var ledger = FrameLedger()
+    var trailingReasserts: [UInt32: ScheduledWork] = [:]
+    var trailingRejected: [UInt32: CGRect] = [:]
     var tabs = TabTracker()
     /// The containers of suspended windows (minimized, or their app hidden), kept whole outside the tree
     /// until the window is back. By window.
@@ -294,6 +296,9 @@ final class WindowManager {
         tidying?.cancel()
         retry?.cancel()
         missionControlCheck?.cancel()
+        for work in trailingReasserts.values { work.cancel() }
+        trailingReasserts.removeAll()
+        trailingRejected.removeAll()
         for (pid, app) in agents where app.assignedSpace != nil {
             server.assign(pid, toSpace: 0)
             agents[pid]?.assignedSpace = nil

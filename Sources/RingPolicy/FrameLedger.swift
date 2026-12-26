@@ -114,7 +114,15 @@ public struct FrameLedger: Sendable {
         entries[window] = nil
     }
 
-    static func same(_ a: CGRect, _ b: CGRect) -> Bool {
+    public mutating func retry(_ window: UInt32, now: TimeInterval) {
+        guard var entry = entries[window] else { return }
+        entry.reasserts = Array(repeating: now, count: Self.reassertLimit)
+        entry.inFlight = true
+        entry.settled = nil
+        entries[window] = entry
+    }
+
+    public static func same(_ a: CGRect, _ b: CGRect) -> Bool {
         abs(a.minX - b.minX) <= tolerance && abs(a.minY - b.minY) <= tolerance
             && abs(a.width - b.width) <= tolerance && abs(a.height - b.height) <= tolerance
     }

@@ -112,6 +112,7 @@ extension WindowManager {
             guard let record = records[target.id], !record.isDragged, !record.facts.isChangingFullscreen,
                   modifierDrag?.window != target.id, let frame = plan.frames[target.id] else { continue }
             if ledger.want(target.id, frame) {
+                clearTrailingReassert(target.id)
                 Log.debug("window \(target.id) (\(record.appName)) to \(frame)")
                 write(frame, to: record)
             }
@@ -125,6 +126,15 @@ extension WindowManager {
             if let actual {
                 self.ledger.wrote(id, requested: frame, actual: actual)
                 self.records[id]?.facts.frame = actual
+                if self.isRunning, !self.isPausedForPermission,
+                   let current = self.records[id], current.stage == .managed,
+                   !current.isDragged, !current.facts.isChangingFullscreen,
+                   self.modifierDrag?.window != id,
+                   let live = self.server.facts(id)?.frame,
+                   self.ledger.sighted(id, at: live) == .foreign {
+                    self.frameChanged(id)
+                    return
+                }
                 if actual != frame {
                     Log.debug("window \(id): asked for \(frame), its app made it \(actual)")
                     // Its border and title bar go around what it is, not what was asked.
@@ -310,6 +320,7 @@ extension WindowManager {
         checkHold()
         if held?.contains(id) == true {
             // The user is dragging or resizing it. Leave it alone until the button is released.
+            clearTrailingReassert(id)
             record.isDragged = true
             dragged.insert(id)
             decorationsFollow(id, to: frame)
@@ -359,18 +370,54 @@ extension WindowManager {
         }
     }
 
+    static let trailingReassertDelay: TimeInterval = 0.25
+
+    func clearTrailingReassert(_ id: UInt32) {
+        trailingReasserts.removeValue(forKey: id)?.cancel()
+        trailingRejected[id] = nil
+    }
+
+    private func canAdoptFloating(_ con: Con, window id: UInt32) -> Bool {
+        con.isInsideFloating && !cornerParked.contains(id)
+            && (usesSpaces || lastRender?.placement(of: id)?.isVisible == true)
+    }
+
     private func movedByItself(_ record: WindowRecord, to frame: CGRect) {
         guard let con = tree.con(window: record.id) else { return }
-        let canAdoptFloating = con.isInsideFloating && !cornerParked.contains(record.id)
-            && (usesSpaces || lastRender?.placement(of: record.id)?.isVisible == true)
-        if canAdoptFloating {
+        if canAdoptFloating(con, window: record.id) {
+            clearTrailingReassert(record.id)
             floatingWindow(con, record, movedTo: frame)
         } else if ledger.reassert(record.id, foreign: frame, now: scheduler.now), let wanted = ledger.requested(record.id) {
+            clearTrailingReassert(record.id)
             Log.debug("window \(record.id) was moved to \(frame) without ring; putting it back at \(wanted)")
             write(wanted, to: record)
         } else {
             Log.debug("window \(record.id) keeps being moved to \(frame) by something else; leaving it there")
+            if let rejected = trailingRejected[record.id], FrameLedger.same(rejected, frame) { return }
+            trailingReasserts.removeValue(forKey: record.id)?.cancel()
+            let id = record.id
+            trailingReasserts[id] = scheduler.after(Self.trailingReassertDelay) { [weak self] in
+                self?.runTrailingReassert(id)
+            }
         }
+    }
+
+    private func runTrailingReassert(_ id: UInt32) {
+        trailingReasserts.removeValue(forKey: id)
+        guard isRunning, !isPausedForPermission, !isMissionControlActive,
+              let record = records[id], record.stage == .managed,
+              !record.isDragged, !record.facts.isChangingFullscreen,
+              modifierDrag?.window != id, held?.contains(id) != true,
+              let con = tree.con(window: id), !canAdoptFloating(con, window: id),
+              let live = server.facts(id)?.frame,
+              let wanted = ledger.requested(id) else { return }
+        if FrameLedger.same(live, wanted) {
+            trailingRejected[id] = nil
+            return
+        }
+        trailingRejected[id] = live
+        ledger.retry(id, now: scheduler.now)
+        write(wanted, to: record)
     }
 
     private func floatingWindow(_ con: Con, _ record: WindowRecord, movedTo frame: CGRect, adopt: Bool = true) {
@@ -458,6 +505,7 @@ extension WindowManager {
 
     func modifierDragBegan(_ kind: DragKind, at point: CGPoint) {
         guard let placement = managedWindow(at: point), let record = records[placement.window] else { return }
+        clearTrailingReassert(placement.window)
         let original = server.facts(placement.window)?.frame ?? record.facts.frame
         record.facts.frame = original
         modifierDrag = ModifierDrag(window: placement.window, kind: kind, start: point, original: original)

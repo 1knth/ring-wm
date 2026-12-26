@@ -709,6 +709,61 @@ func aTabGoesIntoMacOSFullScreenAndBackToItsPlace(border: String) {
     h.expectSound()
 }
 
+@Test func aTiledWindowSnapsBackAfterABurstOfSelfResizes() {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Terminal")
+    let a = h.desktop.open(app, "a")
+    h.desktop.open(app, "b")
+    h.start()
+    let tile = h.desktop.frame(of: a)
+    for step in 1...5 {
+        h.desktop.setFrame(a, rect(0, 0, tile.width + CGFloat(step * 60), tile.height + CGFloat(step * 40)))
+        h.wait(0.08)
+    }
+    #expect(h.desktop.frame(of: a) != tile)
+    h.wait(0.3)
+    #expect(h.desktop.frame(of: a) == tile)
+    h.expectSound()
+}
+
+@Test func anUncooperativeAppStopsBeingFoughtAfterOneTrailingAttempt() {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    h.start()
+    let badFrame = rect(50, 50, 500, 400)
+    h.desktop.clearLog()
+    for _ in 0..<8 {
+        h.desktop.setFrame(a, badFrame)
+        h.wait(0.3)
+    }
+    let writes = h.desktop.log.filter { $0.hasPrefix("frame \(a) ") }.count
+    #expect(writes == FrameLedger.reassertLimit + 1)
+    #expect(h.desktop.frame(of: a) == badFrame)
+    h.expectSound()
+}
+
+@Test func aForeignResizeDuringAnInFlightWriteIsSnappedBack() {
+    let h = Harness(config: plain)
+    let app = h.desktop.launch("Terminal")
+    let a = h.desktop.open(app, "a")
+    h.desktop.open(app, "b")
+    h.start()
+    let tile = h.desktop.frame(of: a)
+    h.desktop.accessibility.frameCallbackDelay = 0.05
+    h.desktop.setFrame(a, rect(0, 0, tile.width + 120, tile.height + 80))
+    h.settle()
+    #expect(h.desktop.frame(of: a) == tile)
+    h.wait(0.02)
+    let drifted = rect(0, 0, tile.width + 240, tile.height + 160)
+    h.desktop.setFrame(a, drifted)
+    h.settle()
+    #expect(h.desktop.frame(of: a) == drifted)
+    h.wait(0.1)
+    #expect(h.desktop.frame(of: a) == tile)
+    h.expectSound()
+}
+
 @Test func anAppWithAMinimumSizeIsNotAskedAgainAndAgain() {
     let h = Harness(config: plain)
     let app = h.desktop.launch("Safari")
