@@ -1222,3 +1222,66 @@ private let noSpaceCapabilities = ServerCapabilities(
     #expect(afterErrorTimes[1] >= afterErrorTimes[0] + 0.1 - 1e-6)
     h.expectSound()
 }
+
+@Test func pointerActionAfterRecordStopAndBackToBackRecordSequenceCleanly() throws {
+    let (h, _, pid) = agentDesktop()
+    let w = h.desktop.open(pid, "calc", inBackground: true)
+    h.wait(0.5)
+
+    #expect(h.run("[id=\(w)] agent record /tmp/stop-then-click.mov"))
+    let beforeFirstChain = h.desktop.posted.count
+    var clickStopClickReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent click 200 150, agent record stop, agent click 300 300") {
+        clickStopClickReply = $0
+    }
+    h.settle()
+    h.wait(1.0)
+
+    #expect(clickStopClickReply?.map { $0["success"] as? Bool } == [true, true, true])
+    #expect(h.desktop.recording[w] == nil)
+    let firstClickUpIdx = try #require(
+        h.desktop.posted.dropFirst(beforeFirstChain).firstIndex {
+            $0.input == .mouseUp(CGPoint(x: 200, y: 150), right: false, count: 1)
+        }
+    )
+    let postStopClickIdx = try #require(
+        h.desktop.posted.dropFirst(beforeFirstChain).firstIndex {
+            $0.input == .click(CGPoint(x: 300, y: 300), right: false, count: 1)
+        }
+    )
+    let stopStartTime = try #require(h.desktop.recordingStoppedTimes.last { $0.window == w }?.time)
+    #expect(h.desktop.postedTimes[firstClickUpIdx] <= stopStartTime)
+    #expect(h.desktop.postedTimes[postStopClickIdx] >= stopStartTime + 0.1 - 1e-6)
+
+    #expect(h.run("[id=\(w)] agent record /tmp/first.mov"))
+    var stopThenRecordReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent record stop, agent record /tmp/next.mov") {
+        stopThenRecordReply = $0
+    }
+    h.settle()
+    h.wait(0.5)
+
+    #expect(stopThenRecordReply?.map { $0["success"] as? Bool } == [true, true])
+    #expect(h.desktop.recording[w] == "/tmp/next.mov")
+    #expect(h.run("[id=\(w)] agent record stop"))
+
+    let zeroPid = h.reply(to: "agent windows 0")
+    #expect(zeroPid[0]["success"] as? Bool == false)
+    #expect(zeroPid[0]["error"] as? String == "invalid pid 0")
+
+    let overflowPid = h.reply(to: "agent windows 999999999999")
+    #expect(overflowPid[0]["success"] as? Bool == false)
+    #expect(overflowPid[0]["error"] as? String == "invalid pid 999999999999")
+
+    var closeDuringShotReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent shot /tmp/before-close.png, agent type after-close") {
+        closeDuringShotReply = $0
+    }
+    h.settle()
+    h.desktop.close(w)
+    h.wait(0.3)
+
+    #expect(closeDuringShotReply?.map { $0["success"] as? Bool } == [true, false])
+    #expect(closeDuringShotReply?.last?["error"] as? String == "window \(w) closed before action could be sent")
+    h.expectSound()
+}

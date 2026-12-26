@@ -23,7 +23,10 @@ extension Engine {
             case .all:
                 pids = wm.agents.keys.sorted()
             case .pid(let asked):
-                pids = [Int32(asked)]
+                guard let pid = Int32(exactly: asked), pid > 0 else {
+                    return .failed("invalid pid \(asked)")
+                }
+                pids = [pid]
             case .slot(let slot):
                 pids = wm.agents.compactMap { $0.value.slot == slot ? $0.key : nil }.sorted()
             }
@@ -101,12 +104,13 @@ extension Engine {
             }
         case .record(let path, let raw):
             guard let file = file(path) else { return needsFullPath }
-            let done = awaited()
-            wm.server.record(window.id, to: file, cursor: !raw, onEnded: { [weak self] in
-                self?.pointerAnimator.cancel(window: window.id)
-            }) { [weak self] problem in
-                if problem == nil { self?.pointerAnimator.resetCursor(for: window.id) }
-                done(problem.map(CommandOutcome.failed) ?? .ok)
+            runAfterActiveWork { [wm, weak pointerAnimator] reply in
+                wm.server.record(window.id, to: file, cursor: !raw, onEnded: {
+                    pointerAnimator?.cancel(window: window.id)
+                }) { problem in
+                    if problem == nil { pointerAnimator?.resetCursor(for: window.id) }
+                    reply(problem)
+                }
             }
         case .stopRecording:
             runAfterActiveWork(stopsRecording: true) { [wm, pointerAnimator] reply in
@@ -122,7 +126,9 @@ extension Engine {
         guard wm.agents[window.pid] != nil else {
             return .failed("window \(window.id) belongs to \(wm.appIdentity(window.pid).name), which agent launch did not start")
         }
-        if wm.server.isRecordingWithCursor(window.id), let pointerAction = AgentPointerAnimator.Action(action) {
+        if wm.server.isRecordingWithCursor(window.id),
+           !pointerAnimator.hasPendingRecordingStop(for: window.id),
+           let pointerAction = AgentPointerAnimator.Action(action) {
             pointerAnimator.enqueue(window: window.id, pid: window.pid, action: pointerAction, done: awaited())
             return .ok
         }
@@ -269,6 +275,14 @@ final class AgentPointerAnimator {
         active[window] != nil || queues[window] != nil
     }
 
+    func hasPendingRecordingStop(for window: UInt32) -> Bool {
+        if case .barrier(_, stopsRecording: true) = active[window] { return true }
+        return queues[window]?.contains {
+            if case .barrier(stopsRecording: true) = $0.kind { return true }
+            return false
+        } ?? false
+    }
+
     func enqueueBarrier(window: UInt32, stopsRecording: Bool = false, run: @escaping (@escaping () -> Void) -> Void) {
         let start = { [weak self] in
             guard let self else { return }
@@ -305,7 +319,7 @@ final class AgentPointerAnimator {
         let run = { [weak self] in
             guard let self else { return }
             guard self.server.facts(window) != nil else {
-                done(.failed(Self.recordingEndedError))
+                done(.failed("window \(window) closed before action could be sent"))
                 self.startNext(for: window)
                 return
             }

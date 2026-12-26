@@ -175,8 +175,8 @@ extension WindowManager {
     func isInSight(_ window: UInt32, _ facts: ServerFacts) -> Bool {
         guard facts.isVisible else { return false }
         guard usesSpaces else {
-            if let placement = lastRender?.placement(of: window) { return placement.isVisible }
             guard !facts.isMinimized, !facts.isAppHidden else { return false }
+            if let placement = lastRender?.placement(of: window) { return placement.isVisible }
             var current = facts
             var visited: Set<UInt32> = [window]
             while current.parentID != 0, visited.count <= 16 {

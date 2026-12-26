@@ -177,6 +177,8 @@ import Testing
 @Suite(.serialized)
 @MainActor
 struct BorderCustomizerPanelTests {
+init() { _ = NSApplication.shared }
+
 private func allViews<T: NSView>(of type: T.Type, in view: NSView) -> [T] {
     var result: [T] = []
     if let match = view as? T { result.append(match) }
@@ -208,7 +210,8 @@ private func assertNoClippedControls(in root: NSView) {
 @Test func borderCustomizerPanelHasCleanHeaderTabsAndZeroHeightJump() throws {
     let customizer = BorderCustomizer(
         onApply: { _, _, _, _ in },
-        onWrite: { _, _ in true }
+        onWrite: { _, _ in true },
+        showsPanel: false
     )
     let panel = customizer.ensurePanel()
     #expect(panel.title == "Window Borders")
@@ -263,7 +266,8 @@ private func assertNoClippedControls(in root: NSView) {
     var applied: [BorderCustomization] = []
     let customizer = BorderCustomizer(
         onApply: { updated, _, _, _ in applied.append(updated) },
-        onWrite: { _, _ in true }
+        onWrite: { _, _ in true },
+        showsPanel: false
     )
     let loaded = ConfigLoader.parse(
         "[borders]\nstyle = \"none\"\nfloating_style = \"none\"\n",
@@ -314,7 +318,8 @@ private func assertNoClippedControls(in root: NSView) {
     var applied: [BorderCustomization] = []
     let customizer = BorderCustomizer(
         onApply: { updated, _, _, _ in applied.append(updated) },
-        onWrite: { _, _ in true }
+        onWrite: { _, _ in true },
+        showsPanel: false
     )
     let loaded = ConfigLoader.parse(
         "[borders]\nstyle = \"pixel\"\nwidth = 6\n",
@@ -362,7 +367,8 @@ private func assertNoClippedControls(in root: NSView) {
     var applied: [BorderCustomization] = []
     let customizer = BorderCustomizer(
         onApply: { updated, _, _, _ in applied.append(updated) },
-        onWrite: { _, _ in true }
+        onWrite: { _, _ in true },
+        showsPanel: false
     )
     let loaded = ConfigLoader.parse(
         "[borders]\nstyle = \"pixel\"\nwidth = 2\n",
@@ -380,30 +386,30 @@ private func assertNoClippedControls(in root: NSView) {
     let amber = try #require(buttons.first { $0.toolTip == "Amber" })
     let mint = try #require(buttons.first { $0.toolTip == "Mint" })
 
-    teal.performClick(nil)
+    _ = teal.sendAction(teal.action, to: teal.target)
     #expect(applied.last?.focused.childBorder == Color(red: 0x00, green: 0x8c, blue: 0xb4))
     #expect(applied.last?.unfocused.childBorder == Color(red: 0x44, green: 0x44, blue: 0x44))
     #expect(teal.state == .on)
     #expect(blue.state == .off)
 
-    white.performClick(nil)
+    _ = white.sendAction(white.action, to: white.target)
     #expect(applied.last?.focused.childBorder == Color(red: 0xff, green: 0xff, blue: 0xff))
     #expect(applied.last?.unfocused.childBorder == Color(red: 0x48, green: 0x48, blue: 0x4a))
     #expect(white.state == .on)
     #expect(teal.state == .off)
 
-    amber.performClick(nil)
+    _ = amber.sendAction(amber.action, to: amber.target)
     #expect(applied.last?.focused.childBorder == Color(red: 0xff, green: 0x9f, blue: 0x0a))
     #expect(applied.last?.unfocused.childBorder == Color(red: 0x3a, green: 0x3a, blue: 0x3c))
     #expect(amber.state == .on)
     #expect(white.state == .off)
 
-    mint.performClick(nil)
+    _ = mint.sendAction(mint.action, to: mint.target)
     #expect(applied.last?.focused.childBorder == Color(red: 0x30, green: 0xd1, blue: 0x58))
     #expect(applied.last?.unfocused.childBorder == Color(red: 0x3a, green: 0x3a, blue: 0x3c))
     #expect(mint.state == .on)
 
-    blue.performClick(nil)
+    _ = blue.sendAction(blue.action, to: blue.target)
     #expect(applied.last?.focused.childBorder == Color(red: 0x0a, green: 0x84, blue: 0xff))
     #expect(applied.last?.unfocused.childBorder == Color(red: 0x3a, green: 0x3a, blue: 0x3c))
     #expect(blue.state == .on)
@@ -419,7 +425,8 @@ private func assertNoClippedControls(in root: NSView) {
         onWrite: { path, text in
             writes.append((path, text))
             return true
-        }
+        },
+        showsPanel: false
     )
 
     let tomlLoaded = ConfigLoader.parse(
@@ -446,12 +453,12 @@ private func assertNoClippedControls(in root: NSView) {
 
     let doneButton = try #require(allViews(of: NSButton.self, in: contentView).first { $0.title == "Done" })
     #expect(doneButton.bezelColor == .controlAccentColor)
-    doneButton.performClick(nil)
+    _ = doneButton.sendAction(doneButton.action, to: doneButton.target)
 
     #expect(writes.count == 1)
     #expect(writes.first?.path == "/Users/test/.config/ring/ring.toml")
     #expect(writes.first?.text.contains("width = 3") == true)
-    #expect(!panel.isVisible)
+    #expect(!customizer.isPresented && !panel.isVisible)
     #expect(statusLabels().contains("Saved to ring.toml"))
 
     let i3Loaded = ConfigLoader.parse(
@@ -467,7 +474,8 @@ private func assertNoClippedControls(in root: NSView) {
 
     let failingCustomizer = BorderCustomizer(
         onApply: { _, _, _, _ in },
-        onWrite: { _, _ in false }
+        onWrite: { _, _ in false },
+        showsPanel: false
     )
     let failingPanel = failingCustomizer.ensurePanel()
     let failingContent = try #require(failingPanel.contentView)
@@ -482,7 +490,8 @@ private func assertNoClippedControls(in root: NSView) {
 @Test func borderCustomizerHandlesLegacyNormalBorderConfigAsEnabled() throws {
     let customizer = BorderCustomizer(
         onApply: { _, _, _, _ in },
-        onWrite: { _, _ in true }
+        onWrite: { _, _ in true },
+        showsPanel: false
     )
     let panel = customizer.ensurePanel()
     let contentView = try #require(panel.contentView)
@@ -529,7 +538,8 @@ private func assertNoClippedControls(in root: NSView) {
         onWrite: { path, text in
             writes.append((path, text))
             return true
-        }
+        },
+        showsPanel: false
     )
     let loaded = ConfigLoader.parse(
         "[borders]\nstyle = \"pixel\"\nwidth = 2\nfocused = \"#008cb4\"\n",
@@ -559,7 +569,8 @@ private func assertNoClippedControls(in root: NSView) {
     var applied: [BorderCustomization] = []
     let customizer = BorderCustomizer(
         onApply: { updated, _, _, _ in applied.append(updated) },
-        onWrite: { _, _ in true }
+        onWrite: { _, _ in true },
+        showsPanel: false
     )
     let panel = customizer.ensurePanel()
     let contentView = try #require(panel.contentView)
@@ -600,7 +611,8 @@ private func assertNoClippedControls(in root: NSView) {
     var applyCount = 0
     let customizer = BorderCustomizer(
         onApply: { _, _, _, _ in applyCount += 1 },
-        onWrite: { _, _ in true }
+        onWrite: { _, _ in true },
+        showsPanel: false
     )
     let loaded = ConfigLoader.parse(
         "[borders]\nstyle = \"pixel\"\nwidth = 2\nfocused = \"#008cb4\"\n",

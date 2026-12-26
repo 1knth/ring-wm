@@ -49,6 +49,8 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         _ restoreBorders: [ConID: (BorderStyle, Int)]?
     ) -> Void
     private let onWrite: (_ path: String, _ text: String) -> Bool
+    private let showsPanel: Bool
+    private(set) var isPresented = false
 
     private var panel: CustomizerPanel?
     private var baselineLoaded = LoadedConfig(path: "", text: "", config: Config(), errors: [], warnings: [])
@@ -100,32 +102,41 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
             _ loaded: LoadedConfig,
             _ restoreBorders: [ConID: (BorderStyle, Int)]?
         ) -> Void,
-        onWrite: @escaping (_ path: String, _ text: String) -> Bool
+        onWrite: @escaping (_ path: String, _ text: String) -> Bool,
+        showsPanel: Bool = true
     ) {
         self.onApply = onApply
         self.onWrite = onWrite
+        self.showsPanel = showsPanel
         super.init()
     }
 
     func present(snapshot: Snapshot, anchor: NSView?) {
         let panel = ensurePanel()
-        if !panel.isVisible {
+        let visible = showsPanel ? panel.isVisible : isPresented
+        if !visible {
             selectTab(0)
             loadSession(snapshot)
             position(panel, relativeTo: anchor)
         }
-        NSApp.activate(ignoringOtherApps: true)
-        panel.makeKeyAndOrderFront(nil)
+        isPresented = true
+        if showsPanel {
+            NSApp.activate(ignoringOtherApps: true)
+            panel.makeKeyAndOrderFront(nil)
+        }
         panel.makeFirstResponder(nil)
     }
 
     func configReloaded(_ loaded: LoadedConfig, containerBorders: [ConID: (BorderStyle, Int)]) {
-        guard panel?.isVisible == true else { return }
+        guard let panel else { return }
+        let visible = showsPanel ? panel.isVisible : isPresented
+        guard visible else { return }
         cancelPendingSave()
         loadSession(Snapshot(loaded: loaded, containerBorders: containerBorders))
     }
 
     @objc func flushAndClose() {
+        isPresented = false
         panel?.makeFirstResponder(nil)
         flushPendingSave()
         deactivateColorWells()
@@ -133,6 +144,7 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        isPresented = false
         panel?.makeFirstResponder(nil)
         deactivateColorWells()
         flushPendingSave()
@@ -168,8 +180,10 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
 
     func ensurePanel() -> NSPanel {
         if let panel { return panel }
-        NSColorPanel.shared.showsAlpha = true
-        NSColorPanel.shared.isContinuous = true
+        if showsPanel {
+            NSColorPanel.shared.showsAlpha = true
+            NSColorPanel.shared.isContinuous = true
+        }
 
         let panelWidth: CGFloat = 368
         let horizontalPadding: CGFloat = 16
@@ -179,7 +193,7 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
             contentRect: NSRect(x: 0, y: 0, width: panelWidth, height: 100),
             styleMask: [.titled, .closable, .utilityWindow, .fullSizeContentView],
             backing: .buffered,
-            defer: false
+            defer: !showsPanel
         )
         created.title = "Window Borders"
         created.titlebarAppearsTransparent = true
