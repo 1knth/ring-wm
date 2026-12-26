@@ -9,9 +9,12 @@ A fast, i3-compatible tiling window manager for macOS 15+ that works with System
 ## Highlights
 
 - **Native TOML & i3 config + IPC**: clean `~/.config/ring/ring.toml` config out of the box alongside full compatibility with existing `~/.config/ring/config` i3 files (`bindsym`, `mode`, `for_window`, `assign`, `scratchpad`, `gaps`, `smart_borders`), `i3-ipc` socket (`$RINGSOCK` / `$I3SOCK`), and event hooks.
-- **Fast workspace switching**: moves hidden workspaces to a native macOS Space by default (`hide_method auto` defaults to `space` to avoid menu bar tint/flicker), with opt-in `hide_method stage` for single-call per-workspace Space sliding regardless of window count, all with System Integrity Protection enabled. macOS 27.3 blocks private Space operations, so there `ring` [parks hidden windows at the screen corner](docs/usage.md#macos-273-and-later) instead.
-- **Fast scripting & bars**: `ring-msg` is written in plain C with no Swift or AppKit startup overhead (~2 ms end-to-end CLI round-trip).
-- **Live border customization**: adjust border style, width, floating rules, edge rules, and colors from the menu bar with instant preview and lossless config patching.
+- **Flicker-free workspace switching (macOS 15–27.3+)**: `hide_method auto` defaults to `space` on macOS 15–27.2 to avoid menu bar tinting and flicker (with opt-in `hide_method stage` for single-call per-workspace sliding), and switches to app hiding and corner parking on [macOS 27.3+](docs/usage.md#macos-273-and-later), all with System Integrity Protection enabled.
+- **Per-monitor workspaces & monitor leader mode**: `workspace_scope = "output"` gives each display its own numbered workspaces (`1`–`10`, `2:1`–`2:10`, …) with canonical 1-based monitor indexing, unplug/replug workspace preservation, and a one-handed `` ⌥ ` `` leader mode.
+- **Built-in self-updater & diagnostics**: check and install GitHub Releases from **Misc ▸ Check for Updates…** or `ring update [--check]`, and verify live permissions, active `hide_method`, displays, and conflicting tilers with `ring doctor`.
+- **Isolated `agent` workspace & bundled skill**: launch, screenshot, and drive apps off-screen without moving your pointer or visible workspace, and install the bundled coding-agent skill with `ring skill install`.
+- **Experimental Window Borders panel**: off by default in starter configs; open **Appearance ▸ Borders (Experimental)…** to live-edit widths, accent presets, edge rules, and colors with lossless config patching.
+- **Fast C `ring-msg` client**: standalone C binary with no Swift or AppKit startup overhead (~2 ms end-to-end CLI round-trip for status bars and scripts).
 - **Session persistence**: restarting `ring` (`ring restart` or `ring --replace`) restores your tiling tree, workspaces, and parked windows in place.
 
 ## Benchmarks
@@ -57,6 +60,9 @@ Your windows now tile themselves. The default modifier is Option (`⌥`):
 | `⌥ ⇧ H` `J` `K` `L` or `⌥ ⇧` arrows | Move the window |
 | `⌥ 1` to `⌥ 0` | Switch to workspace 1 to 10 |
 | `⌥ ⇧ 1` to `⌥ ⇧ 0` | Send the window to a workspace |
+| `⌥ Tab` | Switch to the previous workspace |
+| `⌥ ,` / `⌥ /` | Tabbed / tiled (toggle split) layout |
+| `` ⌥ ` `` | Enter monitor leader mode (`1`–`4`, `Tab`, `H/J/K/L`, plus `⇧` to move) |
 | `⌥ F` | Toggle fullscreen |
 | `⌥ ⇧ Space` | Float or tile the window |
 | `⌥ ⇧ Q` | Close the window |
@@ -103,6 +109,7 @@ ln -sf /Applications/ring.app/Contents/MacOS/ring-msg ~/.local/bin/ring-msg
 ## Documentation
 
 - **[Usage Guide](docs/usage.md)** — configuration, keybindings, ring-specific directives, CLI & `ring-msg`, IPC, and troubleshooting.
+- **[Changelog](CHANGELOG.md)** — release history and notable changes.
 - **[Development Guide](docs/development.md)** — architecture, module map, building, running headless/live/soak tests, local signing, and debugging.
 - **[Contributing](CONTRIBUTING.md)** — code style, testing requirements, PR workflow, and macOS/SIP design rules.
 

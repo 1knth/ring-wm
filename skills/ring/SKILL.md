@@ -16,13 +16,13 @@ M=/Applications/ring.app/Contents/MacOS/ring-msg
 R=/Applications/ring.app/Contents/MacOS/ring
 ```
 
-- Prefer `$M` (`ring-msg`, a standalone C binary) for IPC queries and commands. Use `$R` (`ring`) for `doctor`, `-C`, `list-*`, `update`, and `skill`.
+- Prefer `$M` (`ring-msg`, a standalone C binary, ~2 ms round-trip) for IPC queries and commands. `$R <command>` (e.g. `$R workspace 3` or `$R agent launch Calculator`) also forwards commands directly to the running Ring instance, and `$R` handles CLI subcommands (`doctor`, `-C`, `list-*`, `update`, `skill`).
 - If `$M` reports `ring is not running`, stop and tell the user. Do not start, restart, or quit Ring unless the user asked.
 - Never run `tccutil` while Ring is running: modifying Ring's Accessibility or event-tap grants mid-run can freeze input.
 
 ## Inspecting & controlling windows, workspaces, and monitors
 
-Inspect state and diagnostics:
+Inspect state, diagnostics, updates, and skill management:
 
 ```sh
 $M -t get_version
@@ -31,6 +31,11 @@ $M -t get_workspaces
 $M -t get_tree
 $R list-windows --all
 $R doctor
+$R update --check
+$R update
+$R skill show
+$R skill install
+$R skill uninstall
 ```
 
 Common commands:
@@ -74,11 +79,14 @@ $R -C && $M 'reload'
 
 Key `ring.toml` options and sections:
 
+- `mod = "Alt"` — default modifier (`Alt`/`Option`/`Mod1`, `Cmd`/`Super`/`Mod4`, `Ctrl`, `Shift`) referenced as `$mod` in bindings
+- `start_at_login = true` — launch Ring automatically at macOS login
 - `workspace_scope = "output"` (`"output"` for per-monitor workspaces, `"global"` for shared i3-style workspaces)
 - `hide_method = "auto"` (`auto` uses `space` on macOS 15–27.2 and falls back to `corner` + app hiding on macOS 27.3+; `stage`, `space`, and `corner` can also be set explicitly)
 - `[gaps]` — `inner`, `outer`, `top`, `right`, `bottom`, `left`
 - `[borders]` — experimental, off by default (`style = "none"`, `floating_style = "none"`; enable with `style = "pixel"` and `width = 2`)
 - `[output.<name>.reserve]` — reserve `top`/`right`/`bottom`/`left` pixels for status bars (`"*"`, `"primary"`, or a display name substring)
+- `[workspace_output]` — pin workspaces to displays (e.g. `"1" = "primary"`)
 - `[[rule]]` — match windows by `app_id`, `class`, `title`, `window_role`, or `window_type` to set `floating`, `workspace`, `output`, `border`, or `command`
 - `[keys]` — default mode keybindings (e.g. `"$mod+h" = "focus left"`)
 - `[mode.<name>]` — modal bindings (e.g. `[mode.resize]`, `[mode.monitor]`)

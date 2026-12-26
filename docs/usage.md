@@ -20,6 +20,15 @@
 
 > **Important:** Keep only one copy of `ring.app` registered on your system. Duplicate `.app` copies under the same bundle identifier (`com.knth.ring`) can confuse macOS LaunchServices and break Accessibility/event-tap grants.
 
+## Updating
+
+`ring` includes a built-in updater backed by GitHub Releases:
+
+- **Menu bar:** click the `ring` icon → **Misc ▸ Check for Updates…** to check for a newer release, download it, and install it in place.
+- **CLI:** run `ring update --check` to see whether a newer release is available, or `ring update` to download and install it.
+
+Your config stays intact across updates.
+
 ## Configuration
 
 `ring` looks for `$XDG_CONFIG_HOME/ring/ring.toml` (default `~/.config/ring/ring.toml`) first, then falls back to an existing `$XDG_CONFIG_HOME/ring/config` (`~/.config/ring/config`, i3 format). If neither exists on first launch, `ring` writes a starter `ring.toml` automatically. Existing i3 configs continue to work untouched.
@@ -35,7 +44,7 @@ Apply edits live:
 
 - **Reload config:** `ring reload` (default `$mod+Shift+c`)
 - **Restart in place (preserves layout):** `ring restart` (default `$mod+Shift+r`)
-- **Menu bar panel:** Window borders are experimental and off by default in the starter config (`style = "none"`, `floating_style = "none"`). Click the `ring` menu bar icon → **Appearance** → **Borders (Experimental)…** (or set `style = "pixel"` and `width = 2` under `[borders]` in `ring.toml`) to enable and live-edit border styles, widths, floating rules, edge/smart border rules, and colors; changes patch your active config (`ring.toml` or `config`) in place without disturbing comments or bindings.
+- **Menu bar panel:** Window borders are experimental and off by default in the starter config (`style = "none"`, `floating_style = "none"`). Click the `ring` menu bar icon → **Appearance** → **Borders (Experimental)…** (or set `style = "pixel"` and `width = 2` under `[borders]` in `ring.toml`) to open the **Basic** / **Advanced** panel with an **Enable Borders** switch, `1–4 pt` width chips, 1-click accent presets, floating/edge/smart rules, and **Undo**, **Reset**, and **Done** controls; changes patch your active config (`ring.toml` or `config`) in place without disturbing comments or bindings.
 
 ### Example `ring.toml`
 
