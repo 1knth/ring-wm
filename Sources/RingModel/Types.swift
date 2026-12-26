@@ -67,6 +67,10 @@ public enum WorkspaceLayout: String, Codable, Sendable {
     case `default`, stacked, tabbed
 }
 
+public enum WorkspaceScope: String, Codable, Equatable, Sendable {
+    case global, output
+}
+
 /// i3's `fullscreen_mode_t`.
 public enum FullscreenMode: String, Codable, Sendable {
     case none

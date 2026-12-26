@@ -51,3 +51,38 @@ import Testing
     _ = b
     h.expectSound()
 }
+
+@Test func defaultConfigMonitorLeaderModeAndOutputScopedWorkspaces() {
+    let displays = [
+        FakeDesktop.Display(key: "Built-in", frame: CGRect(x: 0, y: 0, width: 1440, height: 900), spaces: [.init(id: 1)], shown: 1),
+        FakeDesktop.Display(key: "DELL", frame: CGRect(x: 1440, y: 0, width: 1920, height: 1080), spaces: [.init(id: 2)], shown: 2),
+    ]
+    let h = Harness(config: defaultConfig, displays: displays)
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a", display: 0)
+    let b = h.desktop.open(app, "b", frame: CGRect(x: 1500, y: 100, width: 400, height: 300), display: 1)
+    h.desktop.click(a)
+    h.start()
+
+    #expect(h.dump == "Built-in{>1:H[a*]} DELL{>2:1:H[b]}")
+    h.press("Mod1+grave")
+    #expect(h.input.mode == "monitor")
+    h.press("2")
+    #expect(h.input.mode == "default")
+    #expect(h.tree.focusedOutput?.name == "DELL")
+    #expect(h.tree.focusedWorkspace?.name == "2:1")
+
+    h.press("Mod1+3")
+    #expect(h.tree.focusedWorkspace?.name == "2:3")
+    #expect(h.tree.focusedOutput?.name == "DELL")
+
+    h.press("Mod1+Tab")
+    #expect(h.tree.focusedWorkspace?.name == "2:1")
+
+    h.press("Mod1+grave")
+    h.press("Shift+1")
+    #expect(h.input.mode == "default")
+    #expect(h.con(b).outputCon?.name == "Built-in")
+    #expect(h.tree.focusedOutput?.name == "DELL")
+    h.expectSound()
+}

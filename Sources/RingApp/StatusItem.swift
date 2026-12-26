@@ -16,7 +16,14 @@ struct StatusSnapshot: Equatable {
         var isUrgent: Bool
     }
 
+    struct Output: Equatable {
+        var index: Int
+        var name: String
+        var isFocused: Bool
+    }
+
     var runState: RunState = .running
+    var outputs: [Output] = []
     var workspaces: [Workspace] = []
     var focusedOutput = ""
     /// The binding mode, "default" unless a `mode` command changed it.
@@ -294,25 +301,56 @@ final class StatusItem: NSObject, NSMenuDelegate {
             return
         }
 
-        let multipleOutputs = Set(state.workspaces.map(\.output)).count > 1
-        for workspace in state.workspaces {
-            let title = multipleOutputs ? "\(workspace.name)  (\(workspace.output))" : workspace.name
+        func addWorkspace(_ workspace: StatusSnapshot.Workspace, title: String) {
             let entry = command("Workspace \(title)", "workspace \(quoted(workspace.name))")
             entry.state = workspace.isFocused ? .on : workspace.isVisible ? .mixed : .off
             menu.addItem(entry)
         }
-        if !state.workspaces.isEmpty { menu.addItem(.separator()) }
+
+        if state.outputs.count > 1 {
+            for (offset, output) in state.outputs.enumerated() {
+                if offset > 0 { menu.addItem(.separator()) }
+                menu.addItem(note("Monitor \(output.index) — \(output.name)"))
+                for workspace in state.workspaces where workspace.output == output.name {
+                    addWorkspace(workspace, title: workspace.name)
+                }
+            }
+            menu.addItem(.separator())
+        } else {
+            let multipleOutputs = Set(state.workspaces.map(\.output)).count > 1
+            for workspace in state.workspaces {
+                addWorkspace(workspace, title: multipleOutputs ? "\(workspace.name)  (\(workspace.output))" : workspace.name)
+            }
+            if !state.workspaces.isEmpty { menu.addItem(.separator()) }
+        }
 
         menu.addItem(submenu("Layout", [
             ("Split Horizontally", "split h"), ("Split Vertically", "split v"), nil,
             ("Tabbed", "layout tabbed"), ("Stacking", "layout stacking"), ("Toggle Split", "layout toggle split"),
         ]))
-        menu.addItem(submenu("Window", [
+        var windowEntries: [(String, String)?] = [
             ("Toggle Floating", "floating toggle"), ("Toggle Fullscreen", "fullscreen toggle"), ("Toggle Sticky", "sticky toggle"), nil,
             ("Move to Scratchpad", "move scratchpad"), ("Show Scratchpad", "scratchpad show"), nil,
             ("Focus Parent", "focus parent"), ("Focus Child", "focus child"), nil,
             ("Close", "kill"),
-        ]))
+        ]
+        if state.outputs.count > 1 {
+            windowEntries.append(nil)
+            for output in state.outputs {
+                windowEntries.append(("Move to Monitor \(output.index) (\(output.name))", "move container to output \(output.index)"))
+            }
+        }
+        menu.addItem(submenu("Window", windowEntries))
+        if state.outputs.count > 1 {
+            var monitorEntries: [(String, String)?] = state.outputs.map {
+                ("Focus Monitor \($0.index) (\($0.name))", "focus output \($0.index)")
+            }
+            monitorEntries.append(nil)
+            monitorEntries += state.outputs.map {
+                ("Move Workspace to Monitor \($0.index) (\($0.name))", "move workspace to output \($0.index)")
+            }
+            menu.addItem(submenu("Monitor", monitorEntries))
+        }
         if state.mode != "default" {
             menu.addItem(command("Leave Mode \"\(state.mode)\"", "mode \"default\""))
         }

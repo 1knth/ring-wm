@@ -258,7 +258,7 @@ struct ConfigReader {
         "workspace_layout", "default_border", "new_window", "default_floating_border", "new_float",
         "hide_edge_borders", "for_window", "assign", "no_focus", "focus_follows_mouse", "mouse_warping",
         "focus_wrapping", "force_focus_wrapping", "force_xinerama", "force-xinerama", "disable_randr15",
-        "disable-randr15", "workspace_auto_back_and_forth", "fake_outputs", "fake-outputs",
+        "disable-randr15", "workspace_auto_back_and_forth", "workspace_scope", "fake_outputs", "fake-outputs",
         "force_display_urgency_hint", "focus_on_window_activation", "title_align", "show_marks", "workspace",
         "ipc_socket", "ipc-socket", "ipc_kill_timeout", "restart_state", "popup_during_fullscreen", "tiling_drag",
         "exec_always", "exec", "client.background", "client.focused_inactive", "client.focused_tab_title",
@@ -353,6 +353,8 @@ struct ConfigReader {
             warn(line, column: 1, "\(keyword) has no effect on macOS and is ignored")
         case "workspace_auto_back_and_forth":
             config.workspaceAutoBackAndForth = try boolean(&s, line)
+        case "workspace_scope":
+            config.workspaceScope = WorkspaceScope(rawValue: try literal(&s, "global", "output")) ?? .global
         case "force_display_urgency_hint":
             config.forceDisplayUrgencyHint = try number(&s)
             while case .literal = try s.next(.literal("ms"), .end) {}

@@ -357,3 +357,165 @@ private func expectError(_ expected: String, sourceLocation: SourceLocation = #_
     #expect(tree.focusedWorkspace?.name == "2")
     expectSound(tree)
 }
+
+private func outputScopedSettings() -> TreeSettings {
+    var settings = TreeSettings()
+    settings.workspaceScope = .output
+    settings.bindingWorkspaceNames = (1...10).map(String.init)
+    return settings
+}
+
+@Test func canonicalMonitorOrderAndOneBasedOutputSelection() {
+    let tree = Tree(settings: outputScopedSettings())
+    let right = tree.addOutput(display("DELL S3422DWG", x: 1440, y: 0))
+    let primary = tree.addOutput(display("Built-in Retina Display", x: 0, y: 0, primary: true))
+    let left = tree.addOutput(display("LG UltraFine", x: -1920, y: 0))
+    let belowRight = tree.addOutput(display("Studio Display", x: 1440, y: 900))
+
+    #expect(tree.orderedOutputs.map(\.name) == [
+        "Built-in Retina Display",
+        "LG UltraFine",
+        "DELL S3422DWG",
+        "Studio Display",
+    ])
+    #expect(tree.monitorIndex(of: primary) == 1)
+    #expect(tree.monitorIndex(of: left) == 2)
+    #expect(tree.monitorIndex(of: right) == 3)
+    #expect(tree.monitorIndex(of: belowRight) == 4)
+
+    #expect(tree.output(.name("1"), from: primary) === primary)
+    #expect(tree.output(.name("2"), from: primary) === left)
+    #expect(tree.output(.name("3"), from: primary) === right)
+    #expect(tree.output(.name("4"), from: primary) === belowRight)
+    #expect(tree.output(.name("5"), from: primary) == nil)
+    #expect(tree.output(.name("dell"), from: primary) === right)
+    #expect(tree.output(.name("built"), from: right) === primary)
+    expectSound(tree)
+}
+
+@Test func outputScopeGivesEachMonitorIndependentWorkspaces() throws {
+    let tree = Tree(settings: outputScopedSettings())
+    let m1 = tree.addOutput(display("Built-in", x: 0, primary: true))
+    let m2 = tree.addOutput(display("DELL", x: 1000))
+    let m3 = tree.addOutput(display("LG", x: 2000))
+
+    #expect(tree.dump() == "Built-in{>1:H[]*} DELL{>2:1:H[]} LG{>3:1:H[]}")
+    #expect(tree.scopedWorkspaceName(number: 1, on: m1) == "1")
+    #expect(tree.scopedWorkspaceName(number: 3, on: m2) == "2:3")
+    #expect(tree.scopedWorkspaceName(number: 3, on: m3) == "3:3")
+    #expect(Tree.hasMonitorPrefix("2:1"))
+    #expect(Tree.hasMonitorPrefix("3:10"))
+    #expect(!Tree.hasMonitorPrefix("1"))
+    #expect(!Tree.hasMonitorPrefix("2: mail"))
+    #expect(!Tree.hasMonitorPrefix("1:2"))
+    #expect(Tree.monitorPrefixIndex("2:1") == 2)
+    #expect(Tree.monitorPrefixIndex("3:10") == 3)
+    #expect(Tree.monitorPrefixIndex("1:2") == nil)
+
+    open(tree, "a1")
+    try tree.show(.number("3"))
+    open(tree, "a3")
+    #expect(tree.focusedWorkspace?.name == "3")
+    #expect(tree.focusedOutput === m1)
+
+    tree.focusOutput(tree.output(.name("2"), from: tree.focusedOutput!)!)
+    #expect(tree.focusedOutput === m2)
+    #expect(tree.focusedWorkspace?.name == "2:1")
+    open(tree, "b1")
+    try tree.show(.number("3"))
+    open(tree, "b3")
+    #expect(tree.focusedWorkspace?.name == "2:3")
+    #expect(tree.focusedOutput === m2)
+
+    try tree.show(.name("2"))
+    open(tree, "b2")
+    #expect(tree.focusedWorkspace?.name == "2:2")
+    #expect(m2.nodes.map(\.name) == ["2:1", "2:2", "2:3"])
+    try tree.show(.nextOnOutput)
+    #expect(tree.focusedWorkspace?.name == "2:3")
+    try tree.show(.prevOnOutput)
+    #expect(tree.focusedWorkspace?.name == "2:2")
+
+    tree.focusOutput(tree.output(.name("3"), from: tree.focusedOutput!)!)
+    #expect(tree.focusedOutput === m3)
+    #expect(tree.focusedWorkspace?.name == "3:1")
+    try tree.show(.number("3"))
+    open(tree, "c3")
+    #expect(tree.focusedWorkspace?.name == "3:3")
+    #expect(tree.focusedOutput === m3)
+
+    tree.focusOutput(m1)
+    try tree.show(.number("1"))
+    let a1 = con(tree, "a1")
+    try tree.move(a1, to: .number("3"))
+    #expect(a1.workspace?.name == "3")
+    #expect(a1.outputCon === m1)
+    #expect(tree.focusedOutput === m1)
+
+    try tree.show(.name("2:1"))
+    #expect(tree.focusedWorkspace?.name == "2:1")
+    #expect(tree.focusedOutput === m2)
+
+    try tree.show(.name("3:2"))
+    #expect(tree.focusedWorkspace?.name == "3:2")
+    #expect(tree.focusedOutput === m3)
+    expectSound(tree)
+}
+
+@Test func focusAndMoveToOutputByIndexKeepFocusOnSourceDuringMove() throws {
+    let tree = Tree(settings: outputScopedSettings())
+    let m1 = tree.addOutput(display("Built-in", x: 0, primary: true))
+    let m2 = tree.addOutput(display("DELL S3422DWG", x: 1000))
+    let a = open(tree, "a")
+    let b = open(tree, "b")
+
+    tree.focusOutput(tree.output(.name("2"), from: tree.focusedOutput!)!)
+    #expect(tree.focusedOutput === m2)
+    #expect(tree.focusedWorkspace?.name == "2:1")
+
+    tree.focusOutput(tree.output(.name("1"), from: tree.focusedOutput!)!)
+    #expect(tree.focusedOutput === m1)
+    #expect(tree.focused === b)
+
+    try tree.move(b, toOutputs: [.name("2")])
+    #expect(b.outputCon === m2)
+    #expect(b.workspace?.name == "2:1")
+    #expect(tree.focusedOutput === m1)
+    #expect(tree.focused === a)
+
+    try tree.move(a, toOutputs: [.name("2")])
+    #expect(a.outputCon === m2)
+    #expect(tree.focusedOutput === m1)
+    #expect(tree.focusedWorkspace?.name == "1")
+    expectSound(tree)
+}
+
+@Test func unpluggingAndRepluggingRestoresMonitorPrefixedWorkspaces() throws {
+    let tree = Tree(settings: outputScopedSettings())
+    let m1 = tree.addOutput(display("Built-in", x: 0, primary: true))
+    let m2 = tree.addOutput(display("DELL", x: 1000))
+    open(tree, "a")
+    tree.focusOutput(m2)
+    open(tree, "b1")
+    try tree.show(.number("2"))
+    open(tree, "b2")
+    tree.focusOutput(m1)
+    #expect(tree.dump() == "Built-in{>1:H[a*]} DELL{2:1:H[b1] >2:2:H[b2]}")
+
+    tree.removeOutput(m2)
+    #expect(tree.outputs.count == 1)
+    #expect(m1.nodes.map(\.name) == ["1", "2:1", "2:2"])
+    #expect(tree.focusedWorkspace?.name == "1")
+
+    try tree.show(.name("2:1"))
+    #expect(tree.focusedWorkspace?.name == "2:1")
+    try tree.show(.number("1"))
+    #expect(tree.focusedWorkspace?.name == "1")
+
+    let replugged = tree.addOutput(display("DELL", x: 1000))
+    #expect(replugged.nodes.map(\.name) == ["2:1", "2:2"])
+    #expect(m1.nodes.map(\.name) == ["1"])
+    #expect(tree.focusedWorkspace?.name == "1")
+    #expect(tree.focusedOutput === m1)
+    expectSound(tree)
+}

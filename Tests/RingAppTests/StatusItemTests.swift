@@ -384,3 +384,85 @@ private func alpha(in bitmap: NSBitmapImageRep, at point: NSPoint) -> CGFloat {
     #expect(!versionItem.isEnabled)
     #expect(versionItem.view == nil)
 }
+
+@MainActor
+@Test func statusMenuAdaptsBetweenSingleAndMultiMonitorSetups() throws {
+    let suite = "ring.tests.status-monitors.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+
+    var state = StatusSnapshot(
+        runState: .running,
+        outputs: [
+            .init(index: 1, name: "Built-in Retina Display", isFocused: true),
+        ],
+        workspaces: [
+            .init(name: "1", output: "Built-in Retina Display", isVisible: true, isFocused: true, isUrgent: false),
+            .init(name: "2", output: "Built-in Retina Display", isVisible: false, isFocused: false, isUrgent: false),
+        ],
+        focusedOutput: "Built-in Retina Display",
+        version: "1.0"
+    )
+    var commands: [String] = []
+    let statusItem = StatusItem(
+        snapshot: { state },
+        run: { commands.append($0) },
+        openBorders: { _ in },
+        toggleRunning: {},
+        quit: {},
+        defaults: defaults,
+        attachToStatusBar: false
+    )
+
+    func trigger(_ item: NSMenuItem) throws {
+        let target = try #require(item.target as? NSObject)
+        let selector = try #require(item.action)
+        _ = target.perform(selector, with: item)
+    }
+
+    let menu = NSMenu()
+    statusItem.menuNeedsUpdate(menu)
+    #expect(!menu.items.contains { $0.title.hasPrefix("Monitor 1") })
+    #expect(menu.items.first { $0.title == "Monitor" } == nil)
+    let singleWindowMenu = try #require(menu.items.first { $0.title == "Window" }?.submenu)
+    #expect(!singleWindowMenu.items.contains { $0.title.hasPrefix("Move to Monitor") })
+
+    state.outputs = [
+        .init(index: 1, name: "Built-in Retina Display", isFocused: true),
+        .init(index: 2, name: "DELL S3422DWG", isFocused: false),
+    ]
+    state.workspaces = [
+        .init(name: "1", output: "Built-in Retina Display", isVisible: true, isFocused: true, isUrgent: false),
+        .init(name: "2:1", output: "DELL S3422DWG", isVisible: true, isFocused: false, isUrgent: false),
+        .init(name: "2:3", output: "DELL S3422DWG", isVisible: false, isFocused: false, isUrgent: false),
+    ]
+    statusItem.menuNeedsUpdate(menu)
+
+    let header1 = try #require(menu.items.first { $0.title == "Monitor 1 — Built-in Retina Display" })
+    let header2 = try #require(menu.items.first { $0.title == "Monitor 2 — DELL S3422DWG" })
+    #expect(!header1.isEnabled && !header2.isEnabled)
+    let ws1 = try #require(menu.items.first { $0.title == "Workspace 1" })
+    let ws21 = try #require(menu.items.first { $0.title == "Workspace 2:1" })
+    let ws23 = try #require(menu.items.first { $0.title == "Workspace 2:3" })
+    #expect(ws1.state == .on)
+    #expect(ws21.state == .mixed)
+    #expect(ws23.state == .off)
+    try trigger(ws21)
+
+    let multiWindowMenu = try #require(menu.items.first { $0.title == "Window" }?.submenu)
+    let moveToM2 = try #require(multiWindowMenu.items.first { $0.title == "Move to Monitor 2 (DELL S3422DWG)" })
+    try trigger(moveToM2)
+
+    let monitorMenu = try #require(menu.items.first { $0.title == "Monitor" }?.submenu)
+    let focusM2 = try #require(monitorMenu.items.first { $0.title == "Focus Monitor 2 (DELL S3422DWG)" })
+    let moveWsToM1 = try #require(monitorMenu.items.first { $0.title == "Move Workspace to Monitor 1 (Built-in Retina Display)" })
+    try trigger(focusM2)
+    try trigger(moveWsToM1)
+
+    #expect(commands == [
+        "workspace \"2:1\"",
+        "move container to output 2",
+        "focus output 2",
+        "move workspace to output 1",
+    ])
+}

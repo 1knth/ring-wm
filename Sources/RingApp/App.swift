@@ -783,14 +783,16 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         guard runState == .running, let wm else { return snapshot }
         let tree = wm.tree
         let focused = tree.focusedWorkspace
-        for output in tree.outputs {
+        let focusedOutput = tree.focusedOutput
+        for (offset, output) in tree.orderedOutputs.enumerated() {
+            snapshot.outputs.append(.init(index: offset + 1, name: output.name, isFocused: output === focusedOutput))
             for workspace in output.nodes {
                 snapshot.workspaces.append(.init(name: workspace.name, output: output.name,
                                                  isVisible: tree.isVisible(workspace: workspace),
                                                  isFocused: workspace === focused, isUrgent: workspace.urgent))
             }
         }
-        snapshot.focusedOutput = tree.focusedOutput?.name ?? ""
+        snapshot.focusedOutput = focusedOutput?.name ?? ""
         snapshot.mode = input.mode
         snapshot.configErrors = loaded.problems + wm.bindingProblems
         snapshot.needsAccessibility = !accessibility.isTrusted

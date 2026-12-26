@@ -21,6 +21,9 @@ gaps inner 8
 # Focus does not follow the mouse, as elsewhere on macOS.
 focus_follows_mouse no
 
+# Keep workspaces scoped per monitor (Monitor 1: 1..10, Monitor 2: 2:1..2:10, ...).
+workspace_scope output
+
 # start a terminal
 bindsym $mod+Return exec open -na Terminal
 
@@ -98,6 +101,7 @@ bindsym $mod+7 workspace number $ws7
 bindsym $mod+8 workspace number $ws8
 bindsym $mod+9 workspace number $ws9
 bindsym $mod+0 workspace number $ws10
+bindsym $mod+Tab workspace back_and_forth
 
 # move focused container to workspace
 bindsym $mod+Shift+1 move container to workspace number $ws1
@@ -148,6 +152,48 @@ mode "resize" {
 }
 
 bindsym $mod+r mode "resize"
+
+# monitor leader mode (one-handed via $mod+grave)
+mode "monitor" {
+        bindsym 1 focus output 1, mode "default"
+        bindsym 2 focus output 2, mode "default"
+        bindsym 3 focus output 3, mode "default"
+        bindsym 4 focus output 4, mode "default"
+
+        bindsym Shift+1 move container to output 1, mode "default"
+        bindsym Shift+2 move container to output 2, mode "default"
+        bindsym Shift+3 move container to output 3, mode "default"
+        bindsym Shift+4 move container to output 4, mode "default"
+
+        bindsym Tab focus output next, mode "default"
+        bindsym Shift+Tab move workspace to output next, mode "default"
+
+        bindsym h focus output left, mode "default"
+        bindsym j focus output down, mode "default"
+        bindsym k focus output up, mode "default"
+        bindsym l focus output right, mode "default"
+
+        bindsym Left focus output left, mode "default"
+        bindsym Down focus output down, mode "default"
+        bindsym Up focus output up, mode "default"
+        bindsym Right focus output right, mode "default"
+
+        bindsym Shift+h move container to output left, mode "default"
+        bindsym Shift+j move container to output down, mode "default"
+        bindsym Shift+k move container to output up, mode "default"
+        bindsym Shift+l move container to output right, mode "default"
+
+        bindsym Shift+Left move container to output left, mode "default"
+        bindsym Shift+Down move container to output down, mode "default"
+        bindsym Shift+Up move container to output up, mode "default"
+        bindsym Shift+Right move container to output right, mode "default"
+
+        bindsym Return mode "default"
+        bindsym Escape mode "default"
+        bindsym $mod+grave mode "default"
+}
+
+bindsym $mod+grave mode "monitor"
 
 # Float utility apps that do not resize well, by bundle identifier.
 for_window [app_id="^com\.apple\.systempreferences$"] floating enable

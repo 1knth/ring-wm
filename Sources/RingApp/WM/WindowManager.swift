@@ -611,6 +611,26 @@ final class WindowManager {
     /// itself (left over from an earlier run whose tree is gone) come after the others.
     private func planImport() {
         importWorkspaces = [:]
+        if tree.settings.workspaceScope == .output {
+            for display in displaySpaces {
+                let output = tree.outputs.first { $0.output.map { spaceKeys[$0.uuid] == display.display } ?? false }
+                var number = 0
+                var leftovers: [UInt64] = []
+                for space in display.spaces where space.kind == .user {
+                    if stages.created.contains(space.id) {
+                        leftovers.append(space.id)
+                    } else {
+                        number += 1
+                        importWorkspaces[space.id] = output.map { tree.scopedWorkspaceName(number: number, on: $0) } ?? String(number)
+                    }
+                }
+                for space in leftovers {
+                    number += 1
+                    importWorkspaces[space] = output.map { tree.scopedWorkspaceName(number: number, on: $0) } ?? String(number)
+                }
+            }
+            return
+        }
         var number = 0
         var leftovers: [UInt64] = []
         for display in displaySpaces {

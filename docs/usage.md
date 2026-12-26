@@ -64,10 +64,12 @@ The default config sets `set $mod Alt` (Option / `Mod1`).
 | `$mod+Shift+space` | Toggle floating |
 | `$mod+space` | Toggle focus between tiling and floating |
 | `$mod+a` | Focus parent container |
-| `$mod+1` .. `$mod+0` | Switch to workspace 1–10 |
-| `$mod+Shift+1` .. `$mod+Shift+0` | Move container to workspace 1–10 |
+| `$mod+1` .. `$mod+0` | Switch to workspace 1–10 (on the focused monitor with `workspace_scope output`) |
+| `$mod+Shift+1` .. `$mod+Shift+0` | Move container to workspace 1–10 (on its monitor with `workspace_scope output`) |
+| `$mod+Tab` | Switch to the previously focused workspace (`back_and_forth`) |
 | `$mod+Shift+minus` / `$mod+minus` | Move to / toggle scratchpad |
 | `$mod+r` | Enter `resize` mode (`h/j/k/l` or arrows; `Enter`/`Esc` to exit) |
+| `$mod+grave` (`Alt+\``) | Enter `monitor` mode (`1`–`4` focus monitor, `Shift+1`–`4` move window to monitor, `Tab` next monitor, `Shift+Tab` move workspace to next monitor, `h/j/k/l` or arrows + `Shift` for directional monitor focus/move; `Enter`/`Esc`/`$mod+grave` to exit) |
 | `$mod+Shift+c` | Reload config |
 | `$mod+Shift+r` | Restart `ring` in place |
 | `$mod+Shift+e` | Exit `ring` (restores windows cleanly) |
@@ -79,6 +81,12 @@ Mouse dragging: hold `floating_modifier` (default `$mod`) and drag floating wind
 In addition to standard i3 directives (`bindsym`, `bindcode`, `mode`, `gaps`, `default_border`, `default_floating_border`, `smart_borders`, `smart_gaps`, `hide_edge_borders`, `client.*`, `for_window`, `assign`, `no_focus`, `exec`, `exec_always`, `include`, `bar`, `workspace ... output`, `focus_follows_mouse`, `mouse_warping`, `workspace_auto_back_and_forth`), `ring` adds macOS-specific directives:
 
 ```conf
+# Scope numbered workspaces per monitor (`output`) or share them globally (`global`, i3 default).
+# In `output` scope, Monitor 1 uses `1`..`10`, Monitor 2 uses `2:1`..`2:10`, Monitor 3 uses `3:1`..`3:10`, etc.
+# Output commands (`focus output`, `move container to output`, `move workspace to output`) also accept
+# 1-based monitor indices ordered primary first, then left-to-right, then top-to-bottom.
+workspace_scope output
+
 # Start ring automatically at macOS login.
 start_at_login yes
 
