@@ -605,3 +605,222 @@ func workspacesHideAppsOrParkFallbackWindowsWhereMacOSRefusesSpaceCalls(hideMeth
     #expect(h.wm.cornerParked == [main])
     h.expectSound()
 }
+
+@Test func appUnhiddenBeforeSkyLightClearsHiddenKeepsSplitAndFocus() {
+    let h = Harness(config: "default_border none\n")
+    h.desktop.capabilities = refusesSpaceCalls
+    let chrome = h.desktop.launch("Chrome")
+    let roblox = h.desktop.launch("Roblox")
+    let spotify = h.desktop.launch("Spotify")
+    let chromeWin = h.desktop.open(chrome, "Chrome")
+    let robloxWin = h.desktop.open(roblox, "Roblox")
+    h.start()
+    h.desktop.click(robloxWin)
+    h.wait(0.5)
+    #expect(h.desktop.frame(of: chromeWin).width == 720)
+    #expect(h.desktop.frame(of: robloxWin).width == 720)
+    #expect(h.wm.tree.focused.window?.id == robloxWin)
+
+    h.show("3")
+    _ = h.desktop.open(spotify, "Spotify")
+    h.wait(1)
+    #expect(h.wm.ringHiddenPIDs.contains(chrome))
+    #expect(h.wm.ringHiddenPIDs.contains(roblox))
+
+    h.desktop.unhideDelay = 0.2
+    h.show("1")
+    #expect(h.wm.unhidingPIDs[roblox] != nil)
+    #expect(h.desktop.apps[roblox]?.hidden == true)
+
+    let restacksBeforeChromeUnhide = h.overlays.restacks
+    h.wm.appUnhidden(chrome)
+    h.settle()
+    #expect(h.overlays.restacks > restacksBeforeChromeUnhide)
+
+    h.wm.appUnhidden(roblox)
+    h.wm.sync()
+    #expect(h.wm.unhidingPIDs[roblox] != nil)
+    #expect(h.wm.records[robloxWin]?.stage == .managed)
+    #expect(h.wm.parked.isEmpty)
+    #expect(h.desktop.frame(of: chromeWin).width == 720)
+    #expect(h.desktop.frame(of: robloxWin).width == 720)
+    #expect(h.wm.tree.focused.window?.id == robloxWin)
+
+    h.wait(0.3)
+    #expect(h.wm.unhidingPIDs[roblox] == nil)
+    #expect(h.wm.unhidingPIDs[chrome] == nil)
+    #expect(h.desktop.frame(of: chromeWin).width == 720)
+    #expect(h.desktop.frame(of: robloxWin).width == 720)
+    #expect(h.desktop.keyWindow == robloxWin)
+    h.expectSound()
+}
+
+@Test func auxiliaryOrderedOutWindowDoesNotClearUnhideGraceEarly() {
+    let h = Harness(config: "default_border none\n")
+    h.desktop.capabilities = refusesSpaceCalls
+    let chrome = h.desktop.launch("Chrome")
+    let roblox = h.desktop.launch("Roblox")
+    let spotify = h.desktop.launch("Spotify")
+    let chromeWin = h.desktop.open(chrome, "Chrome")
+    let robloxWin = h.desktop.open(roblox, "Roblox")
+    _ = h.desktop.open(roblox, "Aux", inBackground: true) {
+        $0.orderedIn = false
+        $0.isAppHiddenOverride = false
+    }
+    h.start()
+    h.desktop.click(robloxWin)
+    h.wait(0.5)
+    #expect(h.desktop.frame(of: chromeWin).width == 720)
+    #expect(h.desktop.frame(of: robloxWin).width == 720)
+
+    h.show("3")
+    _ = h.desktop.open(spotify, "Spotify")
+    h.wait(1)
+    #expect(h.wm.ringHiddenPIDs.contains(roblox))
+
+    h.desktop.unhideDelay = 0.3
+    h.show("1")
+    h.wait(0.2)
+    h.wm.sync()
+    #expect(h.wm.unhidingPIDs[roblox] != nil)
+    #expect(h.wm.records[robloxWin]?.stage == .managed)
+    #expect(h.desktop.frame(of: chromeWin).width == 720)
+    #expect(h.desktop.frame(of: robloxWin).width == 720)
+    #expect(h.wm.tree.focused.window?.id == robloxWin)
+
+    h.wait(0.2)
+    #expect(h.wm.unhidingPIDs[roblox] == nil)
+    #expect(h.desktop.frame(of: chromeWin).width == 720)
+    #expect(h.desktop.frame(of: robloxWin).width == 720)
+    #expect(h.desktop.keyWindow == robloxWin)
+    h.expectSound()
+}
+
+@Test func transitionalUnhideWithoutVisibilityDoesNotDepartSplitWindow() {
+    let h = Harness(config: "default_border none\n")
+    h.desktop.capabilities = refusesSpaceCalls
+    let chrome = h.desktop.launch("Chrome")
+    let roblox = h.desktop.launch("Roblox")
+    let spotify = h.desktop.launch("Spotify")
+    let chromeWin = h.desktop.open(chrome, "Chrome")
+    let robloxWin = h.desktop.open(roblox, "Roblox")
+    h.start()
+    h.desktop.click(robloxWin)
+    h.wait(0.5)
+
+    h.show("3")
+    _ = h.desktop.open(spotify, "Spotify")
+    h.wait(1)
+
+    h.desktop.unhideDelay = 0.4
+    h.show("1")
+    h.desktop.setWindowOrderedIn(robloxWin, false)
+    h.desktop.setWindowAppHidden(robloxWin, false)
+    h.wait(0.2)
+    h.wm.sync()
+    #expect(h.wm.unhidingPIDs[roblox] != nil)
+    #expect(h.wm.records[robloxWin]?.stage == .managed)
+    #expect(h.wm.tree.con(window: robloxWin) != nil)
+    #expect(h.desktop.frame(of: chromeWin).width == 720)
+    #expect(h.desktop.frame(of: robloxWin).width == 720)
+    #expect(h.wm.tree.focused.window?.id == robloxWin)
+
+    h.desktop.setWindowSpace(robloxWin, 0)
+    h.wm.sync()
+    #expect(h.wm.records[robloxWin]?.stage == .managed)
+    #expect(h.wm.tree.con(window: robloxWin) != nil)
+    #expect(h.desktop.frame(of: chromeWin).width == 720)
+    #expect(h.wm.tree.focused.window?.id == robloxWin)
+
+    h.desktop.setWindowSpace(robloxWin, 1)
+    h.desktop.setWindowOrderedIn(robloxWin, true)
+    h.desktop.setWindowAppHidden(robloxWin, nil)
+    h.wait(0.3)
+    #expect(h.wm.unhidingPIDs[roblox] == nil)
+    #expect(h.desktop.frame(of: chromeWin).width == 720)
+    #expect(h.desktop.frame(of: robloxWin).width == 720)
+    #expect(h.desktop.keyWindow == robloxWin)
+    h.expectSound()
+}
+
+@Test func quickSwitchBackHoldsUnhideGraceUntilEarliestClear() {
+    let h = Harness(config: "default_border none\n")
+    h.desktop.capabilities = refusesSpaceCalls
+    let chrome = h.desktop.launch("Chrome")
+    let roblox = h.desktop.launch("Roblox")
+    let spotify = h.desktop.launch("Spotify")
+    let chromeWin = h.desktop.open(chrome, "Chrome")
+    let robloxWin = h.desktop.open(roblox, "Roblox")
+    h.start()
+    h.show("3")
+    _ = h.desktop.open(spotify, "Spotify")
+    h.wait(0.5)
+    h.show("1")
+    h.desktop.click(robloxWin)
+    h.wait(0.5)
+
+    h.desktop.hideDelay = 0.05
+    h.desktop.unhideDelay = 0.2
+    h.show("3")
+    #expect(h.desktop.apps[roblox]?.hidden == false)
+
+    h.show("1")
+    h.wm.sync()
+    #expect(h.wm.unhidingPIDs[roblox] != nil)
+
+    h.wait(0.06)
+    #expect(h.desktop.apps[roblox]?.hidden == true)
+    #expect(h.wm.records[robloxWin]?.stage == .managed)
+    #expect(h.wm.parked.isEmpty)
+    #expect(h.desktop.frame(of: chromeWin).width == 720)
+    #expect(h.desktop.frame(of: robloxWin).width == 720)
+    #expect(h.wm.tree.focused.window?.id == robloxWin)
+
+    h.wait(0.2)
+    #expect(h.wm.unhidingPIDs[roblox] == nil)
+    #expect(h.desktop.apps[roblox]?.hidden == false)
+    #expect(h.desktop.frame(of: chromeWin).width == 720)
+    #expect(h.desktop.frame(of: robloxWin).width == 720)
+    #expect(h.desktop.keyWindow == robloxWin)
+    h.expectSound()
+}
+
+@Test func deferredFrontAppHidesWhenFocusSettlesWithoutHeartbeat() {
+    let h = Harness(config: "default_border none\n")
+    h.desktop.capabilities = refusesSpaceCalls
+    let chrome = h.desktop.launch("Chrome")
+    let roblox = h.desktop.launch("Roblox")
+    let spotify = h.desktop.launch("Spotify")
+    _ = h.desktop.open(chrome, "Chrome")
+    let robloxWin = h.desktop.open(roblox, "Roblox")
+    h.start()
+    h.desktop.click(robloxWin)
+    h.wait(0.5)
+
+    h.show("3")
+    _ = h.desktop.open(spotify, "Spotify")
+    h.wait(1)
+    #expect(h.desktop.frontPID == spotify)
+
+    h.desktop.clearLog()
+    h.desktop.focusDelay = 0.05
+    h.show("1")
+    #expect(h.wm.deferredHidePIDs.contains(spotify))
+    #expect(!h.wm.ringHiddenPIDs.contains(spotify))
+    #expect(h.desktop.apps[spotify]?.hidden == false)
+    let focusIndex = h.desktop.log.firstIndex { $0.hasPrefix("focus") && $0.contains("\(robloxWin)") }
+    let unhideIndex = h.desktop.log.firstIndex(of: "unhide app \(roblox)")
+    #expect(focusIndex != nil)
+    #expect(unhideIndex != nil)
+    if let focusIndex, let unhideIndex {
+        #expect(unhideIndex < focusIndex)
+    }
+    #expect(!h.desktop.log.contains("hide app \(spotify)"))
+
+    h.wait(0.1)
+    #expect(h.wm.deferredHidePIDs.isEmpty)
+    #expect(h.wm.ringHiddenPIDs.contains(spotify))
+    #expect(h.desktop.apps[spotify]?.hidden == true)
+    #expect(h.desktop.keyWindow == robloxWin)
+    h.expectSound()
+}

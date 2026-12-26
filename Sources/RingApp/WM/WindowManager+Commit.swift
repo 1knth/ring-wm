@@ -17,10 +17,27 @@ extension WindowManager {
         lastRender = result
         Trace.mark("render")
         noteKeyWindowHidden(result)
-        place(result)
+        let skipParkingPIDs: Set<Int32>
+        if usesSpaces {
+            deferredHidePIDs.removeAll()
+            if !ringHiddenPIDs.isEmpty { unhideRingHiddenPIDs() }
+            skipParkingPIDs = []
+        } else {
+            let (toHide, deferred) = ringHiddenCandidates(in: result)
+            let now = scheduler.now
+            for pid in ringHiddenPIDs.subtracting(toHide).subtracting(deferred).sorted() {
+                ringHiddenPIDs.remove(pid)
+                beginUnhide(pid, at: now)
+            }
+            skipParkingPIDs = ringHiddenPIDs.union(toHide).union(deferred)
+        }
+        place(result, skipParkingPIDs: skipParkingPIDs)
         Trace.mark("place")
         applyFocus(result)
         Trace.mark("focus")
+        if !usesSpaces {
+            hideHiddenApps(in: result)
+        }
         draw(result)
         Trace.mark("draw")
         // Last, because it is what WindowServer takes longest over and nothing on screen waits for it.
@@ -41,7 +58,7 @@ extension WindowManager {
 
     // MARK: Spaces and frames
 
-    private func place(_ result: RenderResult) {
+    private func place(_ result: RenderResult, skipParkingPIDs: Set<Int32>) {
         var screens: [String: ScreenArea] = [:]
         for output in result.outputs {
             screens[output.uuid] = ScreenArea(frame: output.frame, visibleFrame: output.visibleFrame)
@@ -54,25 +71,8 @@ extension WindowManager {
         // The workspaces on screen, the focused output's first.
         let ordered = (front.map { [$0] } ?? []) + result.outputs.filter { $0.con != front?.con }
         let visible = ordered.compactMap(\.workspace)
-        var skipParkingPIDs: Set<Int32> = []
         if usesSpaces {
-            if !ringHiddenPIDs.isEmpty { unhideRingHiddenPIDs() }
             assignSpaces(result)
-        } else {
-            let (toHide, deferred) = ringHiddenCandidates(in: result)
-            let unhideDeadline = scheduler.now + Self.unhideGrace
-            for pid in ringHiddenPIDs.subtracting(toHide).sorted() {
-                ringHiddenPIDs.remove(pid)
-                unhidingPIDs[pid] = unhideDeadline
-                apps.setHidden(false, for: pid)
-            }
-            for pid in toHide.subtracting(ringHiddenPIDs).sorted() {
-                unhidingPIDs[pid] = nil
-                if apps.setHidden(true, for: pid) {
-                    ringHiddenPIDs.insert(pid)
-                }
-            }
-            skipParkingPIDs = ringHiddenPIDs.union(deferred)
         }
         let directions = usesSpaces ? stages.directions(visible: visible, displays: displaySpaces) : StageDirections()
 
@@ -137,6 +137,23 @@ extension WindowManager {
         }
     }
 
+    private func hideHiddenApps(in result: RenderResult) {
+        let (toHide, deferred) = ringHiddenCandidates(in: result)
+        deferredHidePIDs = deferred
+        var failed = false
+        for pid in toHide.subtracting(ringHiddenPIDs).sorted() {
+            unhidingPIDs[pid] = nil
+            if apps.setHidden(true, for: pid) {
+                ringHiddenPIDs.insert(pid)
+            } else {
+                failed = true
+            }
+        }
+        if failed {
+            place(result, skipParkingPIDs: ringHiddenPIDs.union(deferred))
+        }
+    }
+
     private func ringHiddenCandidates(in result: RenderResult) -> (hide: Set<Int32>, deferred: Set<Int32>) {
         guard !isStartingUp else { return ([], []) }
         var placementsByPID: [Int32: [WindowPlacement]] = [:]
@@ -153,6 +170,7 @@ extension WindowManager {
         let dragPID = modifierDrag.flatMap { records[$0.window]?.pid }
         let desktopPID = server.desktopPID()
         let frontPID = server.frontPID()
+        let focusInFlight = pendingFocus.map { scheduler.now - $0.at < FocusPolicy.grace } ?? false
         var hide: Set<Int32> = []
         var deferred: Set<Int32> = []
         for (pid, placements) in placementsByPID {
@@ -172,7 +190,7 @@ extension WindowManager {
                 }
             }
             guard eligible, !hasVisibleUnmanagedWindow(pid: pid) else { continue }
-            if (focusCheckScheduled || inFlightFocusPID == pid) && frontPID == pid {
+            if (focusCheckScheduled || inFlightFocusPID == pid || focusInFlight) && frontPID == pid {
                 deferred.insert(pid)
             } else {
                 hide.insert(pid)

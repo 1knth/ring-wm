@@ -287,6 +287,10 @@ extension WindowManager {
         pendingFocus = nil
         focusedWindowWentAway = false
         reassertions = 0
+        if !deferredHidePIDs.isEmpty {
+            deferredHidePIDs.removeAll()
+            scheduleCommit()
+        }
     }
 
     /// Puts focus back where the tree wants it. If macOS does not come round after a few tries (an app that

@@ -22,9 +22,13 @@ extension WindowManager {
         read(.windows, answered: true)
         if !unhidingPIDs.isEmpty {
             let now = scheduler.now
-            unhidingPIDs = unhidingPIDs.filter { $0.value > now }
-            for facts in seen.values where !facts.isAppHidden {
-                unhidingPIDs[facts.pid] = nil
+            unhidingPIDs = unhidingPIDs.filter { $0.value.deadline > now }
+            for (pid, grace) in unhidingPIDs where now >= grace.earliestClear {
+                let managed = records.values.filter { $0.pid == pid && $0.stage == .managed }
+                guard !managed.isEmpty else { continue }
+                if managed.allSatisfy({ seen[$0.id].map { !$0.isAppHidden && $0.isVisible } ?? false }) {
+                    unhidingPIDs[pid] = nil
+                }
             }
         }
         checkHold()
@@ -93,9 +97,10 @@ extension WindowManager {
     func presence(of facts: ServerFacts, id: UInt32? = nil, record: WindowRecord?) -> Presence {
         let base = WindowClassifier.presence(facts, ownPID: ownPID)
         let isManaged = record?.stage == .managed || (record == nil && id.flatMap { tree.con(window: $0) } != nil)
-        let ringManagedHide = ringHiddenPIDs.contains(facts.pid)
-            || (unhidingPIDs[facts.pid].map { scheduler.now < $0 } ?? false)
-        if base == .suspended(.appHidden), isManaged, ringManagedHide {
+        let ringManagedHide = ringHiddenPIDs.contains(facts.pid) || isUnhiding(facts.pid, at: scheduler.now)
+        guard isManaged, ringManagedHide else { return base }
+        if base == .suspended(.appHidden)
+            || (!usesSpaces && facts.exists && !facts.isMinimized && (base == .absent || base == .offSpace)) {
             if facts.spaceID != 0, facts.isOnFullscreenSpace { return .suspended(.nativeFullscreen) }
             return .present
         }

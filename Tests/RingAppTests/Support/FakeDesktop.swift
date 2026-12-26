@@ -46,6 +46,7 @@ final class FakeDesktop {
         var parentID: UInt32 = 0
         var isDocument = true
         var orderedIn = true
+        var isAppHiddenOverride: Bool?
         var changingFullscreen = false
         var minimized = false
         var role = "AXWindow"
@@ -139,7 +140,9 @@ final class FakeDesktop {
     var ignoresAssignments = false
     var announcesNewWindows = true
     var refuseHidePIDs: Set<Int32> = []
+    var hideDelay: TimeInterval = 0
     var unhideDelay: TimeInterval = 0
+    var focusDelay: TimeInterval = 0
 
     func clearLog() { log.removeAll() }
     fileprivate func record(_ entry: String) { log.append(entry) }
@@ -193,10 +196,11 @@ final class FakeDesktop {
         guard let window = windows[id], let app = apps[window.pid] else { return nil }
         let display = displayIndex(ofSpace: window.space)
         let kind = display.flatMap { index in displays[index].spaces.first { $0.id == window.space }?.kind }
+        let isAppHidden = window.isAppHiddenOverride ?? app.hidden
         return ServerFacts(exists: true, pid: window.pid, level: window.level, parentID: window.parentID,
                            isDocument: window.isDocument,
-                           isVisible: window.orderedIn && !window.minimized && !app.hidden,
-                           isMinimized: window.minimized, isAppHidden: app.hidden,
+                           isVisible: window.orderedIn && !window.minimized && !isAppHidden,
+                           isMinimized: window.minimized, isAppHidden: isAppHidden,
                            isChangingFullscreen: window.changingFullscreen, spaceID: window.space,
                            isOnFullscreenSpace: kind == .fullscreen, frame: window.frame)
     }
@@ -332,7 +336,21 @@ final class FakeDesktop {
         guard apps[pid] != nil else { return false }
         record(hidden ? "hide app \(pid)" : "unhide app \(pid)")
         if hidden, refuseHidePIDs.contains(pid) { return false }
-        guard apps[pid]?.hidden != hidden else { return true }
+        let apply = { [weak self] in
+            guard let self, self.apps[pid] != nil else { return }
+            self.apps[pid]?.hidden = hidden
+            if hidden, self.frontPID == pid {
+                self.activation.removeAll { $0 == pid }
+                self.activation.append(pid)
+                self.frontPID = self.activation.first { self.apps[$0]?.hidden == false } ?? Self.finderPID
+                self.focusChanged(self.frontPID)
+            }
+            self.windowsChanged(pid)
+        }
+        if hidden, hideDelay > 0 {
+            scheduler.after(hideDelay, apply)
+            return true
+        }
         if !hidden, unhideDelay > 0 {
             scheduler.after(unhideDelay) { [weak self] in
                 guard let self, self.apps[pid] != nil else { return }
@@ -342,14 +360,8 @@ final class FakeDesktop {
             }
             return true
         }
-        apps[pid]?.hidden = hidden
-        if hidden, frontPID == pid {
-            activation.removeAll { $0 == pid }
-            activation.append(pid)
-            frontPID = activation.first { apps[$0]?.hidden == false } ?? Self.finderPID
-            focusChanged(frontPID)
-        }
-        windowsChanged(pid)
+        guard apps[pid]?.hidden != hidden else { return true }
+        apply()
         return true
     }
 
@@ -457,6 +469,18 @@ final class FakeDesktop {
         guard let window = windows[id] else { return }
         windows[id]?.orderedIn = true
         windowsChanged(window.pid)
+    }
+
+    func setWindowOrderedIn(_ id: UInt32, _ orderedIn: Bool) {
+        windows[id]?.orderedIn = orderedIn
+    }
+
+    func setWindowAppHidden(_ id: UInt32, _ hidden: Bool?) {
+        windows[id]?.isAppHiddenOverride = hidden
+    }
+
+    func setWindowSpace(_ id: UInt32, _ space: UInt64) {
+        windows[id]?.space = space
     }
 
     /// The user clicks in a window.
@@ -753,13 +777,21 @@ final class FakeDesktop {
         if !isShown(window.space) { violation("focused window \(id), which is not on screen") }
         if window.changingFullscreen { violation("focused window \(id) while macOS changes its full screen") }
         record(raise ? "focus+raise \(id)" : "focus \(id)")
-        apps[pid]?.keyWindow = id
-        activate(pid)
-        if raise {
-            order.removeAll { $0 == id }
-            order.insert(id, at: 0)
+        let apply = { [weak self] in
+            guard let self, self.windows[id] != nil else { return }
+            self.apps[pid]?.keyWindow = id
+            self.activate(pid)
+            if raise {
+                self.order.removeAll { $0 == id }
+                self.order.insert(id, at: 0)
+            }
+            self.focusChanged(pid)
         }
-        focusChanged(pid)
+        if focusDelay > 0 {
+            scheduler.after(focusDelay, apply)
+        } else {
+            apply()
+        }
     }
 
     fileprivate func focusDesktop() {
