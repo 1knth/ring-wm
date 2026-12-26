@@ -105,9 +105,6 @@ extension WindowManager {
         return unexpectedChange
     }
 
-    /// Has the next commit tell every stage again where it is and that it is drawn, and put every border and
-    /// title bar in its place in the stacking order again: after something that may have undone any of it.
-    /// Which Space each border is on is not forgotten here: that is read, with every sync.
     func forgetStageState() {
         stageAway.removeAll()
         shownStages.removeAll()

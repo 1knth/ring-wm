@@ -44,7 +44,7 @@ struct ReleaseVersion: Equatable, Comparable, CustomStringConvertible {
             let right = index < rhs.components.count ? rhs.components[index] : 0
             if left != right { return false }
         }
-        return lhs.prerelease == rhs.prerelease
+        return lhs.prerelease?.lowercased() == rhs.prerelease?.lowercased()
     }
 
     static func < (lhs: ReleaseVersion, rhs: ReleaseVersion) -> Bool {
@@ -58,7 +58,7 @@ struct ReleaseVersion: Equatable, Comparable, CustomStringConvertible {
         case (nil, nil): return false
         case (_?, nil): return true
         case (nil, _?): return false
-        case (let left?, let right?): return left.localizedStandardCompare(right) == .orderedAscending
+        case (let left?, let right?): return left.compare(right, options: [.caseInsensitive, .numeric]) == .orderedAscending
         }
     }
 }
@@ -175,9 +175,9 @@ final class Updater {
         Self.fetchLatestRelease(userAgent: "ring/\(current)", session: session) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.defaults.set(Date().timeIntervalSince1970, forKey: Self.lastCheckKey)
                 switch result {
                 case .success(let release):
+                    self.defaults.set(Date().timeIntervalSince1970, forKey: Self.lastCheckKey)
                     if Self.isUpdateAvailable(current: current, latest: release.version) {
                         self.state = .available(release)
                         if manual {
@@ -231,6 +231,7 @@ final class Updater {
                             try Self.spawnSwapAndRelaunch(targetApp: targetApp, stagedApp: staged.appURL, tempDir: staged.tempDir)
                             exit(0)
                         } catch {
+                            Self.unregisterFromLaunchServices(staged.appURL)
                             try? FileManager.default.removeItem(at: staged.tempDir)
                             self.state = .available(release)
                             self.presentErrorAlert(title: "Update failed", message: error.localizedDescription, releaseURL: release.releaseURL)
@@ -590,24 +591,33 @@ final class Updater {
             backup="$4"
             tmpdir="$5"
             lsreg="\(lsregisterPath)"
+            cleanup() {
+              if [ -x "$lsreg" ]; then
+                "$lsreg" -u "$staged" 2>/dev/null || true
+                "$lsreg" -u "$backup" 2>/dev/null || true
+              fi
+              rm -rf "$tmpdir"
+            }
             i=0
             while kill -0 "$old_pid" 2>/dev/null && [ "$i" -lt 100 ]; do
               sleep 0.05
               i=$((i + 1))
             done
             if [ -e "$target" ]; then
-              mv "$target" "$backup" || exit 1
+              if ! mv "$target" "$backup"; then
+                cleanup
+                exit 1
+              fi
             fi
             if ! mv "$staged" "$target"; then
-              [ -e "$backup" ] && mv "$backup" "$target"
+              if [ -e "$backup" ]; then
+                mv "$backup" "$target" || exit 1
+              fi
+              cleanup
               exit 1
             fi
-            if [ -x "$lsreg" ]; then
-              "$lsreg" -u "$staged" 2>/dev/null || true
-              "$lsreg" -u "$backup" 2>/dev/null || true
-            fi
+            cleanup
             /usr/bin/open -n "$target"
-            rm -rf "$tmpdir"
             """
         let backup = tempDir.appendingPathComponent("ring-backup.app")
         return ["-c", script, "ring-updater", String(oldPID), targetApp.path, stagedApp.path, backup.path, tempDir.path]

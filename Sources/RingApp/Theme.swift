@@ -3,22 +3,15 @@ import RingModel
 import RingRender
 
 struct ThemeColors: Equatable {
-    var border: RGBA
-    var background: RGBA
-    var text: RGBA
     var indicator: RGBA
     var childBorder: RGBA
 }
 
 struct Theme: Equatable {
-    var focused = ThemeColors(border: .hex(0x4c7899), background: .hex(0x285577), text: .hex(0xffffff),
-                               indicator: .hex(0x2e9ef4), childBorder: .hex(0x285577))
-    var focusedInactive = ThemeColors(border: .hex(0x333333), background: .hex(0x5f676a), text: .hex(0xffffff),
-                                       indicator: .hex(0x484e50), childBorder: .hex(0x5f676a))
-    var unfocused = ThemeColors(border: .hex(0x333333), background: .hex(0x222222), text: .hex(0x888888),
-                                 indicator: .hex(0x292d2e), childBorder: .hex(0x222222))
-    var urgent = ThemeColors(border: .hex(0x2f343a), background: .hex(0x900000), text: .hex(0xffffff),
-                              indicator: .hex(0x900000), childBorder: .hex(0x900000))
+    var focused = ThemeColors(indicator: .hex(0x2e9ef4), childBorder: .hex(0x285577))
+    var focusedInactive = ThemeColors(indicator: .hex(0x484e50), childBorder: .hex(0x5f676a))
+    var unfocused = ThemeColors(indicator: .hex(0x292d2e), childBorder: .hex(0x222222))
+    var urgent = ThemeColors(indicator: .hex(0x900000), childBorder: .hex(0x900000))
 
     func colors(for colorClass: RingRender.ColorClass) -> ThemeColors {
         switch colorClass {

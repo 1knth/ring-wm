@@ -49,7 +49,6 @@ private func gaps(top: Int) -> Gaps { Gaps(inner: 0, top: top, right: 0, bottom:
         """, path: "/config", fileSystem: .inMemory([:]))
     #expect(loaded.errors.isEmpty)
     let theme = loaded.theme
-    #expect(theme.focused.border == RGBA(red: 1, green: 0, blue: 0, alpha: 1))
     #expect(theme.focused.indicator == RGBA(red: 1, green: 1, blue: 0, alpha: 1))
     #expect(theme.focused.childBorder == RGBA(red: 0, green: 1, blue: 1, alpha: 128.0 / 255))
     #expect(theme.unfocused == Theme().unfocused)

@@ -211,9 +211,12 @@ import Testing
     let floatingPopup = try #require(popups.first { $0.itemTitles.contains("Match Tiled") })
     #expect(floatingPopup.itemTitles == ["Match Tiled", "None", "Pixel"])
 
-    let loaded = ConfigLoader.parse("default_border normal 3\ndefault_floating_border normal 4\n", path: "", fileSystem: .inMemory([:]))
+    let loaded = ConfigLoader.parse("default_border normal 3\ndefault_floating_border pixel 16\n", path: "", fileSystem: .inMemory([:]))
     customizer.present(snapshot: .init(loaded: loaded, containerBorders: [:]), anchor: nil)
     #expect(segmented.selectedSegment == 1)
     #expect(floatingPopup.indexOfSelectedItem == 2)
+    let stepper = try #require(allControls(of: NSStepper.self, in: contentView).first)
+    #expect(stepper.maxValue == 16)
+    #expect(stepper.doubleValue == 16)
     customizer.flushAndClose()
 }

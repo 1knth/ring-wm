@@ -409,7 +409,9 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         floatingWidthLabel.isHidden = !showFloatingWidth
         floatingWidthStepper.isHidden = !showFloatingWidth
         if showFloatingWidth {
-            floatingWidthStepper.doubleValue = Double(min(max(current.defaultFloatingBorder.width, 1), 12))
+            let maxFloatingWidth = max(12, current.defaultFloatingBorder.width)
+            floatingWidthStepper.maxValue = Double(maxFloatingWidth)
+            floatingWidthStepper.doubleValue = Double(min(max(current.defaultFloatingBorder.width, 1), maxFloatingWidth))
             floatingWidthLabel.stringValue = "\(current.defaultFloatingBorder.width) pt"
         }
 

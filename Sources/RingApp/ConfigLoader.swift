@@ -114,8 +114,7 @@ enum ConfigLoader {
     }
 
     private static func colors(_ colors: RingLang.ColorClass) -> ThemeColors {
-        ThemeColors(border: rgba(colors.border), background: rgba(colors.background), text: rgba(colors.text),
-                    indicator: rgba(colors.indicator), childBorder: rgba(colors.childBorder))
+        ThemeColors(indicator: rgba(colors.indicator), childBorder: rgba(colors.childBorder))
     }
 
     static func rgba(_ color: Color) -> RGBA {
