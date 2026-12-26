@@ -118,7 +118,7 @@ protocol WindowServer: AnyObject {
     /// Writes a PNG of a window, shown or not: one pixel per point, or with `native` the pixels the window has
     /// on its display. Completes with what went wrong, nil when the file is written.
     func capture(_ window: UInt32, to path: String, native: Bool, completion: @escaping (String?) -> Void)
-    func record(_ window: UInt32, to path: String, cursor: Bool, completion: @escaping (String?) -> Void)
+    func record(_ window: UInt32, to path: String, cursor: Bool, onEnded: @escaping () -> Void, completion: @escaping (String?) -> Void)
     /// Ends a window's recording. Completes with what went wrong, nil when the file is closed and plays.
     func stopRecording(_ window: UInt32, completion: @escaping (String?) -> Void)
     func isRecordingWithCursor(_ window: UInt32) -> Bool

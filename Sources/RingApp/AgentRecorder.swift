@@ -168,10 +168,16 @@ struct AgentCursorVisualState: Equatable {
 }
 
 enum AgentCursorRenderer {
-    static func draw(in context: CGContext, pixelSize: CGSize, scale: CGFloat, state: AgentCursorVisualState, now: TimeInterval) {
+    static func draw(in context: CGContext,
+                     pixelSize: CGSize,
+                     contentOrigin: CGPoint = .zero,
+                     scale: CGFloat,
+                     state: AgentCursorVisualState,
+                     now: TimeInterval) {
         context.saveGState()
         context.translateBy(x: 0, y: pixelSize.height)
         context.scaleBy(x: 1, y: -1)
+        context.translateBy(x: contentOrigin.x, y: contentOrigin.y)
 
         for ripple in state.activeRipples(at: now) {
             let cx = ripple.point.x * scale
@@ -235,9 +241,15 @@ final class AgentRecorder: NSObject, SCStreamDelegate, SCStreamOutput {
         case finished
     }
 
-    private enum CapturedFrame {
-        case pixelBuffer(CVPixelBuffer)
-        case cgImage(CGImage)
+    private struct CapturedFrame {
+        enum Content {
+            case pixelBuffer(CVPixelBuffer)
+            case cgImage(CGImage)
+        }
+
+        let content: Content
+        let contentOrigin: CGPoint
+        let pixelScale: CGFloat
     }
 
     private struct SetupError: LocalizedError {
@@ -282,9 +294,7 @@ final class AgentRecorder: NSObject, SCStreamDelegate, SCStreamOutput {
         self.height = max(2, Int((filter.contentRect.height * self.scale).rounded()) & ~1)
         self.colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
-        if FileManager.default.fileExists(atPath: outputURL.path) {
-            try FileManager.default.removeItem(at: outputURL)
-        }
+        try Self.prepareOutputURL(outputURL)
 
         let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
         let pixels = Double(self.width * self.height)
@@ -328,6 +338,15 @@ final class AgentRecorder: NSObject, SCStreamDelegate, SCStreamOutput {
         super.init()
     }
 
+    static func prepareOutputURL(_ outputURL: URL) throws {
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: outputURL.path, isDirectory: &isDir) else { return }
+        if isDir.boolValue {
+            throw SetupError(message: "\(outputURL.path) is a directory")
+        }
+        try FileManager.default.removeItem(at: outputURL)
+    }
+
     func start(completion: @escaping (String?) -> Void) {
         queue.async {
             self.startCompletion = completion
@@ -336,18 +355,24 @@ final class AgentRecorder: NSObject, SCStreamDelegate, SCStreamOutput {
             do {
                 try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: self.queue)
             } catch {
-                self.finishOnQueue(error: error.localizedDescription, cancelWriterIfEmpty: true)
+                self.finishOnQueue(error: error.localizedDescription)
                 return
             }
             self.stream = stream
             stream.startCapture { [weak self] error in
-                guard let self else { return }
+                guard let self else {
+                    if error == nil { stream.stopCapture { _ in } }
+                    return
+                }
                 self.queue.async {
                     if let error {
-                        self.finishOnQueue(error: error.localizedDescription, cancelWriterIfEmpty: true)
+                        self.finishOnQueue(error: error.localizedDescription)
                         return
                     }
-                    guard self.state == .starting else { return }
+                    guard self.state == .starting else {
+                        stream.stopCapture { _ in }
+                        return
+                    }
                     self.streamStarted = true
                     if self.latestFrame != nil {
                         self.beginWritingLoopOnQueue()
@@ -374,26 +399,46 @@ final class AgentRecorder: NSObject, SCStreamDelegate, SCStreamOutput {
                 return
             }
             self.stopCompletion = completion
-            self.finishOnQueue(error: nil, cancelWriterIfEmpty: false)
+            self.finishOnQueue(error: nil)
         }
     }
 
     func stopForShutdown() {
         queue.async {
-            self.finishOnQueue(error: nil, cancelWriterIfEmpty: true)
+            let reason = self.state == .starting ? "recording stopped" : nil
+            self.finishOnQueue(error: reason)
         }
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
         guard type == .screen, CMSampleBufferIsValid(sampleBuffer) else { return }
-        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
-           let rawStatus = attachments.first?[.status] as? Int,
+        let attachment = (CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first
+        if let rawStatus = attachment?[.status] as? Int,
            let status = SCFrameStatus(rawValue: rawStatus),
            status != .complete {
             return
         }
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-        latestFrame = .pixelBuffer(pixelBuffer)
+        var contentOrigin = CGPoint.zero
+        var pixelScale = scale
+        if let attachment {
+            let displayScale = (attachment[.scaleFactor] as? NSNumber)
+                .map { CGFloat($0.doubleValue) }
+                .flatMap { $0 > 0 ? $0 : nil } ?? scale
+            let contentScale = (attachment[.contentScale] as? NSNumber)
+                .map { CGFloat($0.doubleValue) }
+                .flatMap { $0 > 0 ? $0 : nil } ?? 1
+            pixelScale = contentScale * displayScale
+            if let dict = attachment[.contentRect] as? NSDictionary,
+               let contentRect = CGRect(dictionaryRepresentation: dict as CFDictionary),
+               contentRect.width > 0, contentRect.height > 0 {
+                contentOrigin = CGPoint(x: contentRect.origin.x * displayScale,
+                                        y: contentRect.origin.y * displayScale)
+            }
+        }
+        latestFrame = CapturedFrame(content: .pixelBuffer(pixelBuffer),
+                                    contentOrigin: contentOrigin,
+                                    pixelScale: pixelScale)
         if state == .starting && streamStarted {
             beginWritingLoopOnQueue()
         }
@@ -401,7 +446,7 @@ final class AgentRecorder: NSObject, SCStreamDelegate, SCStreamOutput {
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
         queue.async { [weak self] in
-            self?.finishOnQueue(error: error.localizedDescription, cancelWriterIfEmpty: false)
+            self?.finishOnQueue(error: error.localizedDescription)
         }
     }
 
@@ -434,11 +479,12 @@ final class AgentRecorder: NSObject, SCStreamDelegate, SCStreamOutput {
                     guard self.state == .starting else { return }
                     if self.latestFrame == nil {
                         guard let image else {
-                            self.finishOnQueue(error: error?.localizedDescription ?? "window could not be captured",
-                                               cancelWriterIfEmpty: true)
+                            self.finishOnQueue(error: error?.localizedDescription ?? "window could not be captured")
                             return
                         }
-                        self.latestFrame = .cgImage(image)
+                        self.latestFrame = CapturedFrame(content: .cgImage(image),
+                                                         contentOrigin: .zero,
+                                                         pixelScale: self.scale)
                     }
                     self.beginWritingLoopOnQueue()
                 }
@@ -454,6 +500,7 @@ final class AgentRecorder: NSObject, SCStreamDelegate, SCStreamOutput {
         fallbackTimer = nil
         state = .running
         writeFrameOnQueue()
+        guard state == .running else { return }
 
         let timer = DispatchSource.makeTimerSource(flags: .strict, queue: queue)
         let interval = DispatchTimeInterval.nanoseconds(16_666_667)
@@ -474,7 +521,7 @@ final class AgentRecorder: NSObject, SCStreamDelegate, SCStreamOutput {
     private func writeFrameOnQueue() {
         guard state == .running, let frame = latestFrame else { return }
         if writer.status == .failed {
-            finishOnQueue(error: writer.error?.localizedDescription ?? "recording failed", cancelWriterIfEmpty: false)
+            finishOnQueue(error: writer.error?.localizedDescription ?? "recording failed")
             return
         }
         guard input.isReadyForMoreMediaData, let pool = adaptor.pixelBufferPool else { return }
@@ -486,7 +533,7 @@ final class AgentRecorder: NSObject, SCStreamDelegate, SCStreamOutput {
         if adaptor.append(destination, withPresentationTime: presentationTime) {
             frameIndex += 1
         } else if writer.status == .failed {
-            finishOnQueue(error: writer.error?.localizedDescription ?? "recording failed", cancelWriterIfEmpty: false)
+            finishOnQueue(error: writer.error?.localizedDescription ?? "recording failed")
         }
     }
 
@@ -503,8 +550,10 @@ final class AgentRecorder: NSObject, SCStreamDelegate, SCStreamOutput {
                       bytesPerRow: bpr, space: colorSpace, bitmapInfo: bitmapInfo)
         }
         let dstRect = CGRect(x: 0, y: 0, width: dstWidth, height: dstHeight)
+        var drawOrigin = frame.contentOrigin
+        var drawScale = frame.pixelScale
 
-        switch frame {
+        switch frame.content {
         case .pixelBuffer(let source):
             CVPixelBufferLockBaseAddress(source, .readOnly)
             defer { CVPixelBufferUnlockBaseAddress(source, .readOnly) }
@@ -531,6 +580,12 @@ final class AgentRecorder: NSObject, SCStreamDelegate, SCStreamOutput {
                 }
                 dstContext.clear(dstRect)
                 dstContext.draw(image, in: dstRect)
+                if srcWidth > 0, srcHeight > 0 {
+                    let sx = CGFloat(dstWidth) / CGFloat(srcWidth)
+                    let sy = CGFloat(dstHeight) / CGFloat(srcHeight)
+                    drawOrigin = CGPoint(x: drawOrigin.x * sx, y: drawOrigin.y * sy)
+                    drawScale *= min(sx, sy)
+                }
             }
         case .cgImage(let image):
             guard let dstContext = makeContext(dstBase, dstWidth, dstHeight, dstBytesPerRow) else { return false }
@@ -542,14 +597,15 @@ final class AgentRecorder: NSObject, SCStreamDelegate, SCStreamOutput {
            let dstContext = makeContext(dstBase, dstWidth, dstHeight, dstBytesPerRow) {
             AgentCursorRenderer.draw(in: dstContext,
                                      pixelSize: CGSize(width: dstWidth, height: dstHeight),
-                                     scale: scale,
+                                     contentOrigin: drawOrigin,
+                                     scale: drawScale,
                                      state: cursorState,
                                      now: ProcessInfo.processInfo.systemUptime)
         }
         return true
     }
 
-    private func finishOnQueue(error: String?, cancelWriterIfEmpty: Bool) {
+    private func finishOnQueue(error: String?) {
         guard state != .stopping && state != .finished else { return }
         state = .stopping
         frameTimer?.cancel()
@@ -560,10 +616,11 @@ final class AgentRecorder: NSObject, SCStreamDelegate, SCStreamOutput {
         stream = nil
 
         let finalizeWriter = {
-            if self.frameIndex == 0 && cancelWriterIfEmpty {
+            if self.frameIndex == 0 {
                 self.writer.cancelWriting()
                 try? FileManager.default.removeItem(at: self.outputURL)
-                self.completeFinishOnQueue(error: error)
+                let finalError = error ?? (self.stopCompletion != nil ? "no frames were recorded" : nil)
+                self.completeFinishOnQueue(error: finalError)
                 return
             }
             guard self.writer.status == .writing else {

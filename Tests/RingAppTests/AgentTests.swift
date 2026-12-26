@@ -725,3 +725,103 @@ private func listed(_ h: Harness, _ window: UInt32) -> (workspace: String?, visi
     #expect(vanishReply?.first?["success"] as? Bool == true)
     h.expectSound()
 }
+
+@Test func chainedKeyboardCommandsWaitForActiveGlideDuringRecording() throws {
+    let (h, _, pid) = agentDesktop()
+    let w = h.desktop.open(pid, "calc", inBackground: true)
+    h.wait(0.5)
+
+    #expect(h.run("[id=\(w)] agent record /tmp/chained.mov"))
+
+    let target = CGPoint(x: 200, y: 150)
+    var reply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent click 200 150 right, agent key Down, agent key Return") { reply = $0 }
+    h.settle()
+
+    #expect(reply == nil)
+    #expect(!h.desktop.posted.contains { $0.input == .key(125, []) || $0.input == .key(36, []) })
+
+    h.wait(0.6)
+    #expect(reply?.map { $0["success"] as? Bool } == [true, true, true])
+
+    let downIdx = try #require(h.desktop.posted.firstIndex { $0.input == .mouseDown(target, right: true, count: 1) })
+    let upIdx = try #require(h.desktop.posted.firstIndex { $0.input == .mouseUp(target, right: true, count: 1) })
+    let keyDownIdx = try #require(h.desktop.posted.firstIndex { $0.input == .key(125, []) })
+    let keyReturnIdx = try #require(h.desktop.posted.firstIndex { $0.input == .key(36, []) })
+    #expect(downIdx < upIdx)
+    #expect(upIdx < keyDownIdx)
+    #expect(keyDownIdx < keyReturnIdx)
+
+    let beforeTypeChain = h.desktop.posted.count
+    var typeChainReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent click 280 210, agent type hello") { typeChainReply = $0 }
+    h.settle()
+    #expect(typeChainReply == nil)
+    #expect(!h.desktop.posted.dropFirst(beforeTypeChain).contains { $0.input == .text("hello") })
+
+    h.wait(0.6)
+    #expect(typeChainReply?.map { $0["success"] as? Bool } == [true, true])
+    let chainSlice = Array(h.desktop.posted.dropFirst(beforeTypeChain))
+    let clickUpIdx = try #require(chainSlice.firstIndex { $0.input == .mouseUp(CGPoint(x: 280, y: 210), right: false, count: 1) })
+    let textIdx = try #require(chainSlice.firstIndex { $0.input == .text("hello") })
+    #expect(clickUpIdx < textIdx)
+
+    var immediateReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent key Return, agent type now") { immediateReply = $0 }
+    h.settle()
+    #expect(immediateReply?.map { $0["success"] as? Bool } == [true, true])
+    #expect(h.desktop.posted.suffix(2).map(\.input) == [.key(36, []), .text("now")])
+    h.expectSound()
+}
+
+@Test func postFailureReleasesCursorVisualAndUnexpectedEndClearsCursorState() throws {
+    let (h, _, pid) = agentDesktop()
+    let w = h.desktop.open(pid, "calc", inBackground: true)
+    h.wait(0.5)
+
+    #expect(h.run("[id=\(w)] agent record /tmp/failures.mov"))
+
+    h.desktop.shouldPost = { _, input in
+        if case .mouseDown = input { return false }
+        return true
+    }
+    var clickReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent click 200 150") { clickReply = $0 }
+    h.wait(0.6)
+    #expect(clickReply?.first?["success"] as? Bool == false)
+    let clickPressIdx = try #require(h.desktop.cursorUpdates.lastIndex { $0.update == .press(CGPoint(x: 200, y: 150), ripple: true) })
+    let clickReleaseIdx = try #require(h.desktop.cursorUpdates.lastIndex { $0.update == .release(CGPoint(x: 200, y: 150)) })
+    #expect(clickPressIdx < clickReleaseIdx)
+
+    let beforeDrag = h.desktop.cursorUpdates.count
+    h.desktop.shouldPost = { _, input in
+        if case .mouseDragged = input { return false }
+        return true
+    }
+    var dragReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent drag 100 100 300 100") { dragReply = $0 }
+    h.wait(0.8)
+    #expect(dragReply?.first?["success"] as? Bool == false)
+    let dragUpdates = Array(h.desktop.cursorUpdates.dropFirst(beforeDrag))
+    let dragPressIdx = try #require(dragUpdates.firstIndex { if case .press = $0.update { true } else { false } })
+    let dragReleaseIdx = try #require(dragUpdates.lastIndex { if case .release = $0.update { true } else { false } })
+    #expect(dragPressIdx < dragReleaseIdx)
+    #expect(h.desktop.posted.contains { if case .mouseUp = $0.input { true } else { false } })
+
+    h.desktop.shouldPost = { _, _ in true }
+    var moveReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent move 120 140") { moveReply = $0 }
+    h.wait(0.6)
+    #expect(moveReply?.first?["success"] as? Bool == true)
+
+    h.desktop.endRecordingUnexpectedly(w)
+    #expect(h.run("[id=\(w)] agent record /tmp/restarted.mov"))
+    let beforeSecond = h.desktop.cursorUpdates.count
+    var secondMoveReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent move 400 300") { secondMoveReply = $0 }
+    h.wait(0.6)
+    #expect(secondMoveReply?.first?["success"] as? Bool == true)
+    let firstMove = try #require(h.desktop.cursorUpdates.dropFirst(beforeSecond).first)
+    #expect(firstMove.update != .move(CGPoint(x: 120, y: 140)))
+    h.expectSound()
+}

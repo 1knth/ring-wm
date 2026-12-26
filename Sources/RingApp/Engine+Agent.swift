@@ -74,7 +74,9 @@ extension Engine {
         case .record(let path, let raw):
             guard let file = file(path) else { return needsFullPath }
             let done = awaited()
-            wm.server.record(window.id, to: file, cursor: !raw) { [weak self] problem in
+            wm.server.record(window.id, to: file, cursor: !raw, onEnded: { [weak self] in
+                self?.pointerAnimator.cancel(window: window.id)
+            }) { [weak self] problem in
                 if problem == nil { self?.pointerAnimator.resetCursor(for: window.id) }
                 done(problem.map(CommandOutcome.failed) ?? .ok)
             }
@@ -118,6 +120,10 @@ extension Engine {
                 return .failed("No key named \"\(names.last ?? "")\". Join names with +, as in cmd+shift+slash")
             }
             input = .key(code, flags)
+        }
+        if pointerAnimator.hasActiveWork(for: window.id) {
+            pointerAnimator.enqueue(window: window.id, pid: window.pid, input: input, done: awaited())
+            return .ok
         }
         guard wm.server.post(input, to: window.id, pid: window.pid) else {
             return .failed("This macOS has no way to send input to a window that is not in front")
@@ -210,8 +216,12 @@ final class AgentPointerAnimator {
         resetCursor(for: window)
     }
 
+    func hasActiveWork(for window: UInt32) -> Bool {
+        active[window] != nil || queues[window] != nil
+    }
+
     func enqueue(window: UInt32, pid: Int32, action: Action, done: @escaping (CommandOutcome) -> Void) {
-        if active[window] != nil {
+        if hasActiveWork(for: window) {
             queues[window, default: []].append(QueuedAction(
                 start: { [weak self] in self?.begin(window: window, pid: pid, action: action, done: done) },
                 cancel: { done(.ok) }
@@ -221,8 +231,28 @@ final class AgentPointerAnimator {
         begin(window: window, pid: pid, action: action, done: done)
     }
 
+    func enqueue(window: UInt32, pid: Int32, input: AgentInput, done: @escaping (CommandOutcome) -> Void) {
+        let run = { [weak self] in
+            guard let self else { return }
+            guard self.server.facts(window) != nil else {
+                done(.ok)
+                self.startNext(for: window)
+                return
+            }
+            let ok = self.server.post(input, to: window, pid: pid)
+            done(ok ? .ok : .failed(Self.noInputError))
+            self.startNext(for: window)
+        }
+        if hasActiveWork(for: window) {
+            queues[window, default: []].append(QueuedAction(start: run, cancel: { done(.ok) }))
+            return
+        }
+        run()
+    }
+
     private func begin(window: UInt32, pid: Int32, action: Action, done: @escaping (CommandOutcome) -> Void) {
         guard server.isRecordingWithCursor(window), server.facts(window) != nil else {
+            resetCursor(for: window)
             done(.ok)
             startNext(for: window)
             return
@@ -247,12 +277,12 @@ final class AgentPointerAnimator {
                 guard let self else { return }
                 self.after(Self.landPause, on: session) {
                     self.server.updateRecordingCursor(.press(startPoint, ripple: true), for: session.window)
-                    session.heldButton = HeldButton(point: startPoint, right: false, count: 1)
                     guard self.server.post(.mouseDown(startPoint, right: false, count: 1), to: session.window, pid: session.pid) else {
-                        session.heldButton = nil
+                        self.server.updateRecordingCursor(.release(startPoint), for: session.window)
                         self.complete(session, .failed(Self.noInputError))
                         return
                     }
+                    session.heldButton = HeldButton(point: startPoint, right: false, count: 1)
                     self.glide(on: session, to: endPoint, linear: true, dragging: true) { [weak self] in
                         guard let self else { return }
                         session.heldButton = nil
@@ -282,12 +312,12 @@ final class AgentPointerAnimator {
 
     private func performClick(_ index: Int, total: Int, at target: CGPoint, right: Bool, on session: Session) {
         server.updateRecordingCursor(.press(target, ripple: true), for: session.window)
-        session.heldButton = HeldButton(point: target, right: right, count: index)
         guard server.post(.mouseDown(target, right: right, count: index), to: session.window, pid: session.pid) else {
-            session.heldButton = nil
+            server.updateRecordingCursor(.release(target), for: session.window)
             complete(session, .failed(Self.noInputError))
             return
         }
+        session.heldButton = HeldButton(point: target, right: right, count: index)
         after(Self.clickHold, on: session) { [weak self] in
             guard let self else { return }
             session.heldButton = nil
@@ -373,15 +403,8 @@ final class AgentPointerAnimator {
 
     private func cancelSession(_ session: Session) {
         guard !session.finished else { return }
-        if let held = session.heldButton {
-            session.heldButton = nil
-            if server.facts(session.window) != nil {
-                _ = server.post(.mouseUp(held.point, right: held.right, count: held.count),
-                                to: session.window, pid: session.pid)
-            }
-            server.updateRecordingCursor(.release(held.point), for: session.window)
-        }
         let pending = queues.removeValue(forKey: session.window) ?? []
+        resetCursor(for: session.window)
         complete(session, .ok)
         for item in pending { item.cancel() }
     }
@@ -391,6 +414,14 @@ final class AgentPointerAnimator {
         session.finished = true
         session.scheduled?.cancel()
         session.scheduled = nil
+        if let held = session.heldButton {
+            session.heldButton = nil
+            if server.facts(session.window) != nil {
+                _ = server.post(.mouseUp(held.point, right: held.right, count: held.count),
+                                to: session.window, pid: session.pid)
+            }
+            server.updateRecordingCursor(.release(held.point), for: session.window)
+        }
         if active[session.window] === session { active[session.window] = nil }
         let callback = session.done
         session.done = nil

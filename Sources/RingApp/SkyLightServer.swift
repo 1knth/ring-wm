@@ -47,6 +47,7 @@ final class SkyLightServer: WindowServer {
         rn_events_stop()
         windowManagerWindows.removeAll()
         let ending = recordings.values.compactMap(\.recorder)
+        recordings.removeAll()
         for recorder in ending { recorder.stopForShutdown() }
         for recorder in ending { _ = recorder.closed.wait(timeout: .now() + 2) }
     }
@@ -450,14 +451,14 @@ final class SkyLightServer: WindowServer {
 
     private var recordings: [UInt32: RecordingSlot] = [:]
 
-    func record(_ window: UInt32, to path: String, cursor: Bool, completion: @escaping (String?) -> Void) {
+    func record(_ window: UInt32, to path: String, cursor: Bool, onEnded: @escaping () -> Void, completion: @escaping (String?) -> Void) {
         if let refusal = refusalToRecord() { return completion(refusal) }
         guard recordings[window] == nil else { return completion("window \(window) is already being recorded") }
         let slot = RecordingSlot(showsCursor: cursor)
         recordings[window] = slot
         SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: false) { [weak self] content, error in
             DispatchQueue.main.async {
-                guard let self, self.recordings[window] === slot else { return }
+                guard let self, self.recordings[window] === slot else { return completion("recording stopped") }
                 guard let target = content?.windows.first(where: { $0.windowID == window }) else {
                     self.recordings[window] = nil
                     return completion(error?.localizedDescription ?? "ScreenCaptureKit does not list window \(window)")
@@ -469,6 +470,7 @@ final class SkyLightServer: WindowServer {
                         guard let self, let slot, self.recordings[window] === slot else { return }
                         self.recordings[window] = nil
                         if let problem { Log.debug("recording of window \(window) ended: \(problem)") }
+                        onEnded()
                     }
                 } catch {
                     self.recordings[window] = nil

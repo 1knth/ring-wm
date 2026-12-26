@@ -68,7 +68,7 @@ final class Harness {
             let pid = name == "Nowhere" ? nil : desktop.launch(name)
             desktop.scheduler.after(0.05) { done(pid, pid == nil ? "No app named \"\(name)\"" : nil) }
         }
-        engine.keyCode = { ["a": 0, "return": 36, "tab": 48][$0.lowercased()] }
+        engine.keyCode = { ["a": 0, "return": 36, "tab": 48, "down": 125][$0.lowercased()] }
     }
 
     /// Runs a command string as `ring msg` would and lets the screen follow. True when every command

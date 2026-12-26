@@ -128,3 +128,65 @@ import Testing
     let nonZeroBytes = bytes.filter { $0 != 0 }.count
     #expect(nonZeroBytes > 100)
 }
+
+@Test func prepareOutputURLRejectsDirectoryWithoutDeletingContents() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ring-recorder-test-\(UUID().uuidString)")
+    let sentinel = dir.appendingPathComponent("keep.txt")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try Data("important".utf8).write(to: sentinel)
+
+    var thrown: Error?
+    do {
+        try AgentRecorder.prepareOutputURL(dir)
+    } catch {
+        thrown = error
+    }
+
+    let message = try #require(thrown?.localizedDescription)
+    #expect(message.contains("is a directory"))
+    #expect(FileManager.default.fileExists(atPath: dir.path))
+    #expect(try Data(contentsOf: sentinel) == Data("important".utf8))
+
+    try AgentRecorder.prepareOutputURL(sentinel)
+    #expect(!FileManager.default.fileExists(atPath: sentinel.path))
+}
+
+@Test func cursorRendererMapsIntoShiftedAndScaledContentRect() {
+    let width = 256
+    let height = 256
+    var bytes = [UInt8](repeating: 0, count: width * height * 4)
+    let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+    let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+
+    var state = AgentCursorVisualState()
+    state.apply(.move(CGPoint(x: 100, y: 50)), at: 1.0)
+
+    let drawn = bytes.withUnsafeMutableBytes { raw -> Bool in
+        guard let context = CGContext(data: raw.baseAddress, width: width, height: height,
+                                      bitsPerComponent: 8, bytesPerRow: width * 4,
+                                      space: colorSpace, bitmapInfo: bitmapInfo) else { return false }
+        AgentCursorRenderer.draw(in: context,
+                                 pixelSize: CGSize(width: width, height: height),
+                                 contentOrigin: CGPoint(x: 40, y: 60),
+                                 scale: 1,
+                                 state: state,
+                                 now: 1.0)
+        return true
+    }
+
+    #expect(drawn)
+    func hasInkNear(x: Int, y: Int) -> Bool {
+        for py in max(0, y - 4)...min(height - 1, y + 18) {
+            for px in max(0, x - 4)...min(width - 1, x + 14) {
+                let offset = (py * width + px) * 4
+                if bytes[offset + 3] != 0 { return true }
+            }
+        }
+        return false
+    }
+
+    #expect(hasInkNear(x: 140, y: 110))
+    #expect(!hasInkNear(x: 100, y: 50))
+    #expect(!hasInkNear(x: 200, y: 100))
+}
