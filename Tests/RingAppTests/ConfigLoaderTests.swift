@@ -1,4 +1,5 @@
 import CoreGraphics
+import RingIPC
 import RingLang
 import RingModel
 import Foundation
@@ -196,4 +197,36 @@ private func gaps(top: Int) -> Gaps { Gaps(inner: 0, top: top, right: 0, bottom:
     let explicitConf = ConfigLoader.load(path: customConf)
     #expect(explicitConf.errors.isEmpty)
     #expect(explicitConf.config.gaps.inner == 44)
+}
+
+@Test func socketPathPrecedence() {
+    var config = Config()
+    config.ipcSocket = "~/custom.sock"
+    let defaultEnv = ["TMPDIR": "/tmp/ring-test-sock"]
+    let defaultSocket = IPCSocketPath.defaultPath(environment: defaultEnv)
+
+    #expect(
+        ConfigLoader.socketPath(
+            for: config,
+            environment: ["RINGSOCK": "/from-ring.sock", "I3SOCK": "/from-i3.sock"]
+        ) == "/from-ring.sock"
+    )
+    #expect(
+        ConfigLoader.socketPath(
+            for: config,
+            environment: ["RINGSOCK": "", "I3SOCK": "/from-i3.sock"]
+        ) == "/from-i3.sock"
+    )
+    #expect(
+        ConfigLoader.socketPath(
+            for: config,
+            environment: ["RINGSOCK": "", "I3SOCK": ""]
+        ) == ConfigLoader.absolute("~/custom.sock")
+    )
+    #expect(
+        ConfigLoader.socketPath(
+            for: Config(),
+            environment: defaultEnv.merging(["RINGSOCK": "", "I3SOCK": ""]) { _, new in new }
+        ) == defaultSocket
+    )
 }

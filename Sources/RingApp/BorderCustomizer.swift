@@ -431,6 +431,9 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
             stepper.valueWraps = false
             stepper.target = self
             stepper.action = action
+            stepper.sizeToFit()
+            stepper.setContentCompressionResistancePriority(.required, for: .horizontal)
+            stepper.widthAnchor.constraint(greaterThanOrEqualToConstant: max(stepper.fittingSize.width, 19)).isActive = true
         }
 
         presetButtons = Self.presets.enumerated().map { index, preset in
@@ -722,19 +725,11 @@ final class BorderCustomizer: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         statusLabel.stringValue = saved ? savedStatusText : "Could not save"
     }
 
-    private func colorRole(for field: NSTextField) -> ColorRole? {
-        if field === focusedHexField { return .focused }
-        if field === unfocusedHexField { return .unfocused }
-        if field === inactiveHexField { return .inactive }
-        if field === indicatorHexField { return .indicator }
-        return nil
-    }
-
-    private func colorRole(for well: NSColorWell) -> ColorRole? {
-        if well === focusedWell { return .focused }
-        if well === unfocusedWell { return .unfocused }
-        if well === inactiveWell { return .inactive }
-        if well === indicatorWell { return .indicator }
+    private func colorRole(for control: NSControl) -> ColorRole? {
+        if control === focusedWell || control === focusedHexField { return .focused }
+        if control === unfocusedWell || control === unfocusedHexField { return .unfocused }
+        if control === inactiveWell || control === inactiveHexField { return .inactive }
+        if control === indicatorWell || control === indicatorHexField { return .indicator }
         return nil
     }
 

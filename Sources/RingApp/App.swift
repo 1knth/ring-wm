@@ -719,21 +719,18 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         forward.append("-a")
 
         let target: String
-        let targetVar: String
         let launchCommand: String
         if let resolved = bundleURL?.resolvingSymlinksInPath(), resolved.pathExtension == "app" {
             target = resolved.path
-            targetVar = "target"
             launchCommand = #"/usr/bin/open -n -g "$target" --args "$@""#
         } else {
             target = executablePath
-            targetVar = "exe"
-            launchCommand = #"\#(restartMarker)=1 exec "$exe" "$@""#
+            launchCommand = #"\#(restartMarker)=1 exec "$target" "$@""#
         }
         let script = """
             trap '' HUP
             old_pid="$1"
-            \(targetVar)="$2"
+            target="$2"
             shift 2
             i=0
             while kill -0 "$old_pid" 2>/dev/null && [ "$i" -lt 100 ]; do

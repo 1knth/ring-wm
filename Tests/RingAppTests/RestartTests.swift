@@ -54,7 +54,7 @@ import Testing
         )
 
         #expect(args[0] == "-c")
-        #expect(args[1].contains(#"\#(Ring.restartMarker)=1 exec "$exe" "$@""#))
+        #expect(args[1].contains(#"\#(Ring.restartMarker)=1 exec "$target" "$@""#))
         #expect(!args[1].contains(exe))
         #expect(!args[1].contains(config))
         #expect(args[2] == "ring-restart")
