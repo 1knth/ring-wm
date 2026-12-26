@@ -174,7 +174,20 @@ extension WindowManager {
 
     func isInSight(_ window: UInt32, _ facts: ServerFacts) -> Bool {
         guard facts.isVisible else { return false }
-        guard usesSpaces else { return lastRender?.placement(of: window)?.isVisible ?? true }
+        guard usesSpaces else {
+            if let placement = lastRender?.placement(of: window) { return placement.isVisible }
+            guard !facts.isMinimized, !facts.isAppHidden else { return false }
+            var current = facts
+            var visited: Set<UInt32> = [window]
+            while current.parentID != 0, visited.count <= 16 {
+                let parentID = current.parentID
+                guard visited.insert(parentID).inserted else { return false }
+                if let placement = lastRender?.placement(of: parentID) { return placement.isVisible }
+                guard let parentFacts = server.facts(parentID) else { return false }
+                current = parentFacts
+            }
+            return isVisibleUnmanagedWindow(current)
+        }
         guard stages.owns(facts.spaceID) else { return true }
         guard let workspace = stages.workspace(onStage: facts.spaceID).flatMap({ tree.con(id: $0) }) else { return false }
         return tree.isVisible(workspace: workspace)

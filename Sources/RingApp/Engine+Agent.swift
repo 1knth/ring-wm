@@ -83,13 +83,10 @@ extension Engine {
             let done = awaited()
             return { problem in done(problem.map(CommandOutcome.failed) ?? .ok) }
         }
-        func runAfterActiveWork(_ work: @escaping (@escaping (String?) -> Void) -> Void) {
+        func runAfterActiveWork(stopsRecording: Bool = false,
+                                _ work: @escaping (@escaping (String?) -> Void) -> Void) {
             let reply = finish()
-            guard pointerAnimator.hasActiveWork(for: window.id) else {
-                work(reply)
-                return
-            }
-            pointerAnimator.enqueueBarrier(window: window.id) { done in
+            pointerAnimator.enqueueBarrier(window: window.id, stopsRecording: stopsRecording) { done in
                 work { problem in
                     reply(problem)
                     done()
@@ -112,7 +109,7 @@ extension Engine {
                 done(problem.map(CommandOutcome.failed) ?? .ok)
             }
         case .stopRecording:
-            runAfterActiveWork { [wm, pointerAnimator] reply in
+            runAfterActiveWork(stopsRecording: true) { [wm, pointerAnimator] reply in
                 pointerAnimator.resetCursor(for: window.id)
                 wm.server.stopRecording(window.id, completion: reply)
             }
@@ -222,12 +219,19 @@ final class AgentPointerAnimator {
 
     private enum ActiveWork {
         case session(Session)
-        case barrier
+        case barrier(UUID, stopsRecording: Bool)
+    }
+
+    private enum QueuedKind {
+        case pointerAction
+        case input
+        case barrier(stopsRecording: Bool)
     }
 
     private struct QueuedAction {
+        let kind: QueuedKind
         let start: () -> Void
-        let cancel: () -> Void
+        let cancel: (() -> Void)?
     }
 
     private unowned let server: WindowServer
@@ -251,30 +255,35 @@ final class AgentPointerAnimator {
         switch active[window] {
         case .session(let session):
             cancelSession(session)
-        case .barrier, nil:
-            if let pending = queues.removeValue(forKey: window) {
-                for item in pending { item.cancel() }
-            }
+        case .barrier(_, stopsRecording: true):
+            resetCursor(for: window)
+        case .barrier(_, stopsRecording: false), nil:
+            let cancelled = pruneRecordingWork(for: window)
+            resetCursor(for: window)
+            for cancel in cancelled { cancel() }
+            startNext(for: window)
         }
-        resetCursor(for: window)
     }
 
     func hasActiveWork(for window: UInt32) -> Bool {
         active[window] != nil || queues[window] != nil
     }
 
-    func enqueueBarrier(window: UInt32, run: @escaping (@escaping () -> Void) -> Void) {
+    func enqueueBarrier(window: UInt32, stopsRecording: Bool = false, run: @escaping (@escaping () -> Void) -> Void) {
         let start = { [weak self] in
             guard let self else { return }
-            self.active[window] = .barrier
+            let token = UUID()
+            self.active[window] = .barrier(token, stopsRecording: stopsRecording)
             run { [weak self] in
                 guard let self else { return }
-                if case .barrier = self.active[window] { self.active[window] = nil }
+                if case .barrier(let current, _) = self.active[window], current == token {
+                    self.active[window] = nil
+                }
                 self.startNext(for: window)
             }
         }
         if hasActiveWork(for: window) {
-            queues[window, default: []].append(QueuedAction(start: start, cancel: start))
+            queues[window, default: []].append(QueuedAction(kind: .barrier(stopsRecording: stopsRecording), start: start, cancel: nil))
             return
         }
         start()
@@ -283,6 +292,7 @@ final class AgentPointerAnimator {
     func enqueue(window: UInt32, pid: Int32, action: Action, done: @escaping (CommandOutcome) -> Void) {
         if hasActiveWork(for: window) {
             queues[window, default: []].append(QueuedAction(
+                kind: .pointerAction,
                 start: { [weak self] in self?.begin(window: window, pid: pid, action: action, done: done) },
                 cancel: { done(.failed(Self.recordingEndedError)) }
             ))
@@ -305,6 +315,7 @@ final class AgentPointerAnimator {
         }
         if hasActiveWork(for: window) {
             queues[window, default: []].append(QueuedAction(
+                kind: .input,
                 start: run,
                 cancel: { done(.failed(Self.recordingEndedError)) }
             ))
@@ -338,7 +349,8 @@ final class AgentPointerAnimator {
         case .drag(let startPoint, let endPoint):
             glide(on: session, to: startPoint, linear: false, dragging: false) { [weak self] in
                 guard let self else { return }
-                self.after(Self.landPause, on: session) {
+                self.after(Self.landPause, on: session) { [weak self] in
+                    guard let self else { return }
                     self.server.updateRecordingCursor(.press(startPoint, ripple: true), for: session.window)
                     guard self.server.post(.mouseDown(startPoint, right: false, count: 1), to: session.window, pid: session.pid) else {
                         self.server.updateRecordingCursor(.release(startPoint), for: session.window)
@@ -467,15 +479,36 @@ final class AgentPointerAnimator {
         }
     }
 
-    private func cancelSession(_ session: Session) {
-        guard !session.finished else { return }
-        let pending = queues.removeValue(forKey: session.window) ?? []
-        resetCursor(for: session.window)
-        complete(session, session.didPostInput ? .ok : .failed(Self.recordingEndedError))
-        for item in pending { item.cancel() }
+    private func pruneRecordingWork(for window: UInt32) -> [() -> Void] {
+        guard let pending = queues.removeValue(forKey: window) else { return [] }
+        var kept: [QueuedAction] = []
+        var cancelled: [() -> Void] = []
+        var sawRecordingStop = false
+        for item in pending {
+            switch item.kind {
+            case .barrier(let stopsRecording):
+                if stopsRecording { sawRecordingStop = true }
+                kept.append(item)
+            case .input where sawRecordingStop:
+                kept.append(item)
+            case .pointerAction, .input:
+                if let cancel = item.cancel { cancelled.append(cancel) }
+            }
+        }
+        if !kept.isEmpty { queues[window] = kept }
+        return cancelled
     }
 
-    private func complete(_ session: Session, _ outcome: CommandOutcome) {
+    private func cancelSession(_ session: Session) {
+        guard !session.finished else { return }
+        let cancelled = pruneRecordingWork(for: session.window)
+        resetCursor(for: session.window)
+        complete(session, session.didPostInput ? .ok : .failed(Self.recordingEndedError), advance: false)
+        for cancel in cancelled { cancel() }
+        startNext(for: session.window)
+    }
+
+    private func complete(_ session: Session, _ outcome: CommandOutcome, advance: Bool = true) {
         guard !session.finished else { return }
         session.finished = true
         session.scheduled?.cancel()
@@ -494,7 +527,7 @@ final class AgentPointerAnimator {
         let callback = session.done
         session.done = nil
         callback?(outcome)
-        startNext(for: session.window)
+        if advance { startNext(for: session.window) }
     }
 
     private func startNext(for window: UInt32) {

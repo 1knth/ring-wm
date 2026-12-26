@@ -392,8 +392,9 @@ final class Updater {
         let backupApp = staged.tempDir.appendingPathComponent("ring-backup.app")
         defer {
             unregisterFromLaunchServices(staged.appURL)
-            unregisterFromLaunchServices(backupApp)
-            try? FileManager.default.removeItem(at: staged.tempDir)
+            if !FileManager.default.fileExists(atPath: backupApp.path) {
+                try? FileManager.default.removeItem(at: staged.tempDir)
+            }
         }
 
         let wasRunning = hasOtherRunningRing()
@@ -409,6 +410,10 @@ final class Updater {
             }
             do {
                 try fm.moveItem(at: staged.appURL, to: targetApp)
+                if fm.fileExists(atPath: backupApp.path) {
+                    unregisterFromLaunchServices(backupApp)
+                    try? fm.removeItem(at: backupApp)
+                }
             } catch {
                 if fm.fileExists(atPath: backupApp.path) {
                     try? fm.moveItem(at: backupApp, to: targetApp)
@@ -419,7 +424,11 @@ final class Updater {
             if wasRunning, fm.fileExists(atPath: targetApp.path) {
                 _ = runProcess("/usr/bin/open", ["-n", targetApp.path])
             }
-            FileHandle.standardError.write(Data("ring update: \(error.localizedDescription)\n".utf8))
+            if fm.fileExists(atPath: backupApp.path) {
+                FileHandle.standardError.write(Data("ring update: \(error.localizedDescription) (backup kept at \(backupApp.path))\n".utf8))
+            } else {
+                FileHandle.standardError.write(Data("ring update: \(error.localizedDescription)\n".utf8))
+            }
             return 1
         }
 

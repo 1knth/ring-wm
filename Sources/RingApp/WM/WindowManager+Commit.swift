@@ -206,17 +206,18 @@ extension WindowManager {
         return (hide, deferred)
     }
 
-    private func hasVisibleUnmanagedWindow(pid: Int32) -> Bool {
+    func isVisibleUnmanagedWindow(_ facts: ServerFacts) -> Bool {
         let maxLevel = Int(CGWindowLevelForKey(.popUpMenuWindow))
-        for (id, facts) in server.windows(of: pid) {
-            guard records[id]?.stage != .managed else { continue }
-            guard facts.exists, facts.isVisible, !facts.isMinimized, !facts.isAppHidden,
-                  facts.parentID == 0,
-                  facts.level >= 0, facts.level <= maxLevel,
-                  facts.frame.width >= 40, facts.frame.height >= 40 else { continue }
-            return true
+        return facts.exists && facts.isVisible && !facts.isMinimized && !facts.isAppHidden
+            && facts.parentID == 0
+            && facts.level >= 0 && facts.level <= maxLevel
+            && facts.frame.width >= 40 && facts.frame.height >= 40
+    }
+
+    private func hasVisibleUnmanagedWindow(pid: Int32) -> Bool {
+        server.windows(of: pid).contains { id, facts in
+            records[id]?.stage != .managed && isVisibleUnmanagedWindow(facts)
         }
-        return false
     }
 
     func write(_ frame: CGRect, to record: WindowRecord) {

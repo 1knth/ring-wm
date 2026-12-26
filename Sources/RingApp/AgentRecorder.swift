@@ -368,7 +368,11 @@ final class AgentRecorder: NSObject, SCStreamDelegate, SCStreamOutput {
     }
 
     func start(completion: @escaping (String?) -> Void) {
-        queue.async {
+        queue.async { [weak self] in
+            guard let self else {
+                DispatchQueue.main.async { completion("recording stopped") }
+                return
+            }
             self.startCompletion = completion
             let configuration = self.streamConfiguration()
             let stream = SCStream(filter: self.filter, configuration: configuration, delegate: self)

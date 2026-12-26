@@ -456,9 +456,9 @@ final class SkyLightServer: WindowServer {
         guard recordings[window] == nil else { return completion("window \(window) is already being recorded") }
         let slot = RecordingSlot(showsCursor: cursor)
         recordings[window] = slot
-        SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: false) { [weak self] content, error in
-            DispatchQueue.main.async {
-                guard let self, self.recordings[window] === slot else { return completion("recording stopped") }
+        SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: false) { [weak self, weak slot] content, error in
+            DispatchQueue.main.async { [weak self, weak slot] in
+                guard let self, let slot, self.recordings[window] === slot else { return completion("recording stopped") }
                 guard let target = content?.windows.first(where: { $0.windowID == window }) else {
                     self.recordings[window] = nil
                     return completion(error?.localizedDescription ?? "ScreenCaptureKit does not list window \(window)")

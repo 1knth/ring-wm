@@ -1071,3 +1071,154 @@ private func listed(_ h: Harness, _ window: UInt32) -> (workspace: String?, visi
     #expect(next.con(second).workspace?.name == "agent")
     next.expectSound()
 }
+
+private let noSpaceCapabilities = ServerCapabilities(
+    moveToSpace: false,
+    createSpace: false,
+    destroySpace: false,
+    focus: true,
+    stages: false
+)
+
+@Test func agentSessionsAndSlotsWorkWithoutSpacesWithAttachedChildrenAndHelpers() throws {
+    let h = Harness(config: plain)
+    h.desktop.capabilities = noSpaceCapabilities
+    let terminal = h.desktop.launch("Ghostty")
+    let t = h.desktop.open(terminal, "t")
+    h.start()
+
+    let pidA = Int32(try #require(h.reply(to: "agent @a launch Calculator")[0]["pid"] as? Int))
+    let pidB = Int32(try #require(h.reply(to: "agent @b launch Notes")[0]["pid"] as? Int))
+    let wA = h.desktop.open(pidA, "calc", inBackground: true)
+    let wB = h.desktop.open(pidB, "notes", inBackground: true)
+    h.wait(0.5)
+
+    #expect(h.con(wA).workspace?.name == "agent-a")
+    #expect(h.con(wB).workspace?.name == "agent-b")
+    #expect(h.wm.cornerParked.contains(wA))
+    #expect(h.wm.cornerParked.contains(wB))
+    #expect(h.tree.focused === h.con(t))
+    #expect(h.desktop.keyWindow == t)
+
+    let child = popup(h, pidA, attachedTo: wA)
+    let grandchild = popup(h, pidA, attachedTo: child)
+    let tinyHelper = h.desktop.open(pidA, frame: CGRect(x: 0, y: 0, width: 12, height: 12), inBackground: true) {
+        $0.level = 0
+        $0.isDocument = false
+    }
+    let systemOverlay = h.desktop.open(pidA, frame: CGRect(x: 0, y: 0, width: 200, height: 120), inBackground: true) {
+        $0.level = Int(CGWindowLevelForKey(.popUpMenuWindow)) + 1
+        $0.isDocument = false
+    }
+    let belowNormal = h.desktop.open(pidA, frame: CGRect(x: 0, y: 0, width: 200, height: 120), inBackground: true) {
+        $0.level = -1
+        $0.isDocument = false
+    }
+    let selfCycle = h.desktop.open(pidA, frame: CGRect(x: 0, y: 0, width: 200, height: 120), inBackground: true) {
+        $0.level = 101
+        $0.isDocument = false
+        $0.parentID = $0.id
+    }
+    let orphanChild = h.desktop.open(pidA, frame: CGRect(x: 0, y: 0, width: 200, height: 120), inBackground: true) {
+        $0.level = 101
+        $0.isDocument = false
+        $0.parentID = 999_999
+    }
+    h.wait(0.5)
+
+    func session(_ workspace: String) throws -> [String: Any] {
+        let sessions = try #require(h.reply(to: "agent sessions")[0]["sessions"] as? [[String: Any]])
+        return try #require(sessions.first { $0["workspace"] as? String == workspace })
+    }
+
+    #expect(try session("agent-a")["visible"] as? Bool == false)
+    #expect(try session("agent-b")["visible"] as? Bool == false)
+    #expect(listed(h, wA) == ("agent-a", false))
+    #expect(listed(h, child) == (nil, false))
+    #expect(listed(h, grandchild) == (nil, false))
+    #expect(listed(h, tinyHelper) == (nil, false))
+    #expect(listed(h, systemOverlay) == (nil, false))
+    #expect(listed(h, belowNormal) == (nil, false))
+    #expect(listed(h, selfCycle) == (nil, false))
+    #expect(listed(h, orphanChild) == (nil, false))
+
+    let realPopup = popup(h, pidA)
+    h.wait(0.5)
+    #expect(listed(h, realPopup) == (nil, true))
+    #expect(try session("agent-a")["visible"] as? Bool == true)
+    #expect(try session("agent-b")["visible"] as? Bool == false)
+
+    h.desktop.close(realPopup)
+    h.wait(0.5)
+    #expect(try session("agent-a")["visible"] as? Bool == false)
+
+    #expect(h.run("workspace agent-a"))
+    h.wait(0.5)
+    #expect(listed(h, wA) == ("agent-a", true))
+    #expect(listed(h, child) == (nil, true))
+    #expect(listed(h, grandchild) == (nil, true))
+    #expect(listed(h, tinyHelper) == (nil, false))
+    #expect(try session("agent-a")["visible"] as? Bool == true)
+    #expect(try session("agent-b")["visible"] as? Bool == false)
+    h.expectSound()
+}
+
+@Test func recordStopAndUnexpectedEndSequenceQueuedBarriersAndInputsCleanly() throws {
+    let (h, _, pid) = agentDesktop()
+    let w = h.desktop.open(pid, "calc", inBackground: true)
+    h.wait(0.5)
+
+    #expect(h.run("[id=\(w)] agent record /tmp/stop-then-shots.mov"))
+    let target1 = CGPoint(x: 200, y: 150)
+    var stopShotReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent click 200 150, agent record stop, agent shot /tmp/after.png, agent shot /tmp/after2.png") {
+        stopShotReply = $0
+    }
+    h.settle()
+    h.wait(0.05)
+    #expect(stopShotReply == nil)
+    #expect(h.desktop.captured.isEmpty)
+
+    h.wait(1.2)
+    #expect(stopShotReply?.map { $0["success"] as? Bool } == [true, true, true, true])
+    #expect(h.desktop.recording[w] == nil)
+    #expect(h.desktop.captured.map(\.path) == ["/tmp/after.png", "/tmp/after2.png"])
+    let clickUpIdx1 = try #require(h.desktop.posted.lastIndex { $0.input == .mouseUp(target1, right: false, count: 1) })
+    let stopStartTime = try #require(h.desktop.recordingStoppedTimes.last { $0.window == w }?.time)
+    #expect(h.desktop.postedTimes[clickUpIdx1] <= stopStartTime)
+    #expect(h.desktop.capturedTimes.count == 2)
+    #expect(h.desktop.capturedTimes[0] >= stopStartTime + 0.1 - 1e-6)
+    #expect(h.desktop.capturedTimes[1] >= h.desktop.capturedTimes[0] + 0.1 - 1e-6)
+
+    #expect(h.run("[id=\(w)] agent record /tmp/stop-then-type.mov"))
+    let beforeType = h.desktop.posted.count
+    var stopTypeReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent click 200 150, agent record stop, agent type after") { stopTypeReply = $0 }
+    h.settle()
+    h.wait(1.0)
+    #expect(stopTypeReply?.map { $0["success"] as? Bool } == [true, true, true])
+    #expect(h.desktop.recording[w] == nil)
+    let typeIdx = try #require(h.desktop.posted.dropFirst(beforeType).firstIndex { $0.input == .text("after") })
+    let stopStartTime2 = try #require(h.desktop.recordingStoppedTimes.last { $0.window == w }?.time)
+    #expect(h.desktop.postedTimes[typeIdx] >= stopStartTime2 + 0.1 - 1e-6)
+
+    #expect(h.run("[id=\(w)] agent record /tmp/error-then-shots.mov"))
+    let capturedBeforeError = h.desktop.captured.count
+    var errorShotReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent click 200 150, agent shot /tmp/a.png, agent shot /tmp/b.png") { errorShotReply = $0 }
+    h.settle()
+    h.wait(0.05)
+    #expect(errorShotReply == nil)
+    #expect(h.desktop.captured.count == capturedBeforeError)
+
+    h.desktop.endRecordingUnexpectedly(w)
+    h.wait(0.5)
+    #expect(errorShotReply?.map { $0["success"] as? Bool } == [false, true, true])
+    #expect(errorShotReply?.first?["error"] as? String == "recording ended before action could be sent")
+    let afterErrorCaptures = Array(h.desktop.captured.dropFirst(capturedBeforeError))
+    let afterErrorTimes = Array(h.desktop.capturedTimes.dropFirst(capturedBeforeError))
+    #expect(afterErrorCaptures.map(\.path) == ["/tmp/a.png", "/tmp/b.png"])
+    #expect(afterErrorTimes.count == 2)
+    #expect(afterErrorTimes[1] >= afterErrorTimes[0] + 0.1 - 1e-6)
+    h.expectSound()
+}
