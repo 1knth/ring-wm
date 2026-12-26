@@ -111,8 +111,8 @@ The default config sets `mod = "Alt"` (or `set $mod Alt` in i3 `config`).
 | --- | --- |
 | `$mod+Return` | Open Terminal |
 | `$mod+Shift+q` | Close focused window |
-| `$mod+h / j / k / l` (or arrows) | Focus left / down / up / right |
-| `$mod+Shift+h / j / k / l` (or arrows) | Move window left / down / up / right |
+| `$mod+h / j / k / l` | Focus left / down / up / right |
+| `$mod+Shift+h / j / k / l` | Move window left / down / up / right |
 | `$mod+b` / `$mod+v` | Split horizontal / vertical |
 | `$mod+f` | Toggle fullscreen |
 | `$mod+comma` / `$mod+slash` | Toggle accordion / tabbed, or tiled / toggle split layout |

@@ -56,8 +56,8 @@ Your windows now tile themselves. The default modifier is Option (`⌥`):
 | Keys | What they do |
 | --- | --- |
 | `⌥ Return` | Open Terminal |
-| `⌥ H` `J` `K` `L` or `⌥` arrows | Focus the window to the left, below, above or right |
-| `⌥ ⇧ H` `J` `K` `L` or `⌥ ⇧` arrows | Move the window |
+| `⌥ H` `J` `K` `L` | Focus the window to the left, below, above or right |
+| `⌥ ⇧ H` `J` `K` `L` | Move the window |
 | `⌥ 1` to `⌥ 0` | Switch to workspace 1 to 10 |
 | `⌥ ⇧ 1` to `⌥ ⇧ 0` | Send the window to a workspace |
 | `⌥ Tab` | Switch to the previous workspace |

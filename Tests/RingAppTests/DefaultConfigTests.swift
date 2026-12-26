@@ -37,6 +37,10 @@ import Testing
     #expect(h.dump == "A{>1:H[b H[a c*]]}")
     #expect(!h.input.press("Mod1+period"))
     #expect(!h.input.press("Mod1+e"))
+    for key in ["Mod1+Left", "Mod1+Down", "Mod1+Up", "Mod1+Right",
+                "Mod1+Shift+Left", "Mod1+Shift+Down", "Mod1+Shift+Up", "Mod1+Shift+Right"] {
+        #expect(!h.input.press(key))
+    }
     h.press("Mod1+f")
     #expect(h.desktop.onScreen() == [c])
     h.press("Mod1+f")

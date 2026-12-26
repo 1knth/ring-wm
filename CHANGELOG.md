@@ -20,6 +20,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - `hide_method auto` now defaults to `space` on macOS 15–27.2 to avoid menu bar tinting and auto-hide flicker (`hide_method stage` remains opt-in).
 - Symmetric default layout shortcuts (`Alt + ,` accordion / tabbed, `Alt + /` tiled / toggle split, `Alt + Tab` previous workspace).
+- Removed default top-level `Alt + Arrow` and `Alt + Shift + Arrow` focus/move bindings so macOS Option+Arrow word navigation and selection work normally in text fields (`Alt + h/j/k/l` and modal arrow bindings remain).
 - Reorganized menu bar into native zones (`Appearance`, `Misc`, multi-monitor workspace groups and `Monitor` controls, wrapped warnings, and `Restart ring` in the main menu).
 - Redesigned the experimental Window Borders panel (off by default in starter configs, fixed-height `Basic` / `Advanced` tabs, `Enable Borders` toggle, `1–4 pt` chips, 1-click accent presets, `Undo`, `Reset`, `Done`) and removed painted i3 title-bar overlays while preserving full `ring-msg`, i3 IPC, and QuickZsh compatibility.
 

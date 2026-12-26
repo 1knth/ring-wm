@@ -20,6 +20,12 @@ import Testing
     #expect(config.defaultFloatingBorder == BorderSetting(style: .none, width: 0))
 
     let defaultBindings = Dictionary(uniqueKeysWithValues: config.bindings.map { ($0.keyDescription, $0.commands.description) })
+    #expect(defaultBindings["Mod1+h"] == "focus left")
+    #expect(defaultBindings["Mod1+Shift+l"] == "move right")
+    for key in ["Mod1+Left", "Mod1+Down", "Mod1+Up", "Mod1+Right",
+                "Mod1+Shift+Left", "Mod1+Shift+Down", "Mod1+Shift+Up", "Mod1+Shift+Right"] {
+        #expect(defaultBindings[key] == nil)
+    }
     #expect(defaultBindings["Mod1+comma"] == "layout toggle accordion tabbed")
     #expect(defaultBindings["Mod1+period"] == nil)
     #expect(defaultBindings["Mod1+slash"] == "layout toggle split")
@@ -32,6 +38,7 @@ import Testing
 
     let resize = try #require(config.mode(named: "resize"))
     #expect(resize.bindings.contains { $0.keyDescription == "h" && $0.commands.description == "resize shrink width 10 px or 10 ppt" })
+    #expect(resize.bindings.contains { $0.keyDescription == "Left" && $0.commands.description == "resize shrink width 10 px or 10 ppt" })
     #expect(resize.bindings.contains { $0.keyDescription == "Escape" && $0.commands.description == "mode default" })
 
     let monitor = try #require(config.mode(named: "monitor"))
@@ -39,6 +46,7 @@ import Testing
     #expect(monitor.bindings.contains { $0.keyDescription == "Shift+1" && $0.commands.description == "move container to output 1; mode default" })
     #expect(monitor.bindings.contains { $0.keyDescription == "Tab" && $0.commands.description == "focus output next; mode default" })
     #expect(monitor.bindings.contains { $0.keyDescription == "Shift+Tab" && $0.commands.description == "move workspace to output next; mode default" })
+    #expect(monitor.bindings.contains { $0.keyDescription == "Shift+Right" && $0.commands.description == "move container to output right; mode default" })
 
     #expect(config.forWindow.count == 6)
     let calculator = MatchCandidate(conID: 1, windowID: 10, appName: "Calculator", bundleID: "com.apple.calculator")

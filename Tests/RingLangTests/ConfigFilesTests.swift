@@ -264,7 +264,11 @@ import Testing
     #expect(byKey["Mod1+Return"] == [.exec("open -na Terminal", noStartupID: false)])
     #expect(byKey["Mod1+Shift+q"] == [.kill(.window)])
     #expect(byKey["Mod1+h"] == [.focus(.direction(.left))])
-    #expect(byKey["Mod1+Shift+Right"] == [.moveDirection(.right, nil)])
+    #expect(byKey["Mod1+Shift+l"] == [.moveDirection(.right, nil)])
+    for key in ["Mod1+Left", "Mod1+Down", "Mod1+Up", "Mod1+Right",
+                "Mod1+Shift+Left", "Mod1+Shift+Down", "Mod1+Shift+Up", "Mod1+Shift+Right"] {
+        #expect(byKey[key] == nil)
+    }
     #expect(byKey["Mod1+b"] == [.split(.horizontal)])
     #expect(byKey["Mod1+v"] == [.split(.vertical)])
     #expect(byKey["Mod1+comma"] == [.layoutToggle(.cycle([.accordion, .tabbed]))])

@@ -28,20 +28,12 @@ floating_style = "none"
 "$mod+j" = "focus down"
 "$mod+k" = "focus up"
 "$mod+l" = "focus right"
-"$mod+Left" = "focus left"
-"$mod+Down" = "focus down"
-"$mod+Up" = "focus up"
-"$mod+Right" = "focus right"
 
 # Move windows
 "$mod+Shift+h" = "move left"
 "$mod+Shift+j" = "move down"
 "$mod+Shift+k" = "move up"
 "$mod+Shift+l" = "move right"
-"$mod+Shift+Left" = "move left"
-"$mod+Shift+Down" = "move down"
-"$mod+Shift+Up" = "move up"
-"$mod+Shift+Right" = "move right"
 
 # Splits & layouts
 "$mod+b" = "split h"
@@ -186,23 +178,11 @@ bindsym $mod+j focus down
 bindsym $mod+k focus up
 bindsym $mod+l focus right
 
-# alternatively, you can use the cursor keys:
-bindsym $mod+Left focus left
-bindsym $mod+Down focus down
-bindsym $mod+Up focus up
-bindsym $mod+Right focus right
-
 # move focused window
 bindsym $mod+Shift+h move left
 bindsym $mod+Shift+j move down
 bindsym $mod+Shift+k move up
 bindsym $mod+Shift+l move right
-
-# alternatively, you can use the cursor keys:
-bindsym $mod+Shift+Left move left
-bindsym $mod+Shift+Down move down
-bindsym $mod+Shift+Up move up
-bindsym $mod+Shift+Right move right
 
 # split in horizontal orientation
 bindsym $mod+b split h
