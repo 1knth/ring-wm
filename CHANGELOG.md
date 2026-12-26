@@ -4,7 +4,7 @@ All notable changes to `ring` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [0.4] - Unreleased
+## [0.4] - 2026-12-26
 
 ### Added
 
@@ -64,7 +64,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Initial universal (Apple silicon and Intel) macOS 15+ release of `ring`, an i3-compatible tiling window manager working with System Integrity Protection enabled.
 
-[0.4]: https://github.com/1knth/ring-wm/compare/v0.3...HEAD
+[0.4]: https://github.com/1knth/ring-wm/compare/v0.3...v0.4
 [0.3]: https://github.com/1knth/ring-wm/releases/tag/v0.3
 [0.2]: https://github.com/1knth/ring-wm/releases/tag/v0.2
 [0.1]: https://github.com/1knth/ring-wm/releases/tag/v0.1
