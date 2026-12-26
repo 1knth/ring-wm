@@ -521,14 +521,46 @@ struct CommandReader {
         return space
     }
 
+    private static func isValidAgentSlot(_ slot: String) -> Bool {
+        guard !slot.isEmpty, slot.utf8.count <= 48 else { return false }
+        return slot.utf8.allSatisfy { byte in
+            (byte >= 0x30 && byte <= 0x39)
+                || (byte >= 0x41 && byte <= 0x5A)
+                || (byte >= 0x61 && byte <= 0x7A)
+                || byte == 0x5F
+                || byte == 0x2D
+        }
+    }
+
+    private mutating func agentLaunch(slot: String?) throws(ScanError) -> AgentCommand {
+        let text = try string()
+        guard let dashes = text.range(of: " -- ") else { return .launch(text, arguments: [], slot: slot) }
+        return .launch(String(text[..<dashes.lowerBound]),
+                       arguments: text[dashes.upperBound...].split(separator: " ").map(String.init),
+                       slot: slot)
+    }
+
     private mutating func agent() throws(ScanError) -> AgentCommand {
+        scanner.skipBlanks()
+        if Lex.at(scanner.input, scanner.position) == Byte.atSign {
+            guard case .word(let token) = try next(Self.wordTokens) else { return .sessions }
+            let slot = String(token.dropFirst())
+            guard Self.isValidAgentSlot(slot) else {
+                throw invalid("Invalid agent slot \"\(token)\": expected 1-48 characters of A-Z, a-z, 0-9, _ or -")
+            }
+            switch try keyword("launch", "windows", "release") {
+            case "launch":
+                return try agentLaunch(slot: slot)
+            case "windows":
+                return .windows(.slot(slot))
+            default:
+                return .release(.slot(slot))
+            }
+        }
         switch try keyword("launch", "shot", "record", "click", "move", "drag", "type", "key", "scroll", "windows",
-                          "release") {
+                          "release", "sessions") {
         case "launch":
-            let text = try string()
-            guard let dashes = text.range(of: " -- ") else { return .launch(text, arguments: []) }
-            return .launch(String(text[..<dashes.lowerBound]),
-                           arguments: text[dashes.upperBound...].split(separator: " ").map(String.init))
+            return try agentLaunch(slot: nil)
         case "shot":
             // `native` comes before the path, which runs to the end of the command.
             guard case .string(let path) = try next(Token.literals("native") + [.string]) else {
@@ -560,9 +592,13 @@ struct CommandReader {
             let up = try keyword("up", "down") == "up"
             return .act(.scroll(x: x, y: y, up: up, lines: try number()))
         case "windows":
-            guard case .number(let pid) = try next(Self.numberOrEndTokens) else { return .windows(pid: nil) }
-            return .windows(pid: pid)
-        default: return .release
+            guard case .number(let pid) = try next(Self.numberOrEndTokens) else { return .windows(.all) }
+            return .windows(.pid(pid))
+        case "release":
+            if try keyword([.literal("all"), .end]) == "all" { return .release(.all) }
+            return .release(.defaultSlot)
+        default:
+            return .sessions
         }
     }
 

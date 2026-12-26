@@ -825,3 +825,146 @@ private func listed(_ h: Harness, _ window: UInt32) -> (workspace: String?, visi
     #expect(firstMove.update != .move(CGPoint(x: 120, y: 140)))
     h.expectSound()
 }
+
+@Test func concurrentAgentSlotsIsolateWorkspacesAndSizes() throws {
+    let h = Harness(config: plain)
+    let t = h.desktop.open(h.desktop.launch("Ghostty"), "t")
+    h.start()
+
+    let pidA = Int32(try #require(h.reply(to: "agent @a launch Calculator")[0]["pid"] as? Int))
+    let pidB = Int32(try #require(h.reply(to: "agent @b launch Notes")[0]["pid"] as? Int))
+    let wA = h.desktop.open(pidA, "calc", inBackground: true)
+    let wB = h.desktop.open(pidB, "notes", inBackground: true)
+    h.wait(0.5)
+
+    #expect(h.con(wA).workspace?.name == "agent-a")
+    #expect(h.con(wB).workspace?.name == "agent-b")
+    let screenFrame = h.desktop.displays[0].frame
+    #expect(h.desktop.frame(of: wA) == screenFrame)
+    #expect(h.desktop.frame(of: wB) == screenFrame)
+    expectUndisturbed(h, t)
+
+    let secondA = h.desktop.open(pidA, "calc-2", inBackground: true)
+    h.wait(0.5)
+    #expect(h.con(secondA).workspace?.name == "agent-a")
+    expectUndisturbed(h, t)
+
+    #expect(h.run("workspace agent-a"))
+    h.wait(0.5)
+    let popupA = popup(h, pidA)
+    let popupB = popup(h, pidB)
+    h.wait(0.5)
+    #expect(h.desktop.space(of: popupA) == h.desktop.space(of: wA))
+    #expect(h.desktop.space(of: popupB) == h.desktop.space(of: wB))
+    #expect(h.desktop.space(of: popupA) != h.desktop.space(of: popupB))
+    #expect(h.desktop.onScreen().sorted() == [wA, secondA, popupA].sorted())
+    h.expectSound()
+}
+
+@Test func agentSlotWindowsAndReleaseAreIsolated() throws {
+    let h = Harness(config: plain)
+    let t = h.desktop.open(h.desktop.launch("Ghostty"), "t")
+    h.start()
+
+    let pidDefault = Int32(try #require(h.reply(to: "agent launch Safari")[0]["pid"] as? Int))
+    let pidA = Int32(try #require(h.reply(to: "agent @a launch Calculator")[0]["pid"] as? Int))
+    let pidB = Int32(try #require(h.reply(to: "agent @b launch Notes")[0]["pid"] as? Int))
+    let wDefault = h.desktop.open(pidDefault, "safari", inBackground: true)
+    let wA = h.desktop.open(pidA, "calc", inBackground: true)
+    let wB = h.desktop.open(pidB, "notes", inBackground: true)
+    h.wait(0.5)
+
+    func windowIDs(for command: String) -> [Int] {
+        let windows = h.reply(to: command)[0]["windows"] as? [[String: Any]] ?? []
+        return windows.compactMap { $0["id"] as? Int }.sorted()
+    }
+
+    #expect(windowIDs(for: "agent @a windows") == [Int(wA)])
+    #expect(windowIDs(for: "agent @b windows") == [Int(wB)])
+    #expect(windowIDs(for: "agent @missing windows").isEmpty)
+    #expect(windowIDs(for: "agent windows") == [Int(wDefault), Int(wA), Int(wB)].sorted())
+
+    func releasedWindows(after command: String) -> [UInt32] {
+        let before = h.desktop.posted.count
+        #expect(h.run(command))
+        let slice = h.desktop.posted.dropFirst(before)
+        #expect(slice.allSatisfy { $0.input == .active(false) })
+        return slice.map(\.window).sorted()
+    }
+
+    #expect(releasedWindows(after: "agent @a release") == [wA])
+    #expect(releasedWindows(after: "agent release") == [wDefault])
+    #expect(releasedWindows(after: "agent release all") == [wDefault, wA, wB].sorted())
+    expectUndisturbed(h, t)
+    h.expectSound()
+}
+
+@Test func agentSessionsReportsLiveGroupedSessionsRecordingAndVisibility() throws {
+    let h = Harness(config: plain)
+    let _ = h.desktop.open(h.desktop.launch("Ghostty"), "t")
+    h.start()
+
+    let initial = try #require(h.reply(to: "agent sessions")[0]["sessions"] as? [[String: Any]])
+    #expect(initial.isEmpty)
+
+    let pidZeta = Int32(try #require(h.reply(to: "agent @zeta launch Notes")[0]["pid"] as? Int))
+    let pidDefault = Int32(try #require(h.reply(to: "agent launch Safari")[0]["pid"] as? Int))
+    let pidAlpha1 = Int32(try #require(h.reply(to: "agent @alpha launch Calculator")[0]["pid"] as? Int))
+    let pidAlpha2 = Int32(try #require(h.reply(to: "agent @alpha launch TextEdit")[0]["pid"] as? Int))
+
+    let wZeta = h.desktop.open(pidZeta, "notes", inBackground: true)
+    let wDefault = h.desktop.open(pidDefault, "safari", inBackground: true)
+    let wAlpha1 = h.desktop.open(pidAlpha1, "calc", inBackground: true)
+    let wAlpha2 = h.desktop.open(pidAlpha2, "text", inBackground: true)
+    h.wait(0.5)
+
+    func sessions() throws -> [[String: Any]] {
+        try #require(h.reply(to: "agent sessions")[0]["sessions"] as? [[String: Any]])
+    }
+
+    let first = try sessions()
+    #expect(first.map { $0["workspace"] as? String } == ["agent", "agent-alpha", "agent-zeta"])
+    #expect(first[0]["slot"] is NSNull)
+    #expect(first[1]["slot"] as? String == "alpha")
+    #expect(first[2]["slot"] as? String == "zeta")
+    #expect(first[0]["pids"] as? [Int] == [Int(pidDefault)])
+    #expect(first[1]["pids"] as? [Int] == [Int(pidAlpha1), Int(pidAlpha2)].sorted())
+    #expect(first[2]["pids"] as? [Int] == [Int(pidZeta)])
+    #expect(first[0]["window_ids"] as? [Int] == [Int(wDefault)])
+    #expect(first[1]["window_ids"] as? [Int] == [Int(wAlpha1), Int(wAlpha2)].sorted())
+    #expect(first[2]["window_ids"] as? [Int] == [Int(wZeta)])
+    #expect(first.map { $0["recording"] as? Bool } == [false, false, false])
+    #expect(first.map { $0["visible"] as? Bool } == [false, false, false])
+
+    #expect(h.run("[id=\(wAlpha1)] agent record /tmp/alpha.mov"))
+    #expect(h.run("[id=\(wZeta)] agent record raw /tmp/zeta.mov"))
+    #expect(h.run("workspace agent-alpha"))
+    h.wait(0.5)
+
+    let active = try sessions()
+    #expect(active.map { $0["recording"] as? Bool } == [false, true, true])
+    #expect(active.map { $0["visible"] as? Bool } == [false, true, false])
+
+    #expect(h.run("[id=\(wAlpha1)] agent record stop"))
+    h.desktop.quit(pidZeta)
+    h.wait(0.5)
+
+    let afterQuit = try sessions()
+    #expect(afterQuit.map { $0["workspace"] as? String } == ["agent", "agent-alpha"])
+    #expect(afterQuit.map { $0["recording"] as? Bool } == [false, false])
+    #expect(afterQuit.map { $0["visible"] as? Bool } == [false, true])
+
+    let saved = try h.saved()
+    h.wm.stop()
+    let next = Harness(continuing: h, config: plain)
+    next.wm.start(restored: try next.restored(saved))
+    next.wait(0.5)
+
+    let restoredSessions = try #require(next.reply(to: "agent sessions")[0]["sessions"] as? [[String: Any]])
+    #expect(restoredSessions.map { $0["workspace"] as? String } == ["agent", "agent-alpha"])
+    #expect(restoredSessions[1]["slot"] as? String == "alpha")
+    let wAlpha3 = next.desktop.open(pidAlpha1, "calc-after-restart", inBackground: true)
+    next.wait(0.5)
+    #expect(next.con(wAlpha3).workspace?.name == "agent-alpha")
+    next.expectSound()
+}

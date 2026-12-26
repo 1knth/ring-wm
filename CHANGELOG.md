@@ -15,6 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Built-in GitHub Releases self-updater (`Misc ▸ Check for Updates…` and `ring update [--check]`).
 - Bundled general agent skill (`skills/ring/SKILL.md` inside `ring.app`) and `ring skill [show|install|uninstall]` CLI command.
 - Constant 60 FPS hidden-workspace recording in `agent record` with a smooth synchronized virtual cursor and click ripple (`agent record raw` records at 60 FPS with no virtual cursor and instant pointer actions).
+- Isolated multi-workspace agent sessions (`agent @<slot> launch`, `agent @<slot> windows`, `agent @<slot> release`, `agent release all`) and top-level session monitoring (`agent sessions`) so concurrent agents run in separate `agent-<slot>` workspaces without colliding.
 - Consent-gated onboarding window with clearer setup pointers and a post-permission Keyboard Shortcuts guide (also reachable directly from `Keyboard Shortcuts…` in the Ring menu bar menu).
 
 ### Changed

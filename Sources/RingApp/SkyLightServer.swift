@@ -499,6 +499,11 @@ final class SkyLightServer: WindowServer {
         recorder.stop(completion: completion)
     }
 
+    func isRecording(_ window: UInt32) -> Bool {
+        guard let slot = recordings[window] else { return false }
+        return slot.isRunning && !slot.isStopping
+    }
+
     func isRecordingWithCursor(_ window: UInt32) -> Bool {
         guard let slot = recordings[window] else { return false }
         return slot.isRunning && !slot.isStopping && slot.showsCursor

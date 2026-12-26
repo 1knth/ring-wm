@@ -107,6 +107,7 @@ final class Harness {
         try JSONEncoder().encode(SavedState(session: "test", tree: RingRender.snapshot(of: tree), stages: wm.stages,
                                             parked: wm.parked.mapValues(SavedParked.init), hints: wm.suspendHints,
                                             agents: wm.agents.mapValues(\.startedAt),
+                                            agentSlots: wm.agents.compactMapValues(\.slot),
                                             mode: input.mode, hiddenPIDs: wm.ringHiddenPIDs.sorted()))
     }
 

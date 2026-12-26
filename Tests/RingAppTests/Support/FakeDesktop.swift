@@ -944,6 +944,10 @@ final class FakeWindowServer: WindowServer {
         }
     }
 
+    func isRecording(_ window: UInt32) -> Bool {
+        desktop.recording[window] != nil
+    }
+
     func isRecordingWithCursor(_ window: UInt32) -> Bool {
         desktop.recordingCursor.contains(window)
     }

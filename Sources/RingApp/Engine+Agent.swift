@@ -13,18 +13,35 @@ private typealias TargetWindow = (id: UInt32, pid: Int32)
 extension Engine {
     func agent(_ command: AgentCommand, targets: [Con]?) -> CommandOutcome {
         switch command {
-        case .launch(let app, let arguments):
-            launchForAgent(app, arguments)
+        case .launch(let app, let arguments, let slot):
+            launchForAgent(app, arguments, slot: slot)
             return .ok
-        case .windows(let asked):
-            let pids = asked.map { [Int32($0)] } ?? wm.agents.keys.sorted()
+        case .windows(let filter):
+            wm.forgetEndedAgents()
+            let pids: [Int32]
+            switch filter {
+            case .all:
+                pids = wm.agents.keys.sorted()
+            case .pid(let asked):
+                pids = [Int32(asked)]
+            case .slot(let slot):
+                pids = wm.agents.compactMap { $0.value.slot == slot ? $0.key : nil }.sorted()
+            }
             return CommandOutcome(success: true, error: nil, windows: wm.windows(ofApps: pids))
-        case .release:
-            // Every app an agent worked believes it is the active one until it is told otherwise.
-            for record in wm.records.values where record.stage == .managed && wm.agents[record.pid] != nil {
-                wm.server.post(.active(false), to: record.id, pid: record.pid)
+        case .release(let target):
+            wm.forgetEndedAgents()
+            for record in wm.records.values where record.stage == .managed {
+                guard let agent = wm.agents[record.pid] else { continue }
+                switch target {
+                case .defaultSlot where agent.slot != nil: continue
+                case .slot(let slot) where agent.slot != slot: continue
+                case .defaultSlot, .slot, .all:
+                    wm.server.post(.active(false), to: record.id, pid: record.pid)
+                }
             }
             return .ok
+        case .sessions:
+            return CommandOutcome(success: true, error: nil, sessions: wm.agentSessions())
         case .look(let look):
             return withOneWindow(targets, for: command) { self.look(look, at: $0) }
         case .act(let action):
@@ -32,13 +49,12 @@ extension Engine {
         }
     }
 
-    private func launchForAgent(_ app: String, _ arguments: [String]) {
+    private func launchForAgent(_ app: String, _ arguments: [String], slot: String?) {
         let done = awaited()
         launch(app, arguments) { [weak self] pid, problem in
             guard let self, let pid else { return done(.failed(problem ?? "Could not start \(app)")) }
-            guard self.wm.adoptAgent(pid) else { return done(.failed("\(app) quit as soon as it started")) }
-            // A window that was taken in before the pid was known here went where any new window goes.
-            let workspace = WorkspaceTarget.name(WindowManager.agentWorkspace)
+            guard self.wm.adoptAgent(pid, slot: slot) else { return done(.failed("\(app) quit as soon as it started")) }
+            let workspace = WorkspaceTarget.name(WindowManager.agentWorkspace(for: slot))
             self.run(CommandList([CommandGroup(criteria: Criteria([.pid(pid)]),
                                                commands: [.moveToWorkspace(workspace, noAutoBackAndForth: true)])]))
             self.wm.scheduleSync()

@@ -441,9 +441,10 @@ extension WindowManager {
         let candidate = MatchCandidate(conID: 0, window: info, floating: record.floats ? .autoOn : .autoOff)
         var workspace: String?
         var output: String?
-        let isAgents = agents[record.pid] != nil
-        if hint == nil, isAgents {
-            workspace = Self.agentWorkspace
+        let agentApp = agents[record.pid]
+        let isAgents = agentApp != nil
+        if hint == nil, let agentApp {
+            workspace = agentApp.workspace
         } else if hint == nil {
             switch config.assignment(for: candidate, focused: focused) {
             case .workspace(let name), .workspaceNumber(let name):

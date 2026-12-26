@@ -121,6 +121,7 @@ protocol WindowServer: AnyObject {
     func record(_ window: UInt32, to path: String, cursor: Bool, onEnded: @escaping () -> Void, completion: @escaping (String?) -> Void)
     /// Ends a window's recording. Completes with what went wrong, nil when the file is closed and plays.
     func stopRecording(_ window: UInt32, completion: @escaping (String?) -> Void)
+    func isRecording(_ window: UInt32) -> Bool
     func isRecordingWithCursor(_ window: UInt32) -> Bool
     func updateRecordingCursor(_ update: AgentCursorUpdate, for window: UInt32)
 

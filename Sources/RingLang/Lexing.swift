@@ -15,6 +15,7 @@ enum Byte {
     static let comma: UInt8 = 0x2C
     static let minus: UInt8 = 0x2D
     static let semicolon: UInt8 = 0x3B
+    static let atSign: UInt8 = 0x40
     static let backslash: UInt8 = 0x5C
     static let closeBracket: UInt8 = 0x5D
 

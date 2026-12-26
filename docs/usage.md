@@ -263,6 +263,18 @@ ring-msg 'agent record raw /tmp/window-raw.mov'
 ring-msg 'agent release'
 ```
 
+For concurrent agents, add a `@<slot>` prefix (1 to 48 characters of `A-Z`, `a-z`, `0-9`, `_`, or `-`) so each session gets its own `agent-<slot>` workspace instead of splitting the shared `agent` workspace:
+
+```sh
+ring-msg 'agent @demo launch com.apple.Calculator'
+ring-msg 'agent @demo windows'
+ring-msg 'agent sessions'
+ring-msg 'agent @demo release'
+ring-msg 'agent release all'
+```
+
+`agent release` deactivates only apps in the default `agent` workspace, `agent @<slot> release` deactivates only apps in `agent-<slot>`, and `agent release all` deactivates every active agent app. `agent sessions` returns every active session with its `slot`, `workspace`, `pids`, `window_ids`, `recording`, and `visible` state.
+
 `agent record <path>` writes a constant 60 FPS QuickTime movie with a smooth virtual cursor synchronized to `click`, `move`, `drag`, and `scroll` actions. Use `agent record raw <path>` for 60 FPS recording without a virtual cursor or pointer glide delays.
 
 ## macOS 27.3 and later

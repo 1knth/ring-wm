@@ -41,30 +41,33 @@ struct SavedState: Codable {
     /// Where such windows were, from a ring that kept places and not containers.
     var hints: [UInt32: PlacementHint]
     var agents: [Int32: TimeInterval]
+    var agentSlots: [Int32: String]?
     var mode: String
     var hiddenPIDs: [Int32]?
 
     init(session: String, tree: TreeSnapshot, stages: Stages, parked: [UInt32: SavedParked], hints: [UInt32: PlacementHint],
-         agents: [Int32: TimeInterval], mode: String, hiddenPIDs: [Int32]? = nil) {
+         agents: [Int32: TimeInterval], agentSlots: [Int32: String]? = nil, mode: String, hiddenPIDs: [Int32]? = nil) {
         self.session = session
         self.tree = tree
         self.stages = stages
         self.parked = parked
         self.hints = hints
         self.agents = agents
+        self.agentSlots = agentSlots?.isEmpty == true ? nil : agentSlots
         self.mode = mode
         self.hiddenPIDs = hiddenPIDs
     }
 
     private enum CodingKeys: String, CodingKey {
-        case session, tree, stages, roles, parked, hints, agents, mode, hiddenPIDs
+        case session, tree, stages, roles, parked, hints, agents, agentSlots, mode, hiddenPIDs
     }
 
     /// The saved desktop for a window manager to start from. A kept container that cannot go back into the
     /// tree (it does not hold a window, or one of its ids is in use) leaves its place.
     func desktop(settings: TreeSettings) throws -> RestoredDesktop {
         var desktop = RestoredDesktop(tree: try restore(tree, settings: settings), stages: stages, hints: hints,
-                                      agents: agents, hiddenPIDs: Set(hiddenPIDs ?? []))
+                                      agents: agents, agentSlots: agentSlots ?? [:],
+                                      hiddenPIDs: Set(hiddenPIDs ?? []))
         for (window, saved) in parked {
             guard let rebuilt = try? saved.restored(),
                   [rebuilt.kept.con, rebuilt.kept.top].allSatisfy({ desktop.tree.con(id: $0.id) == nil }),
@@ -92,6 +95,7 @@ struct SavedState: Codable {
         parked = try container.decodeIfPresent([UInt32: SavedParked].self, forKey: .parked) ?? [:]
         hints = try container.decodeIfPresent([UInt32: PlacementHint].self, forKey: .hints) ?? [:]
         agents = try container.decodeIfPresent([Int32: TimeInterval].self, forKey: .agents) ?? [:]
+        agentSlots = try container.decodeIfPresent([Int32: String].self, forKey: .agentSlots)
         mode = try container.decode(String.self, forKey: .mode)
         hiddenPIDs = try container.decodeIfPresent([Int32].self, forKey: .hiddenPIDs)
         if let stages = try container.decodeIfPresent(Stages.self, forKey: .stages) {
@@ -112,6 +116,7 @@ struct SavedState: Codable {
         try container.encode(parked, forKey: .parked)
         try container.encode(hints, forKey: .hints)
         try container.encode(agents, forKey: .agents)
+        try container.encodeIfPresent(agentSlots, forKey: .agentSlots)
         try container.encode(mode, forKey: .mode)
         try container.encodeIfPresent(hiddenPIDs, forKey: .hiddenPIDs)
     }
@@ -531,7 +536,8 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         guard let session = Session.identity(), wm != nil else { return }
         let state = SavedState(session: session, tree: RingRender.snapshot(of: wm.tree), stages: wm.stages,
                                parked: wm.parked.mapValues(SavedParked.init), hints: wm.suspendHints,
-                               agents: wm.agents.mapValues(\.startedAt), mode: input.mode,
+                               agents: wm.agents.mapValues(\.startedAt),
+                               agentSlots: wm.agents.compactMapValues(\.slot), mode: input.mode,
                                hiddenPIDs: wm.ringHiddenPIDs.sorted())
         if synchronous {
             saveQueue.sync { _ = self.stateFile.save(state) }

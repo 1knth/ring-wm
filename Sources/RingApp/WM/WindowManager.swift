@@ -23,6 +23,7 @@ struct RestoredDesktop {
     var parked: [UInt32: Parked] = [:]
     var hints: [UInt32: PlacementHint] = [:]
     var agents: [Int32: TimeInterval] = [:]
+    var agentSlots: [Int32: String] = [:]
     var hiddenPIDs: Set<Int32> = []
 }
 
@@ -66,8 +67,6 @@ final class WindowManager {
     var bindingProblems: [String] = []
 
     var records: [UInt32: WindowRecord] = [:]
-    /// The apps `agent launch` started. Their windows open on the workspace `agent`, never take focus as they
-    /// open, and are the only ones `agent click`, `type`, `key` and `scroll` reach.
     var agents: [Int32: AgentApp] = [:]
     /// Which Space every workspace lives on. See WindowManager+Stages.swift.
     var stages = Stages()
@@ -254,7 +253,9 @@ final class WindowManager {
             stages = restored.stages
             parked = restored.parked
             suspendHints = restored.hints
-            agents = restored.agents.mapValues { AgentApp(startedAt: $0) }
+            agents = Dictionary(uniqueKeysWithValues: restored.agents.map { pid, startedAt in
+                (pid, AgentApp(startedAt: startedAt, slot: restored.agentSlots[pid]))
+            })
             let treePIDs = Set(tree.allCons.compactMap { $0.window?.pid })
             ringHiddenPIDs = restored.hiddenPIDs.filter { treePIDs.contains($0) && processStart($0) != nil }
         }

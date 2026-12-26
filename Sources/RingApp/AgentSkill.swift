@@ -271,6 +271,9 @@ F='--disable-backgrounding-occluded-windows --disable-renderer-backgrounding --d
 $M 'agent launch Calculator'
 $M "agent launch Chromium -- --user-data-dir=/tmp/ring-agent/profile --no-first-run $F https://example.com"
 $M 'agent windows'
+$M 'agent @<slot> launch Calculator'
+$M 'agent @<slot> windows'
+$M 'agent sessions'
 $M '[id=1234] agent shot /tmp/agent-1.png'
 $M '[id=1234] agent click 200 150'
 $M '[id=1234] agent click 200 150 right'
@@ -284,13 +287,16 @@ $M '[id=1234] agent shot native /tmp/agent-final.png'
 $M '[id=1234] agent record /tmp/agent.mov'
 $M '[id=1234] agent record raw /tmp/agent-raw.mov'
 $M '[id=1234] agent record stop'
+$M 'agent @<slot> release'
 $M 'agent release'
+$M 'agent release all'
 ```
 
 ### Practical rules
 
-- **Always launch via `agent launch <app> [-- <args>]`**, passing an app name, bundle ID, or `.app` path (never `open` or a bare executable). Ring isolates only apps it launched; reuse one instance instead of relaunching in a loop.
-- **Check `agent windows [pid]`** after launch to confirm every window reports `"visible": false`. Dialogs, sheets, dropdowns, and menus are separate windows (`level > 0`) with their own window IDs and local coordinates. Always target a single window with `[id=<w>]`.
+- **Use `@<slot>` when running alongside other agents:** pass a unique slot tied to your thread or task ID (for example `@<short-thread-id>`, 1 to 48 characters of `A-Z`, `a-z`, `0-9`, `_`, or `-`) to `agent @<slot> launch`, `agent @<slot> windows`, and `agent @<slot> release`. Each slot isolates its apps on its own `agent-<slot>` workspace so concurrent agents never collide or split screen space, and a coordinator can inspect all active sessions (`slot`, `workspace`, `pids`, `window_ids`, `recording`, `visible`) with `$M 'agent sessions'`.
+- **Always launch via `agent [@<slot>] launch <app> [-- <args>]`**, passing an app name, bundle ID, or `.app` path (never `open` or a bare executable). Ring isolates only apps it launched; reuse one instance instead of relaunching in a loop.
+- **Check `agent @<slot> windows` or `agent windows [pid]`** after launch to confirm every window reports `"visible": false`. Dialogs, sheets, dropdowns, and menus are separate windows (`level > 0`) with their own window IDs and local coordinates. Always target a single window with `[id=<w>]`.
 - **Chromium & Electron apps** always need the four occlusion flags in `$F` above; without them hidden windows stop painting, ignore scroll, and throttle timers. Always pass a throwaway `--user-data-dir=/tmp/...` profile — never touch the user's live profile.
 - **Resize hidden windows** if needed with `$M '[id=<w>] floating enable'` then `$M '[id=<w>] resize set <width> <height>'`.
 - **Key syntax:** modifiers first, joined with `+`, key last (`cmd+shift+p`, `alt+Tab`, `ctrl+alt+k`). Modifiers: `cmd` (`command`, `super`, `Mod4`), `ctrl`, `alt` (`option`), `shift`. Key names match `bindsym` (`Return`, `Escape`, `Tab`, `space`, `BackSpace`, `Delete`, `Left`, `Right`, `Up`, `Down`, `slash`, `comma`, `period`, `minus`, `equal`, or the character itself). Because `,` and `;` terminate a Ring command, use named keys (`cmd+comma`) or quote the argument (`agent key "cmd+,"`, `agent launch "MyApp -- --disable-features=A,B"`).
@@ -304,7 +310,7 @@ $M 'agent release'
   - `agent record /tmp/out.mov` records at constant 60 FPS with a smooth virtual cursor synchronized to `click`, `move`, `drag`, and `scroll` (clicks wait for the cursor to arrive and land before firing).
   - `agent record raw /tmp/out.mov` records at constant 60 FPS with no virtual cursor and instant pointer actions.
 - **Save files under `/tmp`** with absolute paths so macOS does not prompt for Desktop/Documents/Downloads access on Ring's behalf.
-- **Clean up when done:** run `$M 'agent release'`, terminate the PIDs you launched (unless asked to leave them open), and delete temporary profiles, screenshots, and recordings in `/tmp`.
+- **Clean up when done:** run `$M 'agent @<slot> release'` (or `$M 'agent release'` for the default `agent` workspace, or `$M 'agent release all'` to release every session), terminate the PIDs you launched (unless asked to leave them open), and delete temporary profiles, screenshots, and recordings in `/tmp`.
 
 ### Explicit limits & reporting
 

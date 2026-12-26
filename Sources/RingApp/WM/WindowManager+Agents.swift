@@ -4,7 +4,35 @@ import Foundation
 
 struct AgentApp: Equatable {
     let startedAt: TimeInterval
+    let slot: String?
+    let workspace: String
     var assignedSpace: UInt64?
+
+    init(startedAt: TimeInterval, slot: String? = nil) {
+        self.startedAt = startedAt
+        self.slot = slot
+        self.workspace = WindowManager.agentWorkspace(for: slot)
+    }
+}
+
+struct AgentSession: Equatable {
+    var slot: String?
+    var workspace: String
+    var pids: [Int32]
+    var windowIDs: [UInt32]
+    var recording: Bool
+    var visible: Bool
+
+    var json: [String: Any] {
+        [
+            "slot": slot ?? NSNull(),
+            "workspace": workspace,
+            "pids": pids.map(Int.init),
+            "window_ids": windowIDs.map(Int.init),
+            "recording": recording,
+            "visible": visible,
+        ]
+    }
 }
 
 /// A window of an app an agent started, in the tree or not (a menu, a popup), as `agent windows` lists it.
@@ -28,14 +56,47 @@ struct AgentWindow: Equatable {
 extension WindowManager {
     static let agentWorkspace = "agent"
 
-    func adoptAgent(_ pid: Int32) -> Bool {
+    static func agentWorkspace(for slot: String?) -> String {
+        slot.map { "\(agentWorkspace)-\($0)" } ?? agentWorkspace
+    }
+
+    func adoptAgent(_ pid: Int32, slot: String? = nil) -> Bool {
         guard let startedAt = processStart(pid) else { return false }
-        agents[pid] = AgentApp(startedAt: startedAt)
+        agents[pid] = AgentApp(startedAt: startedAt, slot: slot)
         return true
     }
 
     func forgetEndedAgents() {
         agents = agents.filter { pid, app in processStart(pid) == app.startedAt }
+    }
+
+    func agentSessions() -> [AgentSession] {
+        forgetEndedAgents()
+        var grouped: [String: (slot: String?, pids: [Int32])] = [:]
+        for (pid, app) in agents {
+            var entry = grouped[app.workspace] ?? (slot: app.slot, pids: [])
+            entry.pids.append(pid)
+            grouped[app.workspace] = entry
+        }
+        let ordered = grouped.sorted { lhs, rhs in
+            if lhs.value.slot == nil { return rhs.value.slot != nil }
+            if rhs.value.slot == nil { return false }
+            return lhs.key < rhs.key
+        }
+        return ordered.map { workspace, entry in
+            let pids = entry.pids.sorted()
+            let windowIDs = pids.flatMap { server.windows(of: $0).keys }.sorted()
+            let recording = windowIDs.contains { server.isRecording($0) }
+            let visible = tree.existingWorkspace(named: workspace).map { tree.isVisible(workspace: $0) } ?? false
+            return AgentSession(
+                slot: entry.slot,
+                workspace: workspace,
+                pids: pids,
+                windowIDs: windowIDs,
+                recording: recording,
+                visible: visible
+            )
+        }
     }
 
     // A menu, a popup or a tooltip is a window of its own that never enters the tree. AppKit attaches its
