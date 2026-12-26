@@ -140,4 +140,72 @@ private func makeTempDirectory() throws -> String {
     #expect(CommandLineTool.run(["skill", "uninstall", "--dir", customDir]) == 0)
     #expect(!fm.fileExists(atPath: installedFile))
     #expect(CommandLineTool.run(["skill", "bogus"]) == 1)
+
+    #expect(throws: AgentSkill.CLIError(description: "--dir requires a path")) {
+        try AgentSkill.parse(["install", "--dir", ""])
+    }
+    #expect(throws: AgentSkill.CLIError(description: "--dir requires a path")) {
+        try AgentSkill.parse(["uninstall", "--dir", ""])
+    }
+}
+
+@Test func installReplacesBrokenSymlinkWithRealDirectory() throws {
+    let fm = FileManager.default
+    let home = try makeTempDirectory()
+    defer { try? fm.removeItem(atPath: home) }
+
+    let skillsDir = (home as NSString).appendingPathComponent(".agents/skills")
+    let ringDir = (skillsDir as NSString).appendingPathComponent("ring")
+    try fm.createDirectory(atPath: skillsDir, withIntermediateDirectories: true)
+    try fm.createSymbolicLink(atPath: ringDir, withDestinationPath: "/nonexistent/ring-skill-target")
+
+    let installed = try AgentSkill.install(home: home, fileManager: fm)
+    let skillFile = (ringDir as NSString).appendingPathComponent("SKILL.md")
+    #expect(installed == [skillFile])
+    let attrs = try fm.attributesOfItem(atPath: ringDir)
+    #expect((attrs[.type] as? FileAttributeType) == .typeDirectory)
+    #expect(try String(contentsOfFile: skillFile, encoding: .utf8) == AgentSkill.content)
+}
+
+@Test func uninstallUnlinksSymlinkedDirectoryWithoutTouchingTarget() throws {
+    let fm = FileManager.default
+    let home = try makeTempDirectory()
+    defer { try? fm.removeItem(atPath: home) }
+
+    let externalDir = (home as NSString).appendingPathComponent("external-ring")
+    let externalSkill = (externalDir as NSString).appendingPathComponent("SKILL.md")
+    try fm.createDirectory(atPath: externalDir, withIntermediateDirectories: true)
+    try "external skill".write(toFile: externalSkill, atomically: true, encoding: .utf8)
+
+    let skillsDir = (home as NSString).appendingPathComponent(".agents/skills")
+    let ringLink = (skillsDir as NSString).appendingPathComponent("ring")
+    try fm.createDirectory(atPath: skillsDir, withIntermediateDirectories: true)
+    try fm.createSymbolicLink(atPath: ringLink, withDestinationPath: externalDir)
+
+    let removed = try AgentSkill.uninstall(home: home, fileManager: fm)
+    #expect(removed == [ringLink])
+    #expect((try? fm.attributesOfItem(atPath: ringLink)) == nil)
+    #expect(fm.fileExists(atPath: externalSkill))
+    #expect(try String(contentsOfFile: externalSkill, encoding: .utf8) == "external skill")
+}
+
+@Test func uninstallRemovesCrossLinkedClaudeSymlinkWithoutLeavingDanglingLink() throws {
+    let fm = FileManager.default
+    let home = try makeTempDirectory()
+    defer { try? fm.removeItem(atPath: home) }
+
+    let agentsRing = (home as NSString).appendingPathComponent(".agents/skills/ring")
+    let agentsSkill = (agentsRing as NSString).appendingPathComponent("SKILL.md")
+    try fm.createDirectory(atPath: agentsRing, withIntermediateDirectories: true)
+    try AgentSkill.content.write(toFile: agentsSkill, atomically: true, encoding: .utf8)
+
+    let claudeSkills = (home as NSString).appendingPathComponent(".claude/skills")
+    let claudeRing = (claudeSkills as NSString).appendingPathComponent("ring")
+    try fm.createDirectory(atPath: claudeSkills, withIntermediateDirectories: true)
+    try fm.createSymbolicLink(atPath: claudeRing, withDestinationPath: agentsRing)
+
+    let removed = try AgentSkill.uninstall(home: home, fileManager: fm)
+    #expect(removed == [agentsSkill, claudeRing])
+    #expect((try? fm.attributesOfItem(atPath: agentsRing)) == nil)
+    #expect((try? fm.attributesOfItem(atPath: claudeRing)) == nil)
 }

@@ -306,3 +306,59 @@ import Testing
     #expect(reparsed.errors.isEmpty)
     #expect(BorderCustomization(config: reparsed.config) == updated)
 }
+
+@Test func tomlPatcherMigratesTopLevelDottedBordersKeys() {
+    let source = """
+    mod = "Alt"
+    borders.style = "none"
+    borders.focused = "#89b4fa"
+
+    [gaps]
+    inner = 8
+    """
+
+    let loaded = TomlConfigParser.parse(source, path: "/tmp/ring.toml")
+    #expect(loaded.errors.isEmpty)
+    let original = BorderCustomization(config: loaded.config)
+    var updated = original
+    updated.defaultBorder = BorderSetting(style: .pixel, width: 3)
+
+    let patched = BorderConfigPatcher.patch(source, path: "/tmp/ring.toml", from: original, to: updated)
+    #expect(!patched.contains("borders.style"))
+    #expect(!patched.contains("borders.focused"))
+    #expect(patched.contains("[borders]\n"))
+
+    let reparsed = TomlConfigParser.parse(patched, path: "/tmp/ring.toml")
+    #expect(reparsed.errors.isEmpty)
+    #expect(BorderCustomization(config: reparsed.config) == updated)
+    #expect(reparsed.config.defaultBorder == BorderSetting(style: .pixel, width: 3))
+    #expect(reparsed.config.colors.focused.childBorder == Color(hex: "#89b4fa"))
+}
+
+@Test func tomlPatcherMigratesTopLevelInlineBordersTable() {
+    let source = """
+    mod = "Alt"
+    borders = { style = "none", focused = "#89b4fa" }
+
+    [gaps]
+    inner = 8
+    """
+
+    let loaded = TomlConfigParser.parse(source, path: "/tmp/ring.toml")
+    #expect(loaded.errors.isEmpty)
+    let original = BorderCustomization(config: loaded.config)
+    var updated = original
+    updated.defaultBorder = BorderSetting(style: .pixel, width: 2)
+    updated.smartBorders = .on
+
+    let patched = BorderConfigPatcher.patch(source, path: "/tmp/ring.toml", from: original, to: updated)
+    #expect(!patched.contains("borders = {"))
+    #expect(patched.contains("[borders]\n"))
+
+    let reparsed = TomlConfigParser.parse(patched, path: "/tmp/ring.toml")
+    #expect(reparsed.errors.isEmpty)
+    #expect(BorderCustomization(config: reparsed.config) == updated)
+    #expect(reparsed.config.defaultBorder == BorderSetting(style: .pixel, width: 2))
+    #expect(reparsed.config.smartBorders == .on)
+    #expect(reparsed.config.colors.focused.childBorder == Color(hex: "#89b4fa"))
+}

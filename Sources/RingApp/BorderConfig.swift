@@ -359,6 +359,40 @@ enum BorderConfigPatcher {
         let lineEnding = physical.first?.hasSuffix("\r") == true ? "\r\n" : "\n"
         var output = physical.map { $0.hasSuffix("\r") ? String($0.dropLast()) : $0 }
 
+        var migrated: [(key: String, value: String)] = []
+        var topLevelRemovals: [Int] = []
+        var topLevelArrayDepth = 0
+
+        for (index, line) in output.enumerated() {
+            let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
+            if topLevelArrayDepth == 0 {
+                if trimmed.hasPrefix("[") { break }
+                if !trimmed.isEmpty, !trimmed.hasPrefix("#"), let (path, value) = parseTomlAssignment(trimmed) {
+                    var extracted: [(key: String, value: String)]?
+                    if path.count == 2, path[0] == "borders" {
+                        extracted = [(path[1], value)]
+                    } else if path == ["borders"] {
+                        extracted = parseTomlInlineTableEntries(value)
+                    }
+                    if let extracted {
+                        for entry in extracted {
+                            if let existing = migrated.firstIndex(where: { $0.key == entry.key }) {
+                                migrated[existing].value = entry.value
+                            } else {
+                                migrated.append(entry)
+                            }
+                        }
+                        topLevelRemovals.append(index)
+                    }
+                }
+            }
+            topLevelArrayDepth = max(0, topLevelArrayDepth + bracketDelta(in: line))
+        }
+
+        for index in topLevelRemovals.reversed() {
+            output.remove(at: index)
+        }
+
         var arrayDepth = 0
         var inBorders = false
         var bordersHeaderIndex: Int?
@@ -383,8 +417,8 @@ enum BorderConfigPatcher {
                     bordersLastContentIndex = index
                     let indent = String(line.prefix(while: { $0 == " " || $0 == "\t" }))
                     if sectionIndent == nil { sectionIndent = indent }
-                    if let key = parseTomlKey(trimmed) {
-                        existingKeys[key] = (index, indent)
+                    if let (path, _) = parseTomlAssignment(trimmed), path.count == 1 {
+                        existingKeys[path[0]] = (index, indent)
                     }
                 }
             }
@@ -393,8 +427,17 @@ enum BorderConfigPatcher {
 
         if let headerIndex = bordersHeaderIndex {
             var insertions: [String] = []
+            var handledUpdates: Set<String> = []
             let indent = sectionIndent ?? ""
-            for update in updates {
+            for entry in migrated where existingKeys[entry.key] == nil {
+                if let update = updates.first(where: { $0.key == entry.key }) {
+                    insertions.append("\(indent)\(entry.key) = \(update.value)")
+                    handledUpdates.insert(entry.key)
+                } else {
+                    insertions.append("\(indent)\(entry.key) = \(entry.value)")
+                }
+            }
+            for update in updates where !handledUpdates.contains(update.key) {
                 if let existing = existingKeys[update.key] {
                     output[existing.index] = "\(existing.indent)\(update.key) = \(update.value)"
                 } else if update.insertIfMissing {
@@ -406,14 +449,21 @@ enum BorderConfigPatcher {
                 output.insert(contentsOf: insertions, at: min(insertAt, output.count))
             }
         } else {
-            let toAppend = updates.filter(\.insertIfMissing)
-            if !toAppend.isEmpty {
+            var entries = migrated
+            for update in updates {
+                if let existingIndex = entries.firstIndex(where: { $0.key == update.key }) {
+                    entries[existingIndex].value = update.value
+                } else if update.insertIfMissing {
+                    entries.append((update.key, update.value))
+                }
+            }
+            if !entries.isEmpty {
                 if let last = output.last, !last.trimmingCharacters(in: .whitespaces).isEmpty {
                     output.append("")
                 }
                 output.append("[borders]")
-                for update in toAppend {
-                    output.append("\(update.key) = \(update.value)")
+                for entry in entries {
+                    output.append("\(entry.key) = \(entry.value)")
                 }
             }
         }
@@ -431,7 +481,7 @@ enum BorderConfigPatcher {
         return unquoteTomlKey(inner)
     }
 
-    private static func parseTomlKey(_ trimmed: Substring) -> String? {
+    private static func parseTomlAssignment(_ trimmed: Substring) -> (path: [String], value: String)? {
         var equalsIndex: Substring.Index?
         scanUnquoted(trimmed) { index, ch in
             if ch == "#" { return false }
@@ -442,8 +492,49 @@ enum BorderConfigPatcher {
             return true
         }
         guard let equalsIndex else { return nil }
-        let rawKey = trimmed[..<equalsIndex].trimmingCharacters(in: .whitespaces)
-        return rawKey.isEmpty ? nil : unquoteTomlKey(rawKey)
+        let rawKey = trimmed[..<equalsIndex]
+        var path: [String] = []
+        var start = rawKey.startIndex
+        scanUnquoted(rawKey) { index, ch in
+            if ch == "." {
+                path.append(unquoteTomlKey(rawKey[start..<index].trimmingCharacters(in: .whitespaces)))
+                start = rawKey.index(after: index)
+            }
+            return true
+        }
+        path.append(unquoteTomlKey(rawKey[start..<rawKey.endIndex].trimmingCharacters(in: .whitespaces)))
+        guard path.allSatisfy({ !$0.isEmpty }) else { return nil }
+        let value = String(stripTomlComment(trimmed[trimmed.index(after: equalsIndex)...]))
+        return (path, value)
+    }
+
+    private static func parseTomlInlineTableEntries(_ rawValue: String) -> [(key: String, value: String)]? {
+        guard rawValue.hasPrefix("{"), rawValue.hasSuffix("}") else { return nil }
+        let inner = rawValue.dropFirst().dropLast()
+        var segments: [Substring] = []
+        var start = inner.startIndex
+        var depth = 0
+        scanUnquoted(inner) { index, ch in
+            if ch == "[" || ch == "{" {
+                depth += 1
+            } else if ch == "]" || ch == "}" {
+                depth = max(0, depth - 1)
+            } else if ch == "," && depth == 0 {
+                segments.append(inner[start..<index])
+                start = inner.index(after: index)
+            }
+            return true
+        }
+        segments.append(inner[start..<inner.endIndex])
+
+        var entries: [(key: String, value: String)] = []
+        for segment in segments {
+            let trimmed = segment.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty { continue }
+            guard let (path, value) = parseTomlAssignment(Substring(trimmed)), path.count == 1 else { continue }
+            entries.append((path[0], value))
+        }
+        return entries
     }
 
     private static func unquoteTomlKey(_ raw: String) -> String {

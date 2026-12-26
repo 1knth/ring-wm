@@ -317,10 +317,15 @@ struct TomlParser {
             if scalar == "\\" {
                 let escapeLoc = location
                 advance()
-                guard let escaped = advance() else {
+                guard let escaped = peek() else {
                     report(startLoc, "Unterminated string")
                     return nil
                 }
+                if isLineBreak(escaped) {
+                    report(escapeLoc, "Invalid escape sequence at end of line")
+                    return nil
+                }
+                advance()
                 switch escaped {
                 case "\\": result.append("\\")
                 case "\"": result.append("\"")
@@ -358,7 +363,9 @@ struct TomlParser {
             hex.unicodeScalars.append(scalar)
             advance()
         }
-        guard let value = UInt32(hex, radix: 16), let decoded = UnicodeScalar(value) else {
+        guard hex.allSatisfy(\.isHexDigit),
+              let value = UInt32(hex, radix: 16),
+              let decoded = UnicodeScalar(value) else {
             report(escapeLoc, "Invalid Unicode escape \"\(hex)\"")
             return nil
         }
@@ -475,6 +482,30 @@ struct TomlParser {
     private mutating func recoverInArray() {
         var depth = 1
         while let scalar = peek() {
+            if scalar == "#" {
+                skipComment()
+                continue
+            }
+            if scalar == "\"" {
+                advance()
+                while let inner = peek(), !isLineBreak(inner) {
+                    advance()
+                    if inner == "\\" {
+                        if let next = peek(), !isLineBreak(next) { advance() }
+                    } else if inner == "\"" {
+                        break
+                    }
+                }
+                continue
+            }
+            if scalar == "'" {
+                advance()
+                while let inner = peek(), !isLineBreak(inner) {
+                    advance()
+                    if inner == "'" { break }
+                }
+                continue
+            }
             advance()
             if scalar == "[" {
                 depth += 1

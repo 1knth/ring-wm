@@ -267,3 +267,70 @@ import Testing
     #expect(result.config.exec.map(\.command) == ["echo \"hello\\nworld\"", #"literal \path\ stays raw"#])
     #expect(result.config.bindings.map(\.keyDescription) == ["Mod1+h", "Return"])
 }
+
+@Test func tomlConfigNormalizesWhitespaceAndMultiWordModValues() {
+    let padded = """
+    mod = " Alt "
+    floating_modifier = "$mod"
+
+    [keys]
+    "$mod+h" = "focus left"
+    """
+    let paddedResult = TomlConfigParser.parse(padded, path: "/tmp/padded.toml")
+    #expect(paddedResult.errors.isEmpty)
+    #expect(paddedResult.config.floatingModifier == .option)
+    #expect(paddedResult.config.bindings.map(\.keyDescription) == ["Mod1+h"])
+
+    let multi = """
+    mod = "Alt Ctrl"
+
+    [keys]
+    "$mod+h" = "focus left"
+    """
+    let multiResult = TomlConfigParser.parse(multi, path: "/tmp/multi.toml")
+    #expect(multiResult.errors.isEmpty)
+    #expect(multiResult.config.bindings.map(\.keyDescription) == ["Mod1+Control+h"])
+}
+
+@Test func tomlParserHandlesTrailingBackslashUnicodeAndArrayRecoveryEdgeCases() {
+    let trailingBackslash = "exec = \"bad\\\nfocus_follows_mouse = true\n"
+    let recoveryResult = TomlConfigParser.parse(trailingBackslash, path: "/tmp/backslash.toml")
+    #expect(recoveryResult.errors.count == 1)
+    #expect(recoveryResult.errors[0].line == 1)
+    #expect(recoveryResult.config.focusFollowsMouse == true)
+
+    let trailingBackslashCRLF = "exec = \"bad\\\r\nfocus_follows_mouse = true\r\n"
+    let crlfResult = TomlConfigParser.parse(trailingBackslashCRLF, path: "/tmp/backslash-crlf.toml")
+    #expect(crlfResult.errors.count == 1)
+    #expect(crlfResult.errors[0].line == 1)
+    #expect(crlfResult.config.focusFollowsMouse == true)
+
+    let signedUnicode = #"""
+    exec = "\u+041"
+    ipc_socket = "\U+0000041"
+    """#
+    let signedResult = TomlConfigParser.parse(signedUnicode, path: "/tmp/unicode-bad.toml")
+    #expect(signedResult.errors.count == 2)
+    #expect(signedResult.errors[0].line == 1)
+    #expect(signedResult.errors[1].line == 2)
+
+    let validUnicode = #"""
+    exec = "\u0041\U0001F600"
+    """#
+    let validResult = TomlConfigParser.parse(validUnicode, path: "/tmp/unicode-ok.toml")
+    #expect(validResult.errors.isEmpty)
+    #expect(validResult.config.exec.map(\.command) == ["A😀"])
+
+    let arrayRecovery = #"""
+    exec = [
+        bad_token,
+        "contains ] bracket",
+        'literal ] bracket', # ] in comment
+    ]
+    focus_follows_mouse = true
+    """#
+    let arrayResult = TomlConfigParser.parse(arrayRecovery, path: "/tmp/array-recover.toml")
+    #expect(arrayResult.errors.count == 1)
+    #expect(arrayResult.errors[0].line == 2)
+    #expect(arrayResult.config.focusFollowsMouse == true)
+}

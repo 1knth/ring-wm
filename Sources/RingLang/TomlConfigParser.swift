@@ -135,7 +135,7 @@ private struct TomlConfigCompiler {
         }
         do {
             _ = try ConfigParser.parseModifiers(names)
-            variables.set("$mod", raw)
+            variables.set("$mod", names.joined(separator: "+"))
         } catch {
             report(value.location, error.message)
         }

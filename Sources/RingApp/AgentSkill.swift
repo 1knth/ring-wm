@@ -42,6 +42,10 @@ enum AgentSkill {
         return directories
     }
 
+    private static func isSymbolicLink(atPath path: String, fileManager: FileManager) -> Bool {
+        (try? fileManager.attributesOfItem(atPath: path)[.type] as? FileAttributeType) == .typeSymbolicLink
+    }
+
     static func install(
         home: String = NSHomeDirectory(),
         customDir: String? = nil,
@@ -50,6 +54,9 @@ enum AgentSkill {
         let skill = load()
         var installed: [String] = []
         for directory in targetDirectories(home: home, customDir: customDir, fileManager: fileManager) {
+            if isSymbolicLink(atPath: directory, fileManager: fileManager) {
+                try fileManager.removeItem(atPath: directory)
+            }
             try fileManager.createDirectory(atPath: directory, withIntermediateDirectories: true)
             let destination = (directory as NSString).appendingPathComponent("SKILL.md")
             try skill.write(toFile: destination, atomically: true, encoding: .utf8)
@@ -65,6 +72,11 @@ enum AgentSkill {
     ) throws -> [String] {
         var removed: [String] = []
         for directory in targetDirectories(home: home, customDir: customDir, fileManager: fileManager) {
+            if isSymbolicLink(atPath: directory, fileManager: fileManager) {
+                try fileManager.removeItem(atPath: directory)
+                removed.append(directory)
+                continue
+            }
             let destination = (directory as NSString).appendingPathComponent("SKILL.md")
             guard fileManager.fileExists(atPath: destination) else { continue }
             try fileManager.removeItem(atPath: destination)
@@ -104,7 +116,7 @@ enum AgentSkill {
         if arguments.count == 2, arguments[0] == "--dir", !arguments[1].isEmpty {
             return arguments[1]
         }
-        if arguments == ["--dir"] {
+        if arguments == ["--dir"] || arguments == ["--dir", ""] {
             throw CLIError(description: "--dir requires a path")
         }
         throw CLIError(description: "unknown option \(arguments.joined(separator: " "))")
@@ -232,7 +244,7 @@ Key `ring.toml` options and sections:
 - `[gaps]` — `inner`, `outer`, `top`, `right`, `bottom`, `left`
 - `[borders]` — experimental, off by default (`style = "none"`, `floating_style = "none"`; enable with `style = "pixel"` and `width = 2`)
 - `[output.<name>.reserve]` — reserve `top`/`right`/`bottom`/`left` pixels for status bars (`"*"`, `"primary"`, or a display name substring)
-- `[[rule]]` — match windows by `app_id`, `class`, `title`, etc. to set `floating`, `workspace`, `sticky`, or `no_focus`
+- `[[rule]]` — match windows by `app_id`, `title`, `window_role`, or `window_type` to set `floating`, `workspace`, `output`, `border`, or `command`
 - `[keys]` — default mode keybindings (e.g. `"$mod+h" = "focus left"`)
 - `[mode.<name>]` — modal bindings (e.g. `[mode.resize]`, `[mode.monitor]`)
 
