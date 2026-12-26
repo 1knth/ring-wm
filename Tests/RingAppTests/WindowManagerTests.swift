@@ -2219,3 +2219,89 @@ private let bordered = "default_border pixel 2\n"
     #expect(overlapping.desktop.log.contains("raise \(covered)"))
     overlapping.expectSound()
 }
+
+@Test func borderRecoversAfterStaleAXReadbackWhenWindowSettlesAtRequestedFrame() {
+    let displays = [
+        FakeDesktop.Display(
+            key: "A",
+            frame: rect(0, 0, 1512, 906),
+            spaces: [SpaceEntry(id: 1)],
+            shown: 1
+        ),
+    ]
+    let h = Harness(config: "default_border pixel 4\ngaps outer 12\n", displays: displays)
+    let app = h.desktop.launch("Roblox")
+    let stale = rect(0, 32, 1488, 850)
+    let window = h.desktop.open(app, "Roblox", frame: stale)
+    h.start()
+
+    let wanted = h.wm.ledger.requested(window)!
+    let other = h.desktop.open(app, "other")
+    h.settle()
+
+    h.desktop.accessibility.setFrameOverride = { id, frame in
+        if id == window, frame == wanted {
+            h.desktop.setFrame(id, stale)
+            return stale
+        }
+        return frame
+    }
+    h.desktop.close(other)
+    h.settle()
+
+    #expect(h.wm.ledger.requested(window) == wanted)
+    #expect(h.wm.ledger.settled(window) == stale)
+    #expect(h.overlays.borders.first { $0.window == window }?.frame == stale)
+
+    h.desktop.accessibility.setFrameOverride = nil
+    h.desktop.setFrame(window, wanted)
+    h.settle()
+
+    #expect(h.wm.ledger.settled(window) == wanted)
+    #expect(h.overlays.borders.first { $0.window == window }?.frame == wanted)
+    h.expectSound()
+}
+
+@Test func staleAXReadbackIsNotStoredWhenWindowServerAlreadyHasRequestedFrame() {
+    let h = Harness(config: "default_border pixel 4\ngaps outer 12\n")
+    let app = h.desktop.launch("Roblox")
+    let stale = rect(0, 32, 1416, 876)
+    let window = h.desktop.open(app, "Roblox", frame: stale)
+    let other = h.desktop.open(app, "other")
+    h.start()
+
+    let full = rect(16, 16, 1408, 868)
+    h.desktop.accessibility.setFrameOverride = { id, frame in
+        if id == window {
+            h.desktop.setFrame(id, frame)
+            return stale
+        }
+        return frame
+    }
+    h.desktop.close(other)
+    h.settle()
+
+    #expect(h.wm.ledger.requested(window) == full)
+    #expect(h.wm.ledger.settled(window) == full)
+    #expect(h.overlays.borders.first { $0.window == window }?.frame == full)
+    h.expectSound()
+}
+
+@Test func borderSnapsImmediatelyWhenStubbornWindowHitsReassertLimit() {
+    let h = Harness(config: "default_border pixel 4\n")
+    let app = h.desktop.launch("Roblox")
+    let window = h.desktop.open(app, "Roblox")
+    h.start()
+
+    let clamped = rect(50, 50, 500, 400)
+    for _ in 0..<FrameLedger.reassertLimit {
+        h.desktop.setFrame(window, clamped)
+        h.settle()
+    }
+    h.desktop.setFrame(window, clamped)
+    h.settle()
+
+    #expect(h.wm.ledger.settled(window) == clamped)
+    #expect(h.overlays.borders.first { $0.window == window }?.frame == clamped)
+    h.expectSound()
+}

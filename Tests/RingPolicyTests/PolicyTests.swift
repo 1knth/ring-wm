@@ -651,6 +651,22 @@ private func r(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> CGRect
     #expect(ledger.reassert(1, foreign: r(0, 0, 1, 1), now: 0) == false)
 }
 
+@Test func ledgerReconcilesStaleSettledFrameWhenRequestedArrives() {
+    var ledger = FrameLedger()
+    let wanted = r(12, 44, 1488, 850)
+    let stale = r(0, 32, 1488, 850)
+    #expect(ledger.want(1, wanted) == true)
+    #expect(ledger.reconcile(1, at: wanted) == false)
+    ledger.wrote(1, requested: wanted, actual: stale)
+    #expect(ledger.settled(1) == stale)
+    #expect(ledger.sighted(1, at: wanted) == .expected)
+    #expect(ledger.reconcile(1, at: stale) == false)
+    #expect(ledger.reconcile(1, at: r(50, 50, 100, 100)) == false)
+    #expect(ledger.reconcile(1, at: wanted) == true)
+    #expect(ledger.settled(1) == wanted)
+    #expect(ledger.reconcile(1, at: wanted) == false)
+}
+
 // MARK: Placement
 
 private let screenA = ScreenArea(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))

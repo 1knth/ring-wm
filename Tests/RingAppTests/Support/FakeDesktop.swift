@@ -875,6 +875,7 @@ final class FakeAccessibility: Accessibility {
     /// How long an app takes to answer. Zero answers on the next turn of the run loop.
     var answerDelay: TimeInterval = 0
     var frameCallbackDelay: TimeInterval = 0
+    var setFrameOverride: ((UInt32, CGRect) -> CGRect?)?
 
     /// Answers a turn of the run loop later, or with nothing after the timeout when the app is hung.
     private func ask<T>(_ pid: Int32, _ completion: @escaping (T?) -> Void, _ answer: @escaping () -> T?) {
@@ -911,12 +912,18 @@ final class FakeAccessibility: Accessibility {
     }
 
     func setFrame(_ window: UInt32, pid: Int32, to frame: CGRect, completion: @escaping (CGRect?) -> Void) {
+        let perform: () -> CGRect? = { [desktop] in
+            if let override = self.setFrameOverride {
+                return override(window, frame)
+            }
+            return desktop.write(frame: frame, to: window)
+        }
         if frameCallbackDelay > 0, desktop.apps[pid]?.hung != true {
             ask(pid, { [desktop] actual in
                 desktop.scheduler.after(self.frameCallbackDelay) { completion(actual) }
-            }) { [desktop] in desktop.write(frame: frame, to: window) }
+            }, perform)
         } else {
-            ask(pid, completion) { [desktop] in desktop.write(frame: frame, to: window) }
+            ask(pid, completion, perform)
         }
     }
 

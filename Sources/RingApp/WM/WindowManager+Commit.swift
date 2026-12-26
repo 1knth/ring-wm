@@ -124,20 +124,31 @@ extension WindowManager {
         apps.setFrame(id, pid: record.pid, to: frame, current: record.facts.frame) { [weak self] actual in
             guard let self else { return }
             if let actual {
-                self.ledger.wrote(id, requested: frame, actual: actual)
-                self.records[id]?.facts.frame = actual
+                let live = self.server.facts(id)?.frame
+                let settled = if let live, !FrameLedger.same(actual, frame), FrameLedger.same(live, frame) {
+                    live
+                } else {
+                    actual
+                }
+                self.ledger.wrote(id, requested: frame, actual: settled)
+                self.records[id]?.facts.frame = settled
                 if self.isRunning, !self.isPausedForPermission,
                    let current = self.records[id], current.stage == .managed,
                    !current.isDragged, !current.facts.isChangingFullscreen,
                    self.modifierDrag?.window != id,
-                   let live = self.server.facts(id)?.frame,
-                   self.ledger.sighted(id, at: live) == .foreign {
-                    self.frameChanged(id)
-                    return
+                   let live {
+                    if self.ledger.sighted(id, at: live) == .foreign {
+                        self.frameChanged(id)
+                        return
+                    }
+                    if self.ledger.reconcile(id, at: live) {
+                        self.records[id]?.facts.frame = live
+                        self.scheduleCommit()
+                        return
+                    }
                 }
-                if actual != frame {
-                    Log.debug("window \(id): asked for \(frame), its app made it \(actual)")
-                    // Its border and title bar go around what it is, not what was asked.
+                if settled != frame {
+                    Log.debug("window \(id): asked for \(frame), its app made it \(settled)")
                     self.scheduleCommit()
                 }
             } else {
@@ -316,7 +327,15 @@ extension WindowManager {
         record.facts.frame = frame
         guard record.stage == .managed, !facts.isChangingFullscreen, !isMissionControlActive,
               modifierDrag?.window != id else { return }
-        guard ledger.sighted(id, at: frame) == .foreign else { return }
+        switch ledger.sighted(id, at: frame) {
+        case .expected:
+            if ledger.reconcile(id, at: frame) { scheduleCommit() }
+            return
+        case .inFlight:
+            return
+        case .foreign:
+            break
+        }
         checkHold()
         if held?.contains(id) == true {
             // The user is dragging or resizing it. Leave it alone until the button is released.
@@ -404,6 +423,7 @@ extension WindowManager {
             write(wanted, to: record)
         } else {
             Log.debug("window \(record.id) keeps being moved to \(frame) by something else; leaving it there")
+            scheduleCommit()
             if let rejected = trailingRejected[record.id], FrameLedger.same(rejected, frame) { return }
             trailingReasserts.removeValue(forKey: record.id)?.cancel()
             let id = record.id
@@ -424,6 +444,8 @@ extension WindowManager {
               let wanted = ledger.requested(id) else { return }
         if FrameLedger.same(live, wanted) {
             trailingRejected[id] = nil
+            record.facts.frame = live
+            if ledger.reconcile(id, at: live) { scheduleCommit() }
             return
         }
         trailingRejected[id] = live

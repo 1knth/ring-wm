@@ -143,6 +143,8 @@ extension WindowManager {
         }
         if record.stage != previousStage { return true }
         if record.stage == .managed {
+            if !record.isDragged, !facts.isChangingFullscreen, modifierDrag?.window != id,
+               ledger.reconcile(id, at: facts.frame) { return true }
             if facts.isChangingFullscreen != previous.isChangingFullscreen { return true }
             if facts.spaceID != previous.spaceID || facts.frame != previous.frame { return true }
             if let wanted = wantedSpaces[id], facts.spaceID != wanted { return true }
