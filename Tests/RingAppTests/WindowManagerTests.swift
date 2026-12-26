@@ -904,7 +904,7 @@ func aTabGoesIntoMacOSFullScreenAndBackToItsPlace(border: String) {
     let a = h.desktop.open(app, "a")
     h.start()
     h.run("workspace 2")
-    let b = h.desktop.open(app, "b")
+    _ = h.desktop.open(app, "b")
     h.wait(1)
     #expect(h.dump == "A{1:H[a] >2:H[b*]}")
     h.desktop.show(space: h.stage("1")!)
@@ -921,7 +921,7 @@ func aTabGoesIntoMacOSFullScreenAndBackToItsPlace(border: String) {
     let a = h.desktop.open(app, "a")
     h.start()
     h.run("workspace 2")
-    let b = h.desktop.open(app, "b")
+    _ = h.desktop.open(app, "b")
     h.wait(1)
     for _ in 0..<5 {
         h.run("workspace 1")

@@ -609,6 +609,7 @@ extension WindowManager {
     }
 
     func resumeAfterPermission() {
+        raisedAbove = nil
         var reacquaint: [WindowRecord] = []
         for record in records.values {
             if record.stage == .describing {

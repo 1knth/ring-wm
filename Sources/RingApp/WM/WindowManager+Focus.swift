@@ -28,20 +28,43 @@ extension WindowManager {
         // app's until the display comes back.
         let focusedKey = tree.focusedOutput?.output.flatMap { spaceKeys[$0.uuid] }
         if let focusedKey, displaySpaces.first(where: { $0.display == focusedKey })?.showsFullscreen == true { return }
-        let overlapPeers: Set<UInt32>
+        let (overlapSiblings, overlapPeers): ([UInt32], Set<UInt32>)
         if let wanted, let placement = result.placement(of: wanted) {
-            overlapPeers = overlappingVisibleTiled(wanted, placement: placement, in: result)
+            (overlapSiblings, overlapPeers) = overlapGroup(for: wanted, placement: placement, in: result)
         } else {
-            overlapPeers = []
+            (overlapSiblings, overlapPeers) = ([], [])
         }
         if overlapPeers.isEmpty { raisedAbove = nil }
+        func siblingsToRaise() -> [UInt32] {
+            guard !overlapSiblings.isEmpty else { return [] }
+            if !mustApplyFocus, let prev = raisedAbove, overlapPeers.isSubset(of: prev.peers) {
+                let alreadyRaised = Set([prev.window] + prev.siblings)
+                return overlapSiblings.filter { !alreadyRaised.contains($0) }
+            }
+            return overlapSiblings
+        }
+        func raiseSiblings(_ siblings: [UInt32]) {
+            for sibling in siblings {
+                guard let siblingRecord = records[sibling] else { continue }
+                server.focus(sibling, pid: siblingRecord.pid, raise: true, previous: nil)
+                apps.raise(sibling, pid: siblingRecord.pid)
+                overlays.restack(sibling)
+            }
+        }
         func raiseOverlappingIfNeeded(_ window: UInt32) {
             guard !overlapPeers.isEmpty, unraisedFocus != window,
-                  raisedAbove?.window != window || raisedAbove?.peers != overlapPeers,
-                  let record = records[window] else { return }
+                  raisedAbove?.window != window || raisedAbove?.siblings != overlapSiblings || raisedAbove?.peers != overlapPeers,
+                  let record = records[window],
+                  server.frontPID() == record.pid, !focusCheckScheduled, inFlightFocusPID == nil else { return }
+            let pendingSiblings = siblingsToRaise()
+            if !pendingSiblings.isEmpty {
+                pendingFocus = (window, scheduler.now)
+                raiseSiblings(pendingSiblings)
+            }
+            server.focus(window, pid: record.pid, raise: true, previous: nil)
             apps.raise(window, pid: record.pid)
             overlays.restack(window)
-            raisedAbove = (window, overlapPeers)
+            raisedAbove = (window, overlapSiblings, overlapPeers)
         }
         if !mustApplyFocus {
             // Only when the tree's choice is new. A commit for a title or a layout change must not take the
@@ -74,6 +97,9 @@ extension WindowManager {
         guard let record = records[wanted], let placement = result.placement(of: wanted) else { return }
         noteFront(record.pid, on: placement.outputUUID)
         let raise = (placement.isFloating || placement.isFullscreen || !overlapPeers.isEmpty) && unraisedFocus != wanted
+        if raise {
+            raiseSiblings(siblingsToRaise())
+        }
         // Within one app the window that is key now is told it lost the keyboard, hidden or not.
         var previous: UInt32?
         switch observedFocus {
@@ -85,7 +111,7 @@ extension WindowManager {
         if raise || !server.capabilities.focus {
             apps.raise(wanted, pid: record.pid)
             overlays.restack(wanted)
-            if !overlapPeers.isEmpty { raisedAbove = (wanted, overlapPeers) }
+            if raise, !overlapPeers.isEmpty { raisedAbove = (wanted, overlapSiblings, overlapPeers) }
         }
     }
 
@@ -103,7 +129,7 @@ extension WindowManager {
                placement.workspace == focusedPlacement.workspace {
                 if !checkedOverlap {
                     checkedOverlap = true
-                    focusedHasOverlap = !overlappingVisibleTiled(focused, placement: focusedPlacement, in: render).isEmpty
+                    focusedHasOverlap = !overlapGroup(for: focused, placement: focusedPlacement, in: render).peers.isEmpty
                 }
                 if focusedHasOverlap {
                     raisedAbove = nil
@@ -112,6 +138,42 @@ extension WindowManager {
             }
         }
         return affected
+    }
+
+    private func overlapGroup(for window: UInt32, placement: WindowPlacement, in result: RenderResult) -> (siblings: [UInt32], peers: Set<UInt32>) {
+        guard !placement.isFloating, !placement.isFullscreen else { return ([], []) }
+        var peers = overlappingVisibleTiled(window, placement: placement, in: result)
+        guard let con = tree.con(window: window) else { return ([], peers) }
+
+        var accordionChildren: [Con] = []
+        var node = con
+        while let parent = node.parent, parent.kind == .con || parent.kind == .workspace {
+            if parent.layout == .accordion {
+                accordionChildren.append(node)
+            }
+            if parent.kind == .workspace { break }
+            node = parent
+        }
+        guard !accordionChildren.isEmpty else { return ([], peers) }
+
+        var siblings: [UInt32] = []
+        var seenSiblings: Set<UInt32> = [window]
+        for branch in accordionChildren.reversed() {
+            let leaves = branch.windowLeaves.compactMap { $0.window?.id }
+            let branchWindows = Set(leaves)
+            for leaf in leaves where !seenSiblings.contains(leaf) {
+                guard let leafPlacement = result.placement(of: leaf),
+                      leafPlacement.isVisible, !leafPlacement.isFloating, !leafPlacement.isFullscreen,
+                      leafPlacement.workspace == placement.workspace else { continue }
+                let outsidePeers = overlappingVisibleTiled(leaf, placement: leafPlacement, in: result)
+                    .subtracting(branchWindows)
+                guard !outsidePeers.isEmpty else { continue }
+                seenSiblings.insert(leaf)
+                siblings.append(leaf)
+                peers.formUnion(outsidePeers)
+            }
+        }
+        return (siblings, peers)
     }
 
     func overlappingVisibleTiled(_ window: UInt32, placement: WindowPlacement, in result: RenderResult) -> Set<UInt32> {
@@ -327,7 +389,14 @@ extension WindowManager {
             case .desktop: agrees = wanted == nil
             case .hidden, .unmanaged: agrees = false
             }
-            if agrees { focusSettled() }
+            if agrees {
+                focusSettled()
+                if case .visible(let window) = focus, raisedAbove == nil,
+                   let render = lastRender, let placement = render.placement(of: window),
+                   !overlapGroup(for: window, placement: placement, in: render).peers.isEmpty {
+                    scheduleCommit()
+                }
+            }
         case .wait:
             recheckFocus(after: FocusPolicy.grace - pendingAge)
         case .adopt(let window), .follow(let window):

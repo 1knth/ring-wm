@@ -186,7 +186,7 @@ final class WindowManager {
     /// Focus has to be applied by the next commit whatever was applied before.
     var mustApplyFocus = false
     var unraisedFocus: UInt32?
-    var raisedAbove: (window: UInt32, peers: Set<UInt32>)?
+    var raisedAbove: (window: UInt32, siblings: [UInt32], peers: Set<UInt32>)?
     /// The next thing macOS is seen to have focused becomes the tree's focus: after startup, the window the
     /// user was working in.
     var adoptsNextFocus = false
@@ -387,6 +387,7 @@ final class WindowManager {
         } else {
             // What comes back on screen comes back on the current Space.
             forgetStageState()
+            raisedAbove = nil
             scheduleSync()
             scheduleCommit()
             scheduleFocusCheck()
