@@ -62,7 +62,7 @@ let package = Package(
         .testTarget(name: "RingPolicyTests", dependencies: ["RingPolicy"], swiftSettings: swift),
         .testTarget(name: "RingIPCTests", dependencies: ["RingIPC"], swiftSettings: swift),
         .testTarget(name: "RingAppTests", dependencies: ["RingApp"], swiftSettings: swift),
-        .testTarget(name: "RingPrivateTests", dependencies: ["RingPrivate"], swiftSettings: swift),
+        .testTarget(name: "RingPrivateTests", dependencies: ["RingPrivate", "RingAX"], swiftSettings: swift),
         .testTarget(name: "RingAXTests", dependencies: ["RingAX", "AXTestHost"], swiftSettings: swift),
         .testTarget(name: "RingInputTests", dependencies: ["RingInput"], swiftSettings: swift),
         .testTarget(name: "RingInputLiveTests", dependencies: ["RingInput"], swiftSettings: swift),

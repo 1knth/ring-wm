@@ -184,10 +184,9 @@ public extension Con {
         return result
     }
 
-    /// i3's orientation of a container: horizontal for splith and tabbed, vertical for splitv and stacked.
     var orientation: Orientation? {
         switch layout {
-        case .splith, .tabbed: .horizontal
+        case .splith, .tabbed, .accordion: .horizontal
         case .splitv, .stacked: .vertical
         case .output: nil
         }

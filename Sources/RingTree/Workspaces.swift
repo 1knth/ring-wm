@@ -13,6 +13,50 @@ public extension Tree {
         return number
     }
 
+    internal static func monitorPrefixParts(_ name: String) -> (index: Int, remainder: Substring)? {
+        let digits = name.prefix { $0.isASCII && $0.isNumber }
+        guard !digits.isEmpty, let index = Int(digits), index >= 2 else { return nil }
+        let afterDigits = name[digits.endIndex...]
+        guard afterDigits.first == ":" else { return nil }
+        let remainder = afterDigits.dropFirst()
+        guard let first = remainder.first, first.isASCII && first.isNumber else { return nil }
+        return (index, remainder)
+    }
+
+    static func hasMonitorPrefix(_ name: String) -> Bool {
+        monitorPrefixParts(name) != nil
+    }
+
+    static func monitorPrefixIndex(_ name: String) -> Int? {
+        monitorPrefixParts(name)?.index
+    }
+
+    func scopedWorkspaceName(number: Int, on output: Con) -> String {
+        guard let index = monitorIndex(of: output), index > 1 else { return "\(number)" }
+        return "\(index):\(number)"
+    }
+
+    internal func scopedWorkspaceName(text: String, on output: Con?) -> String {
+        guard let output, let index = monitorIndex(of: output), index > 1,
+              !Self.hasMonitorPrefix(text), Self.workspaceNumber(ofName: text) != -1 else {
+            return text
+        }
+        return "\(index):\(text)"
+    }
+
+    internal func effectiveWorkspaceNumber(ofName name: String) -> Int {
+        if settings.workspaceScope == .output, let parts = Self.monitorPrefixParts(name) {
+            return Self.workspaceNumber(ofName: String(parts.remainder))
+        }
+        return Self.workspaceNumber(ofName: name)
+    }
+
+    internal func ownerOutput(forPrefixedName name: String) -> Con? {
+        guard let index = Self.monitorPrefixIndex(name) else { return nil }
+        let ordered = orderedOutputs
+        return index <= ordered.count ? ordered[index - 1] : nil
+    }
+
     /// i3 keeps names starting with two underscores for itself (`strncasecmp(name, "__", 2)`).
     internal static func isInternalWorkspaceName(_ name: String) -> Bool { name.hasPrefix("__") }
 
@@ -42,15 +86,22 @@ public extension Tree {
         return byNumber
     }
 
-    /// The workspace with this name, made if it does not exist: on the output it is assigned to, else on
-    /// `output`, else on the focused output. i3's `workspace_get`. Nil for a name that is kept for the
-    /// internal workspaces: one of those on a display would count as internal and never be closed or shown.
     @discardableResult
     func workspace(named name: String, on output: Con? = nil) -> Con? {
         if let existing = existingWorkspace(named: name) { return existing }
         guard !Self.isInternalWorkspaceName(name) else { return nil }
-        let number = Self.workspaceNumber(ofName: name)
-        guard let home = assignedOutput(forWorkspace: name, number: number) ?? output ?? focusedOutput ?? outputs.first,
+        let number = effectiveWorkspaceNumber(ofName: name)
+        let prefixed = settings.workspaceScope == .output && Self.hasMonitorPrefix(name)
+        let assignmentNumber = prefixed ? -1 : number
+        var scopedOutput: Con?
+        if settings.workspaceScope == .output, output == nil {
+            if prefixed {
+                scopedOutput = ownerOutput(forPrefixedName: name)
+            } else if number != -1 {
+                scopedOutput = orderedOutputs.first
+            }
+        }
+        guard let home = assignedOutput(forWorkspace: name, number: assignmentNumber) ?? output ?? scopedOutput ?? focusedOutput ?? outputs.first,
               !home.isInternal else { return nil }
         let workspace = makeCon(.workspace, layout: .splith)
         workspace.name = name
@@ -135,30 +186,44 @@ public extension Tree {
     @discardableResult
     func createWorkspace(on output: Con) -> Con {
         var name: String?
-        for candidate in settings.bindingWorkspaceNames {
-            guard existingWorkspace(named: candidate) == nil else { continue }
-            let number = Self.workspaceNumber(ofName: candidate)
-            if let assigned = assignedOutput(forWorkspace: candidate, number: number), assigned !== output { continue }
-            // A number already in use belongs to that workspace, whatever its full name.
-            if number != -1, existingWorkspace(number: number) != nil { continue }
-            name = candidate
-            break
-        }
-        if name == nil {
+        if settings.workspaceScope == .output {
             var number = 1
             while true {
-                let candidate = String(number)
-                let assigned = assignedOutput(forWorkspace: candidate, number: number)
-                if existingWorkspace(number: number) == nil, assigned == nil || assigned === output {
+                let candidate = scopedWorkspaceName(number: number, on: output)
+                let assignmentNumber = Self.hasMonitorPrefix(candidate) ? -1 : number
+                let assigned = assignedOutput(forWorkspace: candidate, number: assignmentNumber)
+                if existingWorkspace(named: candidate) == nil, assigned == nil || assigned === output {
                     name = candidate
                     break
                 }
                 number += 1
             }
+        } else {
+            for candidate in settings.bindingWorkspaceNames {
+                guard existingWorkspace(named: candidate) == nil else { continue }
+                let number = Self.workspaceNumber(ofName: candidate)
+                if let assigned = assignedOutput(forWorkspace: candidate, number: number), assigned !== output { continue }
+                // A number already in use belongs to that workspace, whatever its full name.
+                if number != -1, existingWorkspace(number: number) != nil { continue }
+                name = candidate
+                break
+            }
+            if name == nil {
+                var number = 1
+                while true {
+                    let candidate = String(number)
+                    let assigned = assignedOutput(forWorkspace: candidate, number: number)
+                    if existingWorkspace(number: number) == nil, assigned == nil || assigned === output {
+                        name = candidate
+                        break
+                    }
+                    number += 1
+                }
+            }
         }
         let workspace = makeCon(.workspace, layout: .splith)
         workspace.name = name ?? "1"
-        workspace.num = Self.workspaceNumber(ofName: workspace.name)
+        workspace.num = effectiveWorkspaceNumber(ofName: workspace.name)
         workspace.workspaceLayout = settings.workspaceLayout
         attach(workspace, to: output, ignoreFocus: false)
         applyDefaultOrientation(workspace)

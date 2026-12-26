@@ -39,12 +39,8 @@ private func threeWindows(config: String = plain) -> (Harness, a: UInt32, b: UIn
     let (h, a, b, c) = threeWindows()
     #expect(h.run("layout tabbed"))
     #expect(h.dump == "A{>1:H[T[a b c*]]}")
-    // One window on screen below a row of tabs; the others are on the hidden Space.
     #expect(h.desktop.onScreen() == [c])
-    #expect(h.overlays.titleBars.count == 1)
-    #expect(h.overlays.titleBars[0].tabs.map(\.title) == ["a", "b", "c"])
-    let bar = h.overlays.titleBars[0].rect
-    #expect(h.desktop.frame(of: c) == rect(0, bar.height, 1440, 900 - bar.height))
+    #expect(h.desktop.frame(of: c) == rect(0, 0, 1440, 900))
     #expect(h.run("focus left"))
     h.wait(0.5)
     #expect(h.desktop.onScreen() == [b])
@@ -64,7 +60,7 @@ private func threeWindows(config: String = plain) -> (Harness, a: UInt32, b: UIn
     let (h, a, b, c) = threeWindows()
     #expect(h.run("move container to workspace number 3"))
     #expect(h.dump == "A{>1:H[a* b] 3:H[c]}")
-    #expect(h.desktop.space(of: c) == h.stage("3") && h.stage("3") != h.stage("1"))
+    #expect(h.desktop.space(of: c) == h.backstage() && h.backstage() != h.home())
     #expect(h.desktop.onScreen().sorted() == [a, b].sorted())
     #expect(h.run("workspace number 3"))
     h.wait(0.5)
@@ -227,7 +223,7 @@ private func threeWindows(config: String = plain) -> (Harness, a: UInt32, b: UIn
     let s = h.desktop.open(slack, "general")
     h.wait(0.5)
     #expect(h.con(s).workspace?.name == "4")
-    #expect(h.desktop.space(of: s) == h.stage("4"))
+    #expect(h.desktop.space(of: s) == h.backstage())
     #expect(!h.desktop.onScreen().contains(s))
     #expect(h.tree.focusedWorkspace?.name == "1")
 
@@ -264,16 +260,15 @@ private func threeWindows(config: String = plain) -> (Harness, a: UInt32, b: UIn
     #expect(h.desktop.keyWindow == b)
     #expect(h.run("move left"))
     #expect(h.dump == "L{>1:H[a b*]} R{>2:H[]}")
-    #expect(h.desktop.space(of: b) == h.stage("1") && h.desktop.space(of: a) == h.stage("1"))
+    #expect(h.desktop.space(of: b) == h.home("L") && h.desktop.space(of: a) == h.home("L"))
     #expect(h.desktop.frame(of: b) == rect(500, 0, 500, 800))
     // Each display has Spaces of its own.
     #expect(h.backstage("L") != nil && h.backstage("R") != nil && h.backstage("L") != h.backstage("R"))
-    #expect(h.stage("1").flatMap { h.desktop.displayIndex(ofSpace: $0) } == 0)
-    #expect(h.stage("2").flatMap { h.desktop.displayIndex(ofSpace: $0) } == 1)
+    #expect(h.backstage("L").flatMap { h.desktop.displayIndex(ofSpace: $0) } == 0)
+    #expect(h.backstage("R").flatMap { h.desktop.displayIndex(ofSpace: $0) } == 1)
     #expect(h.run("move workspace to output right"))
     #expect(h.tree.output(named: "R")?.nodes.map(\.name).contains("1") == true)
-    // The workspace is on the other display now, and so is its Space.
-    #expect(h.stage("1").flatMap { h.desktop.displayIndex(ofSpace: $0) } == 1)
-    #expect(h.desktop.space(of: a) == h.stage("1") && h.desktop.space(of: b) == h.stage("1"))
+    #expect(h.home("R").flatMap { h.desktop.displayIndex(ofSpace: $0) } == 1)
+    #expect(h.desktop.space(of: a) == h.home("R") && h.desktop.space(of: b) == h.home("R"))
     h.expectSound()
 }

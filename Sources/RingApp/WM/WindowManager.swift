@@ -23,12 +23,18 @@ struct RestoredDesktop {
     var parked: [UInt32: Parked] = [:]
     var hints: [UInt32: PlacementHint] = [:]
     var agents: [Int32: TimeInterval] = [:]
+    var hiddenPIDs: Set<Int32> = []
 }
 
 /// What the window manager asks WindowServer for.
 enum ServerRead: String {
     case spaces = "the displays' Spaces"
     case windows = "the windows"
+}
+
+struct UnhideGrace {
+    var earliestClear: TimeInterval
+    var deadline: TimeInterval
 }
 
 final class WindowManager {
@@ -87,15 +93,20 @@ final class WindowManager {
     var dockStages: Set<String> = []
     /// The Space every managed window belongs on, as of the last commit.
     var wantedSpaces: [UInt32: UInt64] = [:]
-    /// Where each of ring's own border and title bar windows is. See `placeOverlays`.
+    static let unhideGraceMin: TimeInterval = 0.15
+    static let unhideGraceMax: TimeInterval = 2.0
+    var cornerParked: Set<UInt32> = []
+    var ringHiddenPIDs: Set<Int32> = []
+    var unhidingPIDs: [Int32: UnhideGrace] = [:]
+    var deferredHidePIDs: Set<Int32> = []
     var overlayPlaces: [UInt32: OverlayPlace] = [:]
-    /// The look that follows a border being put up or moved, and how many of them came one after the other
-    /// without every border being found in place.
     var overlayCheck: ScheduledWork?
     var overlayChecks = 0
-    /// The stacking order each workspace's borders and title bars were last put in, by workspace.
     var drawnStacking: [ConID: [UInt32]] = [:]
     var ledger = FrameLedger()
+    var windowMinSizes: [UInt32: CGSize] = [:]
+    var trailingReasserts: [UInt32: ScheduledWork] = [:]
+    var trailingRejected: [UInt32: CGRect] = [:]
     var tabs = TabTracker()
     /// The containers of suspended windows (minimized, or their app hidden), kept whole outside the tree
     /// until the window is back. By window.
@@ -119,6 +130,22 @@ final class WindowManager {
     var announcedFocus: ConID?
 
     var isRunning = false
+    var isPausedForPermission = false {
+        didSet {
+            guard isRunning, oldValue != isPausedForPermission else { return }
+            updateOverlayVisibility()
+            if isPausedForPermission {
+                focusGeneration += 1
+                focusRecheck?.cancel()
+                focusRecheck = nil
+                inFlightFocusPID = nil
+                deferredHidePIDs.removeAll()
+                unhideRingHiddenPIDs()
+            } else {
+                resumeAfterPermission()
+            }
+        }
+    }
     /// Until the windows that were open when ring started are in the tree.
     var isStartingUp = false
     /// Windows found at startup, waiting to enter the tree together.
@@ -159,6 +186,7 @@ final class WindowManager {
     /// Focus has to be applied by the next commit whatever was applied before.
     var mustApplyFocus = false
     var unraisedFocus: UInt32?
+    var raisedAbove: (window: UInt32, peers: Set<UInt32>)?
     /// The next thing macOS is seen to have focused becomes the tree's focus: after startup, the window the
     /// user was working in.
     var adoptsNextFocus = false
@@ -227,21 +255,23 @@ final class WindowManager {
             parked = restored.parked
             suspendHints = restored.hints
             agents = restored.agents.mapValues { AgentApp(startedAt: $0) }
+            let treePIDs = Set(tree.allCons.compactMap { $0.window?.pid })
+            ringHiddenPIDs = restored.hiddenPIDs.filter { treePIDs.contains($0) && processStart($0) != nil }
         }
         server.onEvent = { [weak self] event in self?.handle(event) }
         apps.onEvent = { [weak self] event in self?.handle(event) }
         input.onAction = { [weak self] action in self?.handle(action) }
         input.areaAt = { [weak self] point in self?.area(at: point) }
         input.claimsDrag = { [weak self] kind, point in self?.claimsDrag(kind, at: point) ?? false }
-        overlays.onTitleBar = { [weak self] event in self?.handle(event) }
         bindingProblems = input.load(config)
         input.reportsPointerMoves = config.focusFollowsMouse
         isMissionControlActive = server.isMissionControlShowing
+        updateOverlayVisibility()
 
         syncOutputs()
         refreshSpaces()
         if restored == nil {
-            stages.adoptLeftovers(displaySpaces)
+            if usesSpaces { stages.adoptLeftovers(displaySpaces) }
             stages.dockStartedAt = server.dockPID().flatMap(processStart)
             planImport()
         }
@@ -256,7 +286,7 @@ final class WindowManager {
     /// has listed the windows there is nothing to start with, and what starts later is not an import.
     private func startupTimedOut() {
         guard isRunning, isStartingUp else { return }
-        if unread.contains(.windows) {
+        if isPausedForPermission || unread.contains(.windows) {
             startupDeadline = scheduler.after(1) { [weak self] in self?.startupTimedOut() }
             return
         }
@@ -268,6 +298,11 @@ final class WindowManager {
     func stop() {
         guard isRunning else { return }
         isRunning = false
+        unhideRingHiddenPIDs()
+        unhidingPIDs.removeAll()
+        deferredHidePIDs.removeAll()
+        cornerParked.removeAll()
+        raisedAbove = nil
         startupDeadline?.cancel()
         tabDeadline?.cancel()
         verification?.cancel()
@@ -277,15 +312,18 @@ final class WindowManager {
         tidying?.cancel()
         retry?.cancel()
         missionControlCheck?.cancel()
+        for work in trailingReasserts.values { work.cancel() }
+        trailingReasserts.removeAll()
+        trailingRejected.removeAll()
+        windowMinSizes.removeAll()
         for (pid, app) in agents where app.assignedSpace != nil {
             server.assign(pid, toSpace: 0)
             agents[pid]?.assignedSpace = nil
         }
-        overlays.show(borders: [], titleBars: [], font: theme.font, fontSize: theme.fontSize, restack: false)
+        overlays.show(borders: [], restack: false)
         server.onEvent = nil
         apps.onEvent = nil
         input.onAction = nil
-        overlays.onTitleBar = nil
     }
 
     // MARK: Scheduling
@@ -319,9 +357,8 @@ final class WindowManager {
     /// whose arrival is the hint.
     static let missionControlLooks = 4
 
-    /// Reads whether Mission Control is up. Nothing is arranged while it is, so this is read like the rest of
-    /// the desktop, after a hint and with the heartbeat, and never taken from an event: a closing nobody
-    /// announced would leave ring doing nothing for good. One reading can be wrong while Mission Control
+    /// Reads whether Mission Control is up. Nothing is arranged while it is, so this is never taken from an
+    /// event: a closing nobody announced would leave ring doing nothing for good. One reading can be wrong while Mission Control
     /// opens or closes, so a change counts when two readings a moment apart agree.
     func checkMissionControl(looks: Int = 0, confirming: Bool = false) {
         missionControlCheck?.cancel()
@@ -332,6 +369,8 @@ final class WindowManager {
             // No change yet. After a hint there may be one on its way.
             if looks > 0 {
                 missionControlCheck = scheduler.after(0.1) { [weak self] in self?.checkMissionControl(looks: looks - 1) }
+            } else if showing {
+                watchForMissionControlClosing()
             }
             return
         }
@@ -342,14 +381,24 @@ final class WindowManager {
             return
         }
         isMissionControlActive = showing
-        overlays.setHidden(showing)
-        if !showing {
+        updateOverlayVisibility()
+        if showing {
+            watchForMissionControlClosing()
+        } else {
             // What comes back on screen comes back on the current Space.
             forgetStageState()
             scheduleSync()
             scheduleCommit()
             scheduleFocusCheck()
         }
+    }
+
+    private func watchForMissionControlClosing() {
+        missionControlCheck = scheduler.after(0.25) { [weak self] in self?.checkMissionControl() }
+    }
+
+    private func updateOverlayVisibility() {
+        overlays.setHidden(isPausedForPermission || isMissionControlActive)
     }
 
     /// Notes whether WindowServer answered a question. No answer says nothing about what was asked: whoever
@@ -422,21 +471,79 @@ final class WindowManager {
         case .spacesChanged:
             handleSpacesChanged()
         case .frontAppChanged:
-            scheduleFocusCheck(appLevel: true)
+            appActivated(server.frontPID())
         case .missionControlChanged:
             checkMissionControl(looks: Self.missionControlLooks)
         }
     }
 
+    func beginUnhide(_ pid: Int32, at now: TimeInterval) {
+        unhidingPIDs[pid] = UnhideGrace(
+            earliestClear: now + Self.unhideGraceMin,
+            deadline: now + Self.unhideGraceMax
+        )
+        apps.setHidden(false, for: pid)
+    }
+
+    func isUnhiding(_ pid: Int32, at now: TimeInterval) -> Bool {
+        unhidingPIDs[pid].map { now < $0.deadline } ?? false
+    }
+
+    func unhideRingHiddenPIDs() {
+        let hidden = ringHiddenPIDs.sorted()
+        ringHiddenPIDs.removeAll()
+        let now = scheduler.now
+        for pid in hidden {
+            beginUnhide(pid, at: now)
+        }
+    }
+
+    func appActivated(_ pid: Int32) {
+        if server.frontPID() == pid, ringHiddenPIDs.remove(pid) != nil {
+            beginUnhide(pid, at: scheduler.now)
+            scheduleFocusCheck()
+        } else {
+            scheduleFocusCheck(appLevel: true)
+        }
+    }
+
+    func appUnhidden(_ pid: Int32) {
+        if ringHiddenPIDs.remove(pid) != nil {
+            beginUnhide(pid, at: scheduler.now)
+            if server.frontPID() == pid {
+                scheduleFocusCheck()
+            } else {
+                scheduleCommit()
+            }
+        }
+        if let render = lastRender {
+            var needsCommit = false
+            if let focused = render.focusedWindow, records[focused]?.pid == pid {
+                mustApplyFocus = true
+                needsCommit = true
+            }
+            if noteVisiblePIDUnhidden(pid, in: render) { needsCommit = true }
+            if needsCommit { scheduleCommit() }
+        }
+        scheduleSync()
+    }
+
     private func handle(_ event: AppEvent) {
         switch event {
         case .focusChanged(let pid, let window, let appLevel):
-            if let window, window != 0, isRunning, !isStartingUp, !isMissionControlActive,
+            if server.frontPID() == pid, ringHiddenPIDs.remove(pid) != nil {
+                beginUnhide(pid, at: scheduler.now)
+            }
+            if let window, window != 0, isRunning, !isPausedForPermission, !isStartingUp, !isMissionControlActive,
                server.frontPID() == pid {
                 observedFocusFromEvent(front: pid, window: window)
             } else {
                 scheduleFocusCheck(appLevel: appLevel)
             }
+        case .appActivated(let pid):
+            appActivated(pid)
+        case .appUnhidden(let pid):
+            appUnhidden(pid)
         case .windowsChanged:
             scheduleSync()
         case .frameChanged(let window):
@@ -578,6 +685,26 @@ final class WindowManager {
     /// itself (left over from an earlier run whose tree is gone) come after the others.
     private func planImport() {
         importWorkspaces = [:]
+        if tree.settings.workspaceScope == .output {
+            for display in displaySpaces {
+                let output = tree.outputs.first { $0.output.map { spaceKeys[$0.uuid] == display.display } ?? false }
+                var number = 0
+                var leftovers: [UInt64] = []
+                for space in display.spaces where space.kind == .user {
+                    if stages.created.contains(space.id) {
+                        leftovers.append(space.id)
+                    } else {
+                        number += 1
+                        importWorkspaces[space.id] = output.map { tree.scopedWorkspaceName(number: number, on: $0) } ?? String(number)
+                    }
+                }
+                for space in leftovers {
+                    number += 1
+                    importWorkspaces[space] = output.map { tree.scopedWorkspaceName(number: number, on: $0) } ?? String(number)
+                }
+            }
+            return
+        }
         var number = 0
         var leftovers: [UInt64] = []
         for display in displaySpaces {

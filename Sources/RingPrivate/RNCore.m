@@ -278,10 +278,15 @@ RNCapabilities rn_capabilities(void)
             && f->SLSWindowIteratorGetTags && f->SLSWindowIteratorGetAttributes && f->SLSWindowIteratorGetLevel
             && f->SLSGetWindowBounds && f->SLSWindowIsOrderedIn && f->SLSGetWindowOwner && f->SLSConnectionGetPID
             && f->SLSCopySpacesForWindows;
-        resolved.bridgedMove = rn_async_dispatcher() && rn_move_operation_class();
-        resolved.spaceCreate = rn_sync_dispatcher() && rn_create_operation_class();
-        resolved.spaceDestroy = rn_destroy_operation_class() != Nil;
-        resolved.stages = resolved.spaces && rn_transform_operation_class() && rn_show_operation_class()
+        CFStringRef *targetKey = (CFStringRef *)dlsym(RTLD_DEFAULT, "kAXTrustedCheckOptionTargetBundleIdentifier");
+        CFStringRef *allAppsTarget = (CFStringRef *)dlsym(RTLD_DEFAULT, "kAXTrustedCheckTargetAllApplications");
+        bool isMacOS27_3OrLater = targetKey && *targetKey && allAppsTarget && *allAppsTarget;
+        bool bridgeAcceptsOperations = !isMacOS27_3OrLater;
+        resolved.bridgedMove = bridgeAcceptsOperations && rn_async_dispatcher() && rn_move_operation_class();
+        resolved.spaceCreate = bridgeAcceptsOperations && rn_sync_dispatcher() && rn_create_operation_class();
+        resolved.spaceDestroy = bridgeAcceptsOperations && rn_destroy_operation_class();
+        resolved.stages = bridgeAcceptsOperations && resolved.spaces
+            && rn_transform_operation_class() && rn_show_operation_class()
             && rn_hide_operation_class() && rn_set_current_operation_class() && rn_set_front_operation_class()
             && f->GetProcessForPID;
         resolved.notifyProcs = f->SLSRegisterNotifyProc && f->SLSRequestNotificationsForWindows;

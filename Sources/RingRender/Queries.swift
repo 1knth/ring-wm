@@ -19,11 +19,15 @@ func isStackedOrTabbed(_ con: Con) -> Bool {
     return layout == .stacked || layout == .tabbed
 }
 
-/// i3's `con_inside_stacked_or_tabbed`: whether any ancestor is a tabbed or stacked container.
-func isInsideStackedOrTabbed(_ con: Con) -> Bool {
+func isGroupedLayout(_ con: Con) -> Bool {
+    let layout = arrangement(of: con)
+    return layout == .stacked || layout == .tabbed || layout == .accordion
+}
+
+func isInsideGroupedLayout(_ con: Con) -> Bool {
     var ancestor = con.parent
     while let current = ancestor {
-        if isStackedOrTabbed(current) { return true }
+        if isGroupedLayout(current) { return true }
         ancestor = current.parent
     }
     return false
@@ -91,14 +95,38 @@ func focusedTilingChild(of con: Con) -> Con? {
     return nodes.first
 }
 
-/// i3's `con_num_visible_children`: the tiling leaves below `con` that no tabbed or stacked ancestor hides.
-/// Floating containers do not count.
-func visibleLeafCount(in con: Con) -> Int {
-    let shown = isStackedOrTabbed(con) ? focusedTilingChild(of: con) : nil
+func focusedTilingChildIndex(of con: Con) -> Int {
+    guard let focused = focusedTilingChild(of: con),
+          let index = con.nodes.firstIndex(where: { $0 === focused }) else { return 0 }
+    return index
+}
+
+func visibleLeafCount(in con: Con, accordionPadding: Int = 0) -> Int {
+    let layout = arrangement(of: con)
+    if layout == .stacked || layout == .tabbed {
+        guard let shown = focusedTilingChild(of: con) else { return 0 }
+        return shown.nodes.isEmpty ? 1 : visibleLeafCount(in: shown, accordionPadding: accordionPadding)
+    }
+    if layout == .accordion {
+        let nodes = con.nodes
+        guard !nodes.isEmpty else { return 0 }
+        let focusedIndex = focusedTilingChildIndex(of: con)
+        if nodes.count >= 2 && accordionPadding > 0 {
+            let low = max(0, focusedIndex - 1)
+            let high = min(nodes.count - 1, focusedIndex + 1)
+            var count = 0
+            for index in low...high {
+                let child = nodes[index]
+                count += child.nodes.isEmpty ? 1 : visibleLeafCount(in: child, accordionPadding: accordionPadding)
+            }
+            return count
+        }
+        let child = nodes[focusedIndex]
+        return child.nodes.isEmpty ? 1 : visibleLeafCount(in: child, accordionPadding: accordionPadding)
+    }
     var count = 0
     for child in con.nodes {
-        if let shown, child !== shown { continue }
-        count += child.nodes.isEmpty ? 1 : visibleLeafCount(in: child)
+        count += child.nodes.isEmpty ? 1 : visibleLeafCount(in: child, accordionPadding: accordionPadding)
     }
     return count
 }
@@ -196,10 +224,9 @@ func hasOuterGaps(_ gaps: Gaps) -> Bool {
 /// so its rect only ever loses the outer gaps.
 func shouldInset(_ con: Con) -> Bool {
     guard let parent = con.parent, !con.isInsideFloating else { return false }
-    guard con.nodes.isEmpty || isStackedOrTabbed(con) else { return false }
-    // A tabbed or stacked workspace's children are inset together by the layout pass instead.
-    if parent.kind == .workspace { return !isStackedOrTabbed(parent) }
-    return parent.kind == .con && arrangement(of: parent).isSplit && !isInsideStackedOrTabbed(con)
+    guard con.nodes.isEmpty || isGroupedLayout(con) else { return false }
+    if parent.kind == .workspace { return !isGroupedLayout(parent) }
+    return parent.kind == .con && arrangement(of: parent).isSplit && !isInsideGroupedLayout(con)
 }
 
 /// i3's `gaps_has_adjacent_container`: whether a tiling container lies beside `con` in `direction`, found
@@ -232,32 +259,11 @@ func hasAdjacentContainer(_ con: Con, _ direction: Direction, fullscreen: Con?) 
     return isStrictDescendant(con, of: fullscreen) && isStrictDescendant(second, of: fullscreen)
 }
 
-/// i3's `con_border_style` for a container that is not fullscreen: inside a tabbed or stacked container
-/// every child has a title and therefore a `normal` border, whatever its own style.
-///
-/// i3 makes one exception that ring does not: it hides the title of an only child whose style is `pixel`
-/// or `none`. ring always draws a tabbed or stacked container's titles, unless `tab_bars` is off: then
-/// the child's title is not drawn and the border takes its place along the top, so every child of a tabbed
-/// or stacked container is drawn as `pixel`, at its own width.
-func effectiveBorderStyle(of con: Con, settings: TreeSettings) -> BorderStyle {
-    if let parent = con.parent, isStackedOrTabbed(parent) { return settings.tabBars ? .normal : .pixel }
-    return con.borderStyle
-}
-
 /// The border width a container is drawn with: its own, or for -1 the configured default for a floating
 /// or a tiling container (i3's `current_border_width` and `default_(floating_)border_width`).
 func resolvedBorderWidth(of con: Con, settings: TreeSettings) -> Int {
     if con.borderWidth >= 0 { return con.borderWidth }
     return max(con.isInsideFloating ? settings.defaultFloatingBorderWidth : settings.defaultBorderWidth, 0)
-}
-
-/// i3's `con_draw_decoration_into_frame`: a window whose title bar is part of its own rect, because it has
-/// a `normal` border and sits in a split container (or floats) rather than in a tabbed or stacked one, and
-/// is not fullscreen.
-func drawsOwnTitleBar(_ con: Con) -> Bool {
-    guard con.window != nil, con.nodes.isEmpty, con.fullscreenMode == .none else { return false }
-    if let parent = con.parent, isStackedOrTabbed(parent) { return false }
-    return con.borderStyle == .normal
 }
 
 /// A container's urgency as i3 shows it in decorations and IPC. A window carries its own flag. A split

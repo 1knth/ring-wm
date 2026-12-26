@@ -82,11 +82,10 @@ import Testing
 
     #expect(a.rect == rect(10, 10, 485, 580))
     #expect(tabs.rect == rect(505, 10, 485, 580))
-    #expect(b.decoRect == rect(505, 10, 242, 22))
-    #expect(b.rect == rect(505, 32, 485, 558))
-    // Nothing inside a tabbed container is inset again.
-    #expect(c.rect == rect(505, 32, 242, 558))
-    #expect(d.rect == rect(747, 32, 243, 558))
+    #expect(b.decoRect == .zero)
+    #expect(b.rect == rect(505, 10, 485, 580))
+    #expect(c.rect == rect(505, 10, 242, 580))
+    #expect(d.rect == rect(747, 10, 243, 580))
 }
 
 @Test func workspaceGapsComeFromItsNameOrElseItsNumber() {
@@ -152,7 +151,7 @@ import Testing
     #expect(a.rect == rect(0, 0, 1000, 600))
     // A tabbed container alone on its workspace counts as a single container.
     #expect(tabs.rect == rect(0, 0, 1000, 600))
-    #expect(b.rect == rect(0, 22, 1000, 578))
+    #expect(b.rect == rect(0, 0, 1000, 600))
     #expect(pair.rect == rect(20, 20, 960, 560))
     #expect(d.rect == rect(30, 30, 465, 540))
 }

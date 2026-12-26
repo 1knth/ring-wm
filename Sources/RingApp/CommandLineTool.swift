@@ -12,6 +12,9 @@ public enum CommandLineTool {
         ring msg [-t <type>] [-q] [-m] [-r] [-s <socket>] [<message>]
         \(Listing.usage)
         ring doctor [-c <config>]    check the config, permissions and what this macOS provides
+        ring update [--check]        check for a newer GitHub release, or download and install it
+        ring skill [show|install|uninstall] [--dir <path>]
+                                     show, install, or remove the Ring agent skill
         ring -C [-c <config>]        check a config file
         ring --get-socketpath
         ring --version
@@ -23,6 +26,7 @@ public enum CommandLineTool {
         var configPath: String?
         var check = false
         var replace = false
+        var noAutostart = false
 
         // Options that go with starting ring or checking a config.
         while let first = arguments.first {
@@ -39,7 +43,7 @@ public enum CommandLineTool {
                 replace = true
                 arguments.removeFirst()
             } else if first == "-a" {
-                // i3's "no autostart"; accepted, ring's exec lines are few.
+                noAutostart = true
                 arguments.removeFirst()
             } else {
                 break
@@ -48,7 +52,7 @@ public enum CommandLineTool {
         if check { return checkConfig(configPath) }
 
         guard let verb = arguments.first else {
-            Ring.launch(configPath: configPath, replace: replace)
+            Ring.launch(configPath: configPath, replace: replace, noAutostart: noAutostart)
         }
         let rest = Array(arguments.dropFirst())
         switch verb {
@@ -65,6 +69,10 @@ public enum CommandLineTool {
             return Watchdog.run(arguments: rest)
         case "doctor":
             return Doctor.run(configPath: configPath ?? optionValue("-c", in: rest))
+        case "update":
+            return Updater.runCLI(arguments: rest)
+        case "skill":
+            return AgentSkill.runCLI(arguments: rest)
         case "msg":
             return MsgCommand.run(arguments: rest, version: Ring.version)
         case "list-workspaces", "list-windows", "list-outputs":
@@ -123,7 +131,12 @@ public enum CommandLineTool {
                 // The workspaces the config names, read from the file the running ring loaded.
                 let version = try json(.getVersion) as? [String: Any] ?? [:]
                 let configPath = version["loaded_config_file_name"] as? String ?? ""
-                let configured = configPath.isEmpty ? [] : ConfigLoader.mentionedWorkspaces(ConfigParser.parseFile(at: configPath).config)
+                let configured: [String]
+                if !configPath.isEmpty, let text = try? String(contentsOfFile: configPath, encoding: .utf8) {
+                    configured = ConfigLoader.mentionedWorkspaces(ConfigLoader.parse(text, path: configPath).config)
+                } else {
+                    configured = []
+                }
                 text = try Listing.workspaces(arguments: arguments, workspaces: workspaces, tree: tree, configured: configured)
             case "list-windows":
                 text = try Listing.windows(arguments: arguments, tree: try json(.getTree) as? [String: Any] ?? [:])

@@ -561,6 +561,29 @@ private func bind(_ keyCode: CGKeyCode, _ modifiers: Modifiers = mod, _ flags: K
         manual.runQueue()
         #expect(recorder.take().suffix(2) == [.dragMoved(.left, location: p3), .dragEnded(.left, location: p3)])
     }
+
+    @Test func deniedReenableStopsAndClearsHeldInput() {
+        let tap = makeTap(manual, recorder)
+        tap.dragModifier = mod
+        tap.shouldBeginDrag = { _, _ in true }
+        tap.shouldReenable = { false }
+        tap.setBindings(BindingSet(keys: [bind(Code.l, id: 1)]))
+        tap.press(Code.l, cmd)
+        tap.feed(Synth.mouse(.leftMouseDown, at: p1, flags: cmd))
+        tap.feed(Synth.mouse(.leftMouseDragged, at: p2, flags: cmd))
+        manual.runQueue()
+        recorder.events.removeAll()
+        manual.keysDown = [Code.l]
+        manual.buttonsDown = [MouseButton.left]
+
+        let disabled = CGEvent(source: nil)!
+        #expect(tap.tap.handle(.tapDisabledByUserInput, disabled)?.takeUnretainedValue() === disabled)
+        #expect(tap.swallowedKeys.isEmpty)
+        #expect(tap.swallowedButtons.isEmpty)
+        #expect(tap.activeDrag == nil)
+        manual.runQueue()
+        #expect(recorder.take() == [.dragEnded(.left, location: p2)])
+    }
 }
 
 @Suite struct DecodedEventTests {
@@ -721,5 +744,20 @@ private func bind(_ keyCode: CGKeyCode, _ modifiers: Modifiers = mod, _ flags: K
         // A disabled notice is passed on and shown to the handler, whatever it answers.
         #expect(active.handle(.tapDisabledByTimeout, event)?.takeUnretainedValue() === event)
         #expect(seen == [.keyDown, .tapDisabledByTimeout])
+    }
+
+    @Test func deniedReenableCallsOnStoppedInsteadOfHandler() {
+        let event = Synth.key(Code.l, down: true)
+        var handlerCalled = false
+        var stopped = false
+        let tap = EventTap(mode: .active, events: [.keyDown]) { _, _ in
+            handlerCalled = true
+            return true
+        }
+        tap.shouldReenable = { false }
+        tap.onStopped = { stopped = true }
+        #expect(tap.handle(.tapDisabledByUserInput, event)?.takeUnretainedValue() === event)
+        #expect(!handlerCalled)
+        #expect(stopped)
     }
 }

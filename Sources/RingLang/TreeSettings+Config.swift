@@ -11,6 +11,7 @@ extension Config {
         var settings = TreeSettings()
         settings.defaultOrientation = defaultOrientation
         settings.workspaceLayout = workspaceLayout
+        settings.workspaceScope = workspaceScope
         settings.defaultBorderStyle = defaultBorder.style
         settings.defaultBorderWidth = defaultBorder.width
         settings.defaultFloatingBorderStyle = defaultFloatingBorder.style
@@ -33,6 +34,7 @@ extension Config {
         settings.titleBarHeight = Self.titleBarHeight(font: font)
         settings.showMarks = showMarks
         settings.tabBars = tabBars
+        settings.accordionPadding = accordionPadding
         return settings
     }
 

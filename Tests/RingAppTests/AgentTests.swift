@@ -31,7 +31,7 @@ private func expectUndisturbed(_ h: Harness, _ t: UInt32, sourceLocation: Source
     let w = h.desktop.open(pid, "calc", inBackground: true)
     h.wait(0.5)
     #expect(h.con(w).workspace?.name == "agent")
-    #expect(h.desktop.space(of: w) == h.stage("agent"))
+    #expect(h.desktop.space(of: w) == h.backstage())
     expectUndisturbed(h, t)
 
     // The app brings itself to the front while the user is typing elsewhere: that is not the user going there.
@@ -229,14 +229,14 @@ private func popup(_ h: Harness, _ pid: Int32, attachedTo parent: UInt32 = 0) ->
     let (h, t, pid) = agentDesktop()
     let w = h.desktop.open(pid, "calc", inBackground: true)
     h.wait(0.5)
-    #expect(h.desktop.assigned == [pid: h.stage("agent")!])
+    #expect(h.desktop.assigned == [pid: h.backstage()!])
     h.desktop.clearLog()
 
     // The app was told where its windows open, so its popup is at no time on the Space the user sees.
     let p = popup(h, pid)
     #expect(h.desktop.space(of: p) == h.desktop.space(of: w))
     h.wait(0.5)
-    #expect(h.desktop.space(of: p) == h.stage("agent"))
+    #expect(h.desktop.space(of: p) == h.backstage())
     #expect(h.tree.con(window: p) == nil)
     expectUndisturbed(h, t)
 
@@ -245,14 +245,14 @@ private func popup(_ h: Harness, _ pid: Int32, attachedTo parent: UInt32 = 0) ->
     let q = popup(h, pid)
     #expect(h.desktop.onScreen() == [q, t])
     h.settle()
-    #expect(h.desktop.space(of: q) == h.stage("agent"))
+    #expect(h.desktop.space(of: q) == h.backstage())
     #expect(h.tree.con(window: q) == nil)
     expectUndisturbed(h, t)
     // One that is attached to a window is where that window is, and is left to it.
     let attached = popup(h, pid, attachedTo: w)
     h.wait(0.5)
     #expect(h.desktop.onScreen() == [attached, t])
-    #expect(h.desktop.log.filter { $0.hasPrefix("move") } == ["move \(q) > \(h.stage("agent")!)"])
+    #expect(h.desktop.log.filter { $0.hasPrefix("move") } == ["move \(q) > \(h.backstage()!)"])
     #expect(!h.desktop.log.contains { $0.hasPrefix("focus") })
 
     // A popup of the user's own app is none of ring's business.
@@ -329,16 +329,16 @@ private func popup(_ h: Harness, _ pid: Int32, attachedTo parent: UInt32 = 0) ->
     let (h, t, pid) = agentDesktop()
     let w = h.desktop.open(pid, "calc", inBackground: true)
     h.wait(0.5)
-    let agentStage = h.stage("agent")!
+    let agentSpace = h.backstage()!
     let unseen = h.desktop.open(pid, "unseen", inBackground: true) { window in
-        window.space = agentStage
+        window.space = agentSpace
         window.askedAboutByAccessibility = false
     }
     h.wait(2)
     let shown = h.desktop.displays[0].shown
     #expect(!h.desktop.log.contains("move \(unseen) > \(shown)"))
-    #expect(h.desktop.space(of: unseen) == agentStage)
-    #expect(h.desktop.space(of: w) == agentStage)
+    #expect(h.desktop.space(of: unseen) == agentSpace)
+    #expect(h.desktop.space(of: w) == agentSpace)
     expectUndisturbed(h, t)
     h.expectSound()
 }
@@ -382,7 +382,7 @@ private func listed(_ h: Harness, _ window: UInt32) -> (workspace: String?, visi
     let main = h.desktop.open(pid, "main", inBackground: true)
     h.wait(1)
     #expect(h.con(main).workspace?.name == "agent")
-    #expect(Set([main, panel, p].map(h.desktop.space)) == [h.stage("agent")!])
+    #expect(Set([main, panel, p].map(h.desktop.space)) == [h.backstage()!])
     expectUndisturbed(h, t)
     h.expectSound()
 }
@@ -448,7 +448,7 @@ private func listed(_ h: Harness, _ window: UInt32) -> (workspace: String?, visi
     let p = popup(h, pid)
     #expect(h.desktop.onScreen() == [p, t])
     h.wait(6)
-    #expect(h.desktop.space(of: p) == h.stage("agent"))
+    #expect(h.desktop.space(of: p) == h.backstage())
     expectUndisturbed(h, t)
     h.expectSound()
 }
@@ -489,7 +489,7 @@ private func listed(_ h: Harness, _ window: UInt32) -> (workspace: String?, visi
     #expect(next.con(w).workspace?.name == "agent")
     let panel = openUnmanageable(next, pid)
     next.wait(1)
-    #expect(next.desktop.space(of: panel) == next.stage("agent"))
+    #expect(next.desktop.space(of: panel) == next.backstage())
     #expect(next.desktop.onScreen().contains(t))
     next.expectSound()
 }

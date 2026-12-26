@@ -199,6 +199,20 @@ import Testing
     expectSound(tree)
 }
 
+@Test func floatingNormalBorderUsesPixelDecorationWithoutTitleBarHeight() {
+    var settings = TreeSettings()
+    settings.defaultBorderStyle = .normal
+    settings.defaultBorderWidth = 3
+    settings.defaultFloatingBorderStyle = .normal
+    settings.defaultFloatingBorderWidth = 3
+    let tree = oneOutput(settings)
+    open(tree, "a")
+    let b = open(tree, "b", frame: CGRect(x: 100, y: 100, width: 400, height: 300))
+    #expect(tree.floatingEnable(b, automatic: false))
+    #expect(b.floatingWrapper?.rect == CGRect(x: 97, y: 97, width: 406, height: 306))
+    expectSound(tree)
+}
+
 @Test func aWindowThatFloatsByNatureOpensFloatingAndCentredWhenUnplaced() {
     let tree = oneOutput()
     open(tree, "a")

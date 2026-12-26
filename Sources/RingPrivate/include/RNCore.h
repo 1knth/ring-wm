@@ -30,7 +30,7 @@ typedef CF_ENUM(int32_t, RNStatus) {
     RNStatusAppNotResponding = 8,
 };
 
-/// Which private facilities resolved on this macOS. Computed once; `appKitReady` is read live.
+/// Computed once; `appKitReady` is read live.
 typedef struct RNCapabilities {
     /// SLSMainConnectionID returned a connection.
     bool connection;

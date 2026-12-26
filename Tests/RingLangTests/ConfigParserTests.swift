@@ -18,6 +18,7 @@ func parseConfig(_ text: String, files: [String: String] = [:],
     #expect(config.tilingDrag == [.modifier, .titlebar])
     #expect(config.colors.focused.childBorder == Color(hex: "#285577"))
     #expect(config.hideMethod == .auto && !config.startAtLogin)
+    #expect(config.workspaceScope == .global)
 }
 
 @Test func emptyAndCommentOnlyConfigs() {
@@ -54,6 +55,7 @@ func parseConfig(_ text: String, files: [String: String] = [:],
         popup_during_fullscreen leave_fullscreen
         focus_wrapping workspace
         workspace_auto_back_and_forth yes
+        workspace_scope output
         force_display_urgency_hint 750 ms
         focus_on_window_activation urgent
         show_marks no
@@ -92,6 +94,7 @@ func parseConfig(_ text: String, files: [String: String] = [:],
     #expect(config.popupDuringFullscreen == .leaveFullscreen)
     #expect(config.focusWrapping == .workspace)
     #expect(config.workspaceAutoBackAndForth)
+    #expect(config.workspaceScope == .output)
     #expect(config.forceDisplayUrgencyHint == 750)
     #expect(config.focusOnWindowActivation == .urgent)
     #expect(!config.showMarks)
@@ -102,7 +105,7 @@ func parseConfig(_ text: String, files: [String: String] = [:],
     #expect(config.exec.map(\.command) == ["open -a Mail", "echo started"])
     #expect(config.exec.map(\.noStartupID) == [true, false])
     #expect(config.exec.map(\.always) == [false, true])
-    #expect(config.exec[0].location == SourceLocation(file: "/Users/test/.config/ring/config", line: 29))
+    #expect(config.exec[0].location == SourceLocation(file: "/Users/test/.config/ring/config", line: 30))
     #expect(config.colors.background == Color(hex: "#101010"))
     #expect(config.reserved == ["*": Gaps(top: 28), "DELL U2720Q": Gaps(left: 10)])
     #expect(config.eventHooks.map(\.event) == [.workspace, .shutdown])
@@ -143,6 +146,22 @@ func parseConfig(_ text: String, files: [String: String] = [:],
     #expect(config("tab_bars yes").tabBars)
     #expect(config("tab_bars yes").treeSettings.tabBars)
     #expect(Config().treeSettings.tabBars == false)
+    #expect(config("workspace_scope global").workspaceScope == .global)
+    #expect(config("workspace_scope output").workspaceScope == .output)
+    #expect(config("workspace_scope output").treeSettings.workspaceScope == .output)
+    #expect(Config().treeSettings.workspaceScope == .global)
+    #expect(parseConfig("workspace_scope monitor").errors.count == 1)
+    #expect(config("workspace_layout accordion").workspaceLayout == .accordion)
+    #expect(config("accordion_padding 45").accordionPadding == 45)
+    #expect(config("accordion_padding 45").treeSettings.accordionPadding == 45)
+    #expect(config("accordion_padding 0").accordionPadding == 0)
+    #expect(Config().treeSettings.accordionPadding == 30)
+    let negativePadding = parseConfig("accordion_padding -10")
+    #expect(negativePadding.errors.count == 1)
+    #expect(negativePadding.errors[0].message.contains("non-negative"))
+    #expect(negativePadding.config.accordionPadding == 30)
+    #expect(parseConfig("accordion_padding wide").errors.count == 1)
+    #expect(parseConfig("accordion_padding 30 extra").errors.count == 1)
     #expect(config("focus_on_window_activation none").focusOnWindowActivation == .none)
     #expect(config("FONT pango:Menlo 9").font == "pango:Menlo 9")
 }

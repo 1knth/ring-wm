@@ -13,28 +13,85 @@
    ln -sf /Applications/ring.app/Contents/MacOS/ring-msg ~/.local/bin/ring-msg
    ```
 
-3. Launch `/Applications/ring.app` and grant **Accessibility** access in **System Settings → Privacy & Security → Accessibility**.
+3. Launch `/Applications/ring.app` and grant **Accessibility** access in **System Settings → Privacy & Security → Accessibility** (**Device Control and Data Access** on macOS 27.0 to 27.2).
+   - On **macOS 27.3 or later** the setting is **System & App Protection Override**. Add ring there and choose **Override System Protections**. **Choose Apps** is not enough: key bindings need access to every app.
    - **Screen Recording** is only needed if you use `ring agent shot` / `ring agent record`.
-4. Run `ring doctor` to verify permissions, config parsing, and macOS Space capabilities.
+4. With `ring` running, run `ring doctor` to verify permissions, config parsing, and macOS Space capabilities.
 
 > **Important:** Keep only one copy of `ring.app` registered on your system. Duplicate `.app` copies under the same bundle identifier (`com.knth.ring`) can confuse macOS LaunchServices and break Accessibility/event-tap grants.
 
+## Updating
+
+`ring` includes a built-in updater backed by GitHub Releases:
+
+- **Menu bar:** click the `ring` icon → **Misc ▸ Check for Updates…** to check for a newer release, download it, and install it in place.
+- **CLI:** run `ring update --check` to see whether a newer release is available, or `ring update` to download and install it.
+
+Your config stays intact across updates.
+
 ## Configuration
 
-`ring` reads `$XDG_CONFIG_HOME/ring/config`, falling back to `~/.config/ring/config`. If no config exists on first launch, `ring` writes a macOS-adapted i3 starter config automatically.
+`ring` looks for `$XDG_CONFIG_HOME/ring/ring.toml` (default `~/.config/ring/ring.toml`) first, then falls back to an existing `$XDG_CONFIG_HOME/ring/config` (`~/.config/ring/config`, i3 format). If neither exists on first launch, `ring` writes a starter `ring.toml` automatically. Existing i3 configs continue to work untouched.
 
 Check your config at any time without reloading:
 
 ```sh
 ring -C
-ring -C -c /path/to/config
+ring -C -c /path/to/ring.toml
 ```
 
 Apply edits live:
 
 - **Reload config:** `ring reload` (default `$mod+Shift+c`)
 - **Restart in place (preserves layout):** `ring restart` (default `$mod+Shift+r`)
-- **Menu bar panel:** Click the `ring` menu bar icon → **Customize Borders…** to live-edit border styles, widths, floating rules, edge/smart border rules, and colors; changes patch `~/.config/ring/config` in place without disturbing comments or bindings.
+- **Menu bar panel:** Window borders are experimental and off by default in the starter config (`style = "none"`, `floating_style = "none"`). Click the `ring` menu bar icon → **Appearance** → **Borders (Experimental)…** (or set `style = "pixel"` and `width = 2` under `[borders]` in `ring.toml`) to open the **Basic** / **Advanced** panel with an **Enable Borders** switch, `1–4 pt` width chips, 1-click accent presets, floating/edge/smart rules, and **Undo**, **Reset**, and **Done** controls; changes patch your active config (`ring.toml` or `config`) in place without disturbing comments or bindings.
+
+### Example `ring.toml`
+
+```toml
+mod = "Alt"
+floating_modifier = "$mod"
+focus_follows_mouse = false
+workspace_scope = "output"
+accordion_padding = 30
+start_at_login = true
+hide_method = "auto"
+
+[gaps]
+inner = 8
+
+[borders]
+style = "none"
+floating_style = "none"
+
+[output."DELL C2422HE".reserve]
+top = 34
+
+[workspace_output]
+"1" = "primary"
+
+[keys]
+"$mod+Return" = "exec open -na Terminal"
+"$mod+h" = "focus left"
+"$mod+comma" = "layout tabbed"
+"$mod+period" = "layout toggle accordion split"
+"$mod+slash" = "layout toggle split"
+"$mod+r" = 'mode "resize"'
+
+[mode.resize]
+"h" = "resize shrink width 10 px or 10 ppt"
+"Escape" = 'mode "default"'
+
+[[rule]]
+app_id = ["com.apple.systempreferences", "com.apple.calculator"]
+floating = true
+
+[[rule]]
+app_id = "com.mitchellh.ghostty"
+workspace = "1"
+```
+
+Plain bundle identifiers in `[[rule]]` `app_id` (such as `"com.apple.calculator"`) are automatically dot-escaped and anchored as exact matches; values containing regex operators or `^`/`$` are treated as raw regular expressions.
 
 ### Modifiers
 
@@ -47,7 +104,7 @@ macOS modifiers map onto i3 names as follows:
 | `Shift` | — | Shift (`⇧`) |
 | `Control` | `Ctrl` | Control (`⌃`) |
 
-The default config sets `set $mod Mod1` (Option).
+The default config sets `mod = "Alt"` (or `set $mod Alt` in i3 `config`).
 
 ### Default keybindings
 
@@ -59,14 +116,16 @@ The default config sets `set $mod Mod1` (Option).
 | `$mod+Shift+h / j / k / l` (or arrows) | Move window left / down / up / right |
 | `$mod+b` / `$mod+v` | Split horizontal / vertical |
 | `$mod+f` | Toggle fullscreen |
-| `$mod+s` / `$mod+w` / `$mod+e` | Stacking / tabbed / toggle split layout |
+| `$mod+comma` / `$mod+period` / `$mod+slash` | Tabbed / toggle accordion–split / tiled (toggle split) layout |
 | `$mod+Shift+space` | Toggle floating |
 | `$mod+space` | Toggle focus between tiling and floating |
 | `$mod+a` | Focus parent container |
-| `$mod+1` .. `$mod+0` | Switch to workspace 1–10 |
-| `$mod+Shift+1` .. `$mod+Shift+0` | Move container to workspace 1–10 |
+| `$mod+1` .. `$mod+0` | Switch to workspace 1–10 (on the focused monitor with `workspace_scope output`) |
+| `$mod+Shift+1` .. `$mod+Shift+0` | Move container to workspace 1–10 (on its monitor with `workspace_scope output`) |
+| `$mod+Tab` | Switch to the previously focused workspace (`back_and_forth`) |
 | `$mod+Shift+minus` / `$mod+minus` | Move to / toggle scratchpad |
 | `$mod+r` | Enter `resize` mode (`h/j/k/l` or arrows; `Enter`/`Esc` to exit) |
+| `$mod+grave` (`Alt+\``) | Enter `monitor` mode (`1`–`4` focus monitor, `Shift+1`–`4` move window to monitor, `Tab` next monitor, `Shift+Tab` move workspace to next monitor, `h/j/k/l` or arrows + `Shift` for directional monitor focus/move; `Enter`/`Esc`/`$mod+grave` to exit) |
 | `$mod+Shift+c` | Reload config |
 | `$mod+Shift+r` | Restart `ring` in place |
 | `$mod+Shift+e` | Exit `ring` (restores windows cleanly) |
@@ -78,23 +137,31 @@ Mouse dragging: hold `floating_modifier` (default `$mod`) and drag floating wind
 In addition to standard i3 directives (`bindsym`, `bindcode`, `mode`, `gaps`, `default_border`, `default_floating_border`, `smart_borders`, `smart_gaps`, `hide_edge_borders`, `client.*`, `for_window`, `assign`, `no_focus`, `exec`, `exec_always`, `include`, `bar`, `workspace ... output`, `focus_follows_mouse`, `mouse_warping`, `workspace_auto_back_and_forth`), `ring` adds macOS-specific directives:
 
 ```conf
+# Scope numbered workspaces per monitor (`output`) or share them globally (`global`, i3 default).
+# In `output` scope, Monitor 1 uses `1`..`10`, Monitor 2 uses `2:1`..`2:10`, Monitor 3 uses `3:1`..`3:10`, etc.
+# Output commands (`focus output`, `move container to output`, `move workspace to output`) also accept
+# 1-based monitor indices ordered primary first, then left-to-right, then top-to-bottom.
+workspace_scope output
+
+# Horizontal peeking strip width (in points) for `layout accordion` (and `workspace_layout accordion`).
+# Default is 30; set to 0 to hide peeking neighbors.
+accordion_padding 30
+
 # Start ring automatically at macOS login.
 start_at_login yes
 
 # How hidden workspaces are taken off screen:
-#   auto   - per-workspace native Spaces ("stages"), falling back to space, then corner
-#   stage  - per-workspace native Spaces
+#   auto   - `space` on macOS 15–27.2 (avoids menu bar tint/flicker), falling back to app hiding + `corner` on macOS 27.3+
+#   stage  - opt-in per-workspace native Spaces ("stages") for faster multi-window switches (may tint/flicker the menu bar)
 #   space  - one hidden Space for all inactive workspaces
 #   corner - park hidden windows at a screen corner (no private Space APIs)
+# On macOS 27.3 and later every method hides fully off-workspace apps and parks remaining hidden windows at the corner; see "macOS 27.3 and later" below.
 hide_method auto
 
 # Reserve screen edges for custom status bars (e.g. SketchyBar).
 # Use `*` for all displays, `primary`, or a substring of the display name.
 output * reserve bottom 30
 output dell reserve top 34
-
-# Show a row of window titles above tabbed and stacked containers. Off by default.
-tab_bars yes
 
 # Run a shell command whenever an IPC event fires:
 # events: workspace, window, output, mode, binding, shutdown, tick
@@ -130,6 +197,8 @@ ring [-c <config>] [-V]      # Start the window manager
 ring --replace               # Replace a running ring, preserving layout
 ring <command>               # Send an i3 command to the running ring (e.g. `ring workspace 3`)
 ring doctor [-c <config>]    # Check config, Accessibility, and macOS Space support
+ring update [--check]        # Check for a newer GitHub release, or download and install it
+ring skill [show|install|uninstall] [--dir <path>]  # Show, install, or remove the Ring agent skill
 ring -C [-c <config>]        # Validate config syntax and keybindings
 ring --get-socketpath        # Print the active IPC socket path
 ring --version
@@ -177,11 +246,11 @@ reserve top 0 bottom 30
 
 ### QuickZsh
 
-[QuickZsh](https://github.com/1knth/quickzsh) finds and connects to `ring` by itself; neither side needs any config. Bars should reserve their space with `reserve`, not `gaps`, which overwrites your own gaps and stays behind if the bar crashes. If your bar shows the tabs of tabbed and stacked containers, leave ring's own off (`tab_bars no`, the default).
+[QuickZsh](https://github.com/1knth/quickzsh) finds and connects to `ring` by itself; neither side needs any config. Bars should reserve their space with `reserve`, not `gaps`, which overwrites your own gaps and stays behind if the bar crashes.
 
 ### Isolated agent workspaces (`agent` commands)
 
-`ring` includes built-in `agent` commands for launching and driving apps off-screen without disturbing your active workspace or pointer:
+`ring` includes built-in `agent` commands for launching and driving apps off-screen without disturbing your active workspace or pointer. Install the bundled agent skill for coding assistants with `ring skill install` (or inspect it with `ring skill show`):
 
 ```sh
 ring-msg 'agent launch com.apple.TextEdit'
@@ -191,6 +260,14 @@ ring-msg 'agent click 200 120'
 ring-msg 'agent type "hello"'
 ring-msg 'agent release'
 ```
+
+## macOS 27.3 and later
+
+macOS 27.3 blocks the private calls that move windows between Spaces, so `ring` keeps every workspace on one desktop, hides apps whose windows are all on hidden workspaces, and parks any remaining hidden windows (such as multi-window apps spanning visible and hidden workspaces) at the screen corner with one point showing.
+
+- **Keep one desktop per display.** `ring` cannot show windows on other desktops. Move them onto one desktop and remove the rest in Mission Control, including any an older `ring` left behind. `ring doctor` notes extra desktops, while the menu bar warns only when managed windows are stranded on another desktop.
+- **After a crash or force quit,** hidden apps stay hidden and corner-parked windows stay at the corner. Open `ring` again and switch back to their workspace (or quit `ring`) to bring them back.
+- **Agent windows** show for a moment before they are parked, and menus or popups that are windows of their own stay in front of you.
 
 ## Troubleshooting
 

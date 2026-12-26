@@ -12,6 +12,8 @@ final class SkyLightServer: WindowServer {
     /// Full-screen Spaces as of the last look at the displays.
     private var fullscreenSpaces: Set<UInt64> = []
     private var cachedFinderPID: Int32 = 0
+    private var cachedWindowManagerPID: Int32 = 0
+    private var windowManagerWindows: Set<UInt32> = []
 
     private static let wantedEventKinds: [RNEventKind] = [
         .windowClose, .windowMove, .windowResize, .windowLevel,
@@ -43,6 +45,7 @@ final class SkyLightServer: WindowServer {
 
     func stop() {
         rn_events_stop()
+        windowManagerWindows.removeAll()
         // ring is going, so recordings end here, and their files are waited for: 40 ms each when measured.
         let ending = recordings.values.filter { $0.stream != nil }
         for recording in ending { recording.stream?.stopCapture() }
@@ -52,8 +55,19 @@ final class SkyLightServer: WindowServer {
     private func handle(_ event: RNEvent) {
         switch event.kind {
         case .windowCreate:
+            if event.pid != 0, event.pid == windowManagerPID() {
+                if event.windowID != 0 { windowManagerWindows.insert(event.windowID) }
+                onEvent?(.missionControlChanged)
+            } else if event.windowID != 0 {
+                windowManagerWindows.remove(event.windowID)
+            }
             onEvent?(.windowAppeared(event.windowID, pid: event.pid))
-        case .windowDestroy, .windowClose, .windowHide, .windowUnhide, .windowLevel:
+        case .windowDestroy:
+            if windowManagerWindows.remove(event.windowID) != nil {
+                onEvent?(.missionControlChanged)
+            }
+            onEvent?(.windowsChanged)
+        case .windowClose, .windowHide, .windowUnhide, .windowLevel:
             onEvent?(.windowsChanged)
         case .windowMove, .windowResize:
             onEvent?(.frameChanged(event.windowID))
@@ -166,8 +180,7 @@ final class SkyLightServer: WindowServer {
                     isAppHidden: info.isAppHidden, isChangingFullscreen: info.isChangingFullscreen,
                     spaceID: info.spaceID,
                     isOnFullscreenSpace: fullscreenSpaces.contains(info.spaceID),
-                    frame: StageGeometry.actual(info.frame),
-                    cornerRadius: CGFloat(info.cornerRadius))
+                    frame: StageGeometry.actual(info.frame))
     }
 
     func windows(known: Set<UInt32>) -> [UInt32: ServerFacts]? {
@@ -191,6 +204,13 @@ final class SkyLightServer: WindowServer {
         return info.exists ? facts(info) : nil
     }
 
+    func spaces(of window: UInt32) -> [UInt64] {
+        var list = RNSpaceIDList()
+        guard rn_copy_window_spaces(window, &list) == .success else { return [] }
+        defer { rn_space_id_list_free(&list) }
+        return Array(UnsafeBufferPointer(start: list.ids, count: list.count))
+    }
+
     func windows(of pid: Int32) -> [UInt32: ServerFacts] {
         var list = RNWindowInfoList()
         guard rn_copy_all_window_infos(pid, [.anyKind], nil, 0, &list) == .success else { return [:] }
@@ -208,8 +228,11 @@ final class SkyLightServer: WindowServer {
         _ = rn_events_watch_windows(ids, ids.count)
     }
 
-    func cornerRadius(_ window: UInt32) -> CGFloat {
-        CGFloat(rn_window_info(window).cornerRadius)
+    func cornerRadius(_ window: UInt32) -> CGFloat? {
+        guard rn_capabilities().cornerRadii else { return CGFloat(RNFallbackCornerRadius) }
+        var reported = false
+        let radius = rn_window_corner_radius(window, &reported)
+        return reported ? CGFloat(radius) : nil
     }
 
     func window(at point: CGPoint) -> UInt32? {
@@ -243,6 +266,18 @@ final class SkyLightServer: WindowServer {
 
     func dockPID() -> Int32? {
         NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first?.processIdentifier
+    }
+
+    private func windowManagerPID() -> Int32 {
+        if cachedWindowManagerPID > 0, kill(cachedWindowManagerPID, 0) == 0 {
+            return cachedWindowManagerPID
+        }
+        let pid = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.WindowManager").first?.processIdentifier ?? 0
+        if pid != cachedWindowManagerPID {
+            cachedWindowManagerPID = pid
+            windowManagerWindows.removeAll()
+        }
+        return pid
     }
 
     func restartDock() {

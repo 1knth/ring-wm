@@ -33,11 +33,13 @@ let acceptedCommands: [(String, Command)] = [
     // layout
     ("layout default", .layout(.default)), ("layout stacked", .layout(.stacked)),
     ("layout stacking", .layout(.stacked)), ("layout tabbed", .layout(.tabbed)),
+    ("layout accordion", .layout(.accordion)),
     ("layout splitv", .layout(.splitv)), ("layout splith", .layout(.splith)),
     ("layout toggle", .layoutToggle(.default)), ("layout toggle default", .layoutToggle(.default)),
     ("layout toggle split", .layoutToggle(.split)), ("layout toggle all", .layoutToggle(.all)),
     ("layout toggle splitv tabbed stacking", .layoutToggle(.cycle([.splitv, .tabbed, .stacked]))),
     ("layout toggle tabbed split", .layoutToggle(.cycle([.tabbed, .split]))),
+    ("layout toggle accordion split", .layoutToggle(.cycle([.accordion, .split]))),
     ("layout toggle splith", .layoutToggle(.cycle([.splith]))),
     // focus
     ("focus left", .focus(.direction(.left))), ("focus right", .focus(.direction(.right))),
@@ -351,7 +353,7 @@ let acceptedCommands: [(String, Command)] = [
         ("move workspace to output", 24, "Expected one of these tokens: 'output', <word>"),
         ("fullscreen foo", 11, "Expected one of these tokens: 'global', <end>"),
         ("split x", 6, "Expected one of these tokens: 'horizontal', 'vertical', 'toggle', 'v', 'h', 't'"),
-        ("layout foo", 7, "Expected one of these tokens: 'default', 'stacked', 'stacking', 'tabbed', 'splitv'"),
+        ("layout foo", 7, "Expected one of these tokens: 'default', 'stacked', 'stacking', 'tabbed', 'accordion', 'splitv'"),
         ("border foo", 7, "Expected one of these tokens: 'normal', 'pixel', 'toggle', 'none', '1pixel'"),
         ("resize grow", 11, "Expected one of these tokens: 'up', 'down', 'left', 'right', 'width', 'height'"),
         ("resize grow width 10 or", 23, "Expected one of these tokens: <number>"),
