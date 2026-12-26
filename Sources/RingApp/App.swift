@@ -415,9 +415,21 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
             self.wm.scheduleSync()
         }
         watch(NSWorkspace.didTerminateApplicationNotification) { [unowned self] _ in self.wm.scheduleSync() }
-        watch(NSWorkspace.didActivateApplicationNotification) { [unowned self] _ in self.wm.scheduleFocusCheck(appLevel: true) }
+        watch(NSWorkspace.didActivateApplicationNotification) { [unowned self] note in
+            if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
+                self.wm.appActivated(app.processIdentifier)
+            } else {
+                self.wm.scheduleFocusCheck(appLevel: true)
+            }
+        }
         watch(NSWorkspace.didHideApplicationNotification) { [unowned self] _ in self.wm.scheduleSync() }
-        watch(NSWorkspace.didUnhideApplicationNotification) { [unowned self] _ in self.wm.scheduleSync() }
+        watch(NSWorkspace.didUnhideApplicationNotification) { [unowned self] note in
+            if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
+                self.wm.appUnhidden(app.processIdentifier)
+            } else {
+                self.wm.scheduleSync()
+            }
+        }
         watch(NSWorkspace.activeSpaceDidChangeNotification) { [unowned self] _ in
             self.wm.handleSpacesChanged()
         }

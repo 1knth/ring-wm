@@ -277,11 +277,17 @@ final class FakeDesktop {
 
     /// The user picks an app with Cmd-Tab or the Dock.
     func switchTo(_ pid: Int32) {
+        let wasHidden = apps[pid]?.hidden == true
+        if wasHidden { apps[pid]?.hidden = false }
         activate(pid)
         if autoSwoosh, let key = apps[pid]?.keyWindow, let window = windows[key], !isShown(window.space),
            !made.contains(window.space), let display = displayIndex(ofSpace: window.space) {
             dockGoes(to: window.space, display: display)
             emit(.spacesChanged)
+        }
+        if wasHidden {
+            emit(.windowsChanged)
+            emit(.appUnhidden(pid: pid))
         }
         focusChanged(pid)
     }
@@ -315,8 +321,23 @@ final class FakeDesktop {
     func unhide(_ pid: Int32) {
         apps[pid]?.hidden = false
         activate(pid)
-        windowsChanged(pid)
+        emit(.windowsChanged)
+        emit(.appUnhidden(pid: pid))
         focusChanged(pid)
+    }
+
+    fileprivate func setAppHidden(_ hidden: Bool, pid: Int32) {
+        guard apps[pid] != nil else { return }
+        record(hidden ? "hide app \(pid)" : "unhide app \(pid)")
+        guard apps[pid]?.hidden != hidden else { return }
+        apps[pid]?.hidden = hidden
+        if hidden, frontPID == pid {
+            activation.removeAll { $0 == pid }
+            activation.append(pid)
+            frontPID = activation.first { apps[$0]?.hidden == false } ?? Self.finderPID
+            focusChanged(frontPID)
+        }
+        windowsChanged(pid)
     }
 
     // MARK: Windows
@@ -333,7 +354,12 @@ final class FakeDesktop {
         windows[window.id] = window
         order.insert(window.id, at: 0)
         if window.orderedIn, window.canBecomeKey { apps[pid]?.keyWindow = window.id }
-        if !inBackground { activate(pid) }
+        if !inBackground {
+            let wasHidden = apps[pid]?.hidden == true
+            if wasHidden { apps[pid]?.hidden = false }
+            activate(pid)
+            if wasHidden { emit(.appUnhidden(pid: pid)) }
+        }
         if window.orderedIn, announcesNewWindows { emit(.windowAppeared(window.id, pid: pid)) }
         windowsChanged(pid)
         if !inBackground { focusChanged(pid) }
@@ -937,6 +963,10 @@ final class FakeAccessibility: Accessibility {
 
     func setNativeFullscreen(_ window: UInt32, pid: Int32, _ fullscreen: Bool) {
         if fullscreen { desktop.enterNativeFullscreen(window) }
+    }
+
+    func setHidden(_ hidden: Bool, for pid: Int32) {
+        desktop.setAppHidden(hidden, pid: pid)
     }
 
     func forget(_ window: UInt32, pid: Int32) {}

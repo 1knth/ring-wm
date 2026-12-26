@@ -70,12 +70,18 @@ extension WindowManager {
 
     private func overlapsVisibleTiled(_ window: UInt32, placement: WindowPlacement, in result: RenderResult) -> Bool {
         guard !placement.isFloating, !placement.isFullscreen else { return false }
-        let wantedFrame = actualFrame(of: window) ?? records[window]?.facts.frame ?? placement.frame
-        for other in result.windows where other.window != window && other.isVisible && !other.isFloating
-            && !other.isFullscreen && other.workspace == placement.workspace {
-            let otherFrame = actualFrame(of: other.window) ?? records[other.window]?.facts.frame ?? other.frame
-            let overlap = wantedFrame.intersection(otherFrame)
-            if !overlap.isNull && overlap.width > 1 && overlap.height > 1 { return true }
+        let wantedFrame = actualFrame(of: window) ?? placement.frame
+        for other in result.windows where other.window != window {
+            if other.isVisible, !other.isFloating, !other.isFullscreen, other.workspace == placement.workspace {
+                let otherFrame = actualFrame(of: other.window) ?? records[other.window]?.facts.frame ?? other.frame
+                let overlap = wantedFrame.intersection(otherFrame)
+                if !overlap.isNull && overlap.width > 1 && overlap.height > 1 { return true }
+            } else if cornerParked.contains(other.window) {
+                let otherFrame = actualFrame(of: other.window) ?? ledger.requested(other.window)
+                    ?? records[other.window]?.facts.frame ?? other.frame
+                let overlap = wantedFrame.intersection(otherFrame)
+                if !overlap.isNull && overlap.width > 0 && overlap.height > 0 { return true }
+            }
         }
         return false
     }
@@ -183,7 +189,7 @@ extension WindowManager {
         let requestInFlight = pendingFocus != nil && pendingAge < FocusPolicy.grace
 
         if let wanted, focus != .visible(wanted),
-           server.facts(wanted).map({ WindowClassifier.presence($0, ownPID: ownPID) != .present }) ?? true {
+           server.facts(wanted).map({ presence(of: $0, record: records[wanted]) != .present }) ?? true {
             scheduleSync()
             return
         }

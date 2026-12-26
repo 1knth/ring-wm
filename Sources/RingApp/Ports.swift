@@ -141,6 +141,8 @@ struct WindowDescription: Equatable {
 
 enum AppEvent: Equatable {
     case focusChanged(pid: Int32, window: UInt32? = nil, appLevel: Bool = false)
+    case appActivated(pid: Int32)
+    case appUnhidden(pid: Int32)
     case windowsChanged(pid: Int32)
     case frameChanged(UInt32)
     case titleChanged(UInt32, title: String)
@@ -174,6 +176,7 @@ protocol Accessibility: AnyObject {
     func close(_ window: UInt32, pid: Int32, completion: @escaping (Bool) -> Void)
     func setMinimized(_ window: UInt32, pid: Int32, _ minimized: Bool)
     func setNativeFullscreen(_ window: UInt32, pid: Int32, _ fullscreen: Bool)
+    func setHidden(_ hidden: Bool, for pid: Int32)
     /// A window is gone: drop what is cached about it.
     func forget(_ window: UInt32, pid: Int32)
 }

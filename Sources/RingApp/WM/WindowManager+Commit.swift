@@ -58,7 +58,22 @@ extension WindowManager {
         // The workspaces on screen, the focused output's first.
         let ordered = (front.map { [$0] } ?? []) + result.outputs.filter { $0.con != front?.con }
         let visible = ordered.compactMap(\.workspace)
-        if usesSpaces { assignSpaces(result) }
+        var skipParkingPIDs: Set<Int32> = []
+        if usesSpaces {
+            if !ringHiddenPIDs.isEmpty { unhideRingHiddenPIDs() }
+            assignSpaces(result)
+        } else {
+            let (toHide, deferred) = ringHiddenCandidates(in: result)
+            for pid in ringHiddenPIDs.subtracting(toHide).sorted() {
+                ringHiddenPIDs.remove(pid)
+                apps.setHidden(false, for: pid)
+            }
+            for pid in toHide.subtracting(ringHiddenPIDs).sorted() {
+                ringHiddenPIDs.insert(pid)
+                apps.setHidden(true, for: pid)
+            }
+            skipParkingPIDs = ringHiddenPIDs.union(deferred)
+        }
         let directions = usesSpaces ? stages.directions(visible: visible, displays: displaySpaces) : StageDirections()
 
         var targets: [WindowTarget] = []
@@ -67,6 +82,7 @@ extension WindowManager {
         for placement in result.windows {
             guard let record = records[placement.window], record.stage == .managed,
                   placement.frame.width >= 1, placement.frame.height >= 1 else { continue }
+            if !usesSpaces, !placement.isVisible, skipParkingPIDs.contains(record.pid) { continue }
             var space: UInt64?
             if usesSpaces, let key = placement.outputUUID.flatMap({ spaceKeys[$0] }) ?? fallbackKey {
                 space = stages.space(workspace: placement.workspace, display: key,
@@ -79,8 +95,10 @@ extension WindowManager {
             }
             let targetScreen = placement.outputUUID.flatMap { screens[$0] }
                 ?? front.map { ScreenArea(frame: $0.frame, visibleFrame: $0.visibleFrame) }
+            let currentFrame = actualFrame(of: placement.window) ?? record.facts.frame
+            let actualSize = currentFrame.width >= 1 && currentFrame.height >= 1 ? currentFrame.size : nil
             targets.append(WindowTarget(id: placement.window, frame: placement.frame, visible: placement.isVisible,
-                                        space: space, screen: targetScreen))
+                                        space: space, screen: targetScreen, actualSize: actualSize))
             spaces[placement.window] = record.facts.spaceID
             wanted[placement.window] = space
         }
@@ -117,6 +135,61 @@ extension WindowManager {
                 write(frame, to: record)
             }
         }
+    }
+
+    private func ringHiddenCandidates(in result: RenderResult) -> (hide: Set<Int32>, deferred: Set<Int32>) {
+        guard !isStartingUp else { return ([], []) }
+        var placementsByPID: [Int32: [WindowPlacement]] = [:]
+        for placement in result.windows {
+            guard let record = records[placement.window], record.stage == .managed,
+                  placement.frame.width >= 1, placement.frame.height >= 1 else { continue }
+            placementsByPID[record.pid, default: []].append(placement)
+        }
+        var recordsByPID: [Int32: [WindowRecord]] = [:]
+        for record in records.values {
+            recordsByPID[record.pid, default: []].append(record)
+        }
+        let focusedPID = result.focusedWindow.flatMap { records[$0]?.pid }
+        let dragPID = modifierDrag.flatMap { records[$0.window]?.pid }
+        let desktopPID = server.desktopPID()
+        let frontPID = server.frontPID()
+        var hide: Set<Int32> = []
+        var deferred: Set<Int32> = []
+        for (pid, placements) in placementsByPID {
+            guard pid > 0, pid != ownPID, pid != desktopPID, agents[pid] == nil,
+                  pid != focusedPID, pid != dragPID,
+                  placements.allSatisfy({ !$0.isVisible }) else { continue }
+            let placedIDs = Set(placements.map(\.window))
+            let eligible = (recordsByPID[pid] ?? []).allSatisfy { record in
+                if record.isDragged || record.facts.isChangingFullscreen
+                    || dragged.contains(record.id) || held?.contains(record.id) == true {
+                    return false
+                }
+                switch record.stage {
+                case .managed: return placedIDs.contains(record.id)
+                case .describing, .held, .suspended(.nativeFullscreen): return false
+                case .dormant, .ignored, .suspended: return true
+                }
+            }
+            guard eligible, !hasVisibleUnmanagedWindow(pid: pid) else { continue }
+            if (focusCheckScheduled || inFlightFocusPID == pid) && frontPID == pid {
+                deferred.insert(pid)
+            } else {
+                hide.insert(pid)
+            }
+        }
+        return (hide, deferred)
+    }
+
+    private func hasVisibleUnmanagedWindow(pid: Int32) -> Bool {
+        for (id, facts) in server.windows(of: pid) {
+            guard records[id]?.stage != .managed else { continue }
+            guard facts.exists, facts.isVisible, !facts.isMinimized, !facts.isAppHidden,
+                  facts.parentID == 0, WindowClassifier.managedLevels.contains(facts.level),
+                  facts.frame.width >= 2, facts.frame.height >= 2 else { continue }
+            if facts.isDocument || facts.level != 0 { return true }
+        }
+        return false
     }
 
     func write(_ frame: CGRect, to record: WindowRecord) {

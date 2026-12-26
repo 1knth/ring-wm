@@ -781,18 +781,26 @@ func aTabGoesIntoMacOSFullScreenAndBackToItsPlace(border: String) {
     h.expectSound()
 }
 
-@Test func withoutSpacesHiddenWindowsAreParkedAtACorner() {
+@Test func withoutSpacesHiddenWindowsAreHiddenOrParkedAtACorner() {
     let h = Harness(config: plain)
     h.desktop.capabilities.moveToSpace = false
     h.desktop.capabilities.createSpace = false
-    let app = h.desktop.launch("Ghostty")
-    let a = h.desktop.open(app, "a")
+    let soloApp = h.desktop.launch("Spotify")
+    let solo = h.desktop.open(soloApp, "solo")
+    let splitApp = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(splitApp, "a")
     h.start()
     h.show("2")
+    _ = h.desktop.open(splitApp, "b")
+    h.wait(0.5)
+    #expect(h.desktop.apps[soloApp]?.hidden == true)
     #expect(h.desktop.frame(of: a).origin == CGPoint(x: 1439, y: 899))
     #expect(h.desktop.space(of: a) == 1)
     h.show("1")
-    #expect(h.desktop.frame(of: a) == rect(0, 0, 1440, 900))
+    h.wait(0.5)
+    #expect(h.desktop.apps[soloApp]?.hidden == false)
+    #expect(h.desktop.frame(of: a) == rect(720, 0, 720, 900))
+    #expect(h.desktop.frame(of: solo) == rect(0, 0, 720, 900))
     h.expectSound()
 }
 
@@ -1684,6 +1692,9 @@ private let bordered = "default_border pixel 2\n"
     let b = h.desktop.open(other, "b")
     h.wait(1)
     h.show("3")
+    _ = h.desktop.open(app, "a2")
+    _ = h.desktop.open(other, "b2")
+    h.wait(1)
     #expect(h.desktop.frame(of: a).origin == CGPoint(x: 1439, y: 899))
     #expect(h.desktop.frame(of: b).origin == CGPoint(x: 1439, y: 899))
     // One of the apps is slow to take its frame.
@@ -1731,6 +1742,8 @@ private let bordered = "default_border pixel 2\n"
     let a = h.desktop.open(app, "a")
     h.start()
     h.show("2")
+    _ = h.desktop.open(app, "b")
+    h.wait(0.5)
     h.desktop.accessibility.answerDelay = 60
     var left = false
     h.wm.release(limit: 1.5) { left = true }

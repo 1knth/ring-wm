@@ -56,10 +56,14 @@ final class AXBridge: Accessibility {
             onEvent?(.focusChanged(pid: event.pid, window: event.windowID, appLevel: false))
         case .mainWindowChanged:
             onEvent?(.focusChanged(pid: event.pid, window: nil, appLevel: false))
-        case .applicationActivated, .applicationDeactivated:
+        case .applicationActivated:
+            onEvent?(.appActivated(pid: event.pid))
+        case .applicationDeactivated:
             onEvent?(.focusChanged(pid: event.pid, window: nil, appLevel: true))
+        case .applicationShown:
+            onEvent?(.appUnhidden(pid: event.pid))
         case .windowCreated, .windowMiniaturized, .windowDeminiaturized, .windowDestroyed, .applicationHidden,
-             .applicationShown, .applicationTerminated:
+             .applicationTerminated:
             onEvent?(.windowsChanged(pid: event.pid))
         case .windowMoved, .windowResized:
             if let window = event.windowID { onEvent?(.frameChanged(window)) }
@@ -163,6 +167,11 @@ final class AXBridge: Accessibility {
 
     func setNativeFullscreen(_ window: UInt32, pid: Int32, _ fullscreen: Bool) {
         app(pid).setNativeFullscreen(fullscreen, of: window)
+    }
+
+    func setHidden(_ hidden: Bool, for pid: Int32) {
+        if !hidden { NSRunningApplication(processIdentifier: pid)?.unhide() }
+        app(pid).setHidden(hidden)
     }
 
     func forget(_ window: UInt32, pid: Int32) {

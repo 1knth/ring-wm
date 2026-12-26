@@ -88,6 +88,7 @@ final class WindowManager {
     /// The Space every managed window belongs on, as of the last commit.
     var wantedSpaces: [UInt32: UInt64] = [:]
     var cornerParked: Set<UInt32> = []
+    var ringHiddenPIDs: Set<Int32> = []
     /// Where each of ring's own border and title bar windows is. See `placeOverlays`.
     var overlayPlaces: [UInt32: OverlayPlace] = [:]
     /// The look that follows a border being put up or moved, and how many of them came one after the other
@@ -131,6 +132,7 @@ final class WindowManager {
                 focusRecheck?.cancel()
                 focusRecheck = nil
                 inFlightFocusPID = nil
+                unhideRingHiddenPIDs()
             } else {
                 resumeAfterPermission()
             }
@@ -286,6 +288,7 @@ final class WindowManager {
     func stop() {
         guard isRunning else { return }
         isRunning = false
+        unhideRingHiddenPIDs()
         cornerParked.removeAll()
         startupDeadline?.cancel()
         tabDeadline?.cancel()
@@ -455,21 +458,57 @@ final class WindowManager {
         case .spacesChanged:
             handleSpacesChanged()
         case .frontAppChanged:
-            scheduleFocusCheck(appLevel: true)
+            appActivated(server.frontPID())
         case .missionControlChanged:
             checkMissionControl(looks: Self.missionControlLooks)
         }
     }
 
+    func unhideRingHiddenPIDs() {
+        let hidden = ringHiddenPIDs.sorted()
+        ringHiddenPIDs.removeAll()
+        for pid in hidden {
+            apps.setHidden(false, for: pid)
+        }
+    }
+
+    func appActivated(_ pid: Int32) {
+        if server.frontPID() == pid, ringHiddenPIDs.remove(pid) != nil {
+            apps.setHidden(false, for: pid)
+            scheduleFocusCheck()
+        } else {
+            scheduleFocusCheck(appLevel: true)
+        }
+    }
+
+    func appUnhidden(_ pid: Int32) {
+        if ringHiddenPIDs.remove(pid) != nil {
+            apps.setHidden(false, for: pid)
+            if server.frontPID() == pid {
+                scheduleFocusCheck()
+            } else {
+                scheduleCommit()
+            }
+        }
+        scheduleSync()
+    }
+
     private func handle(_ event: AppEvent) {
         switch event {
         case .focusChanged(let pid, let window, let appLevel):
+            if server.frontPID() == pid, ringHiddenPIDs.remove(pid) != nil {
+                apps.setHidden(false, for: pid)
+            }
             if let window, window != 0, isRunning, !isPausedForPermission, !isStartingUp, !isMissionControlActive,
                server.frontPID() == pid {
                 observedFocusFromEvent(front: pid, window: window)
             } else {
                 scheduleFocusCheck(appLevel: appLevel)
             }
+        case .appActivated(let pid):
+            appActivated(pid)
+        case .appUnhidden(let pid):
+            appUnhidden(pid)
         case .windowsChanged:
             scheduleSync()
         case .frameChanged(let window):

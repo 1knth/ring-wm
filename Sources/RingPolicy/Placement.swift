@@ -34,13 +34,15 @@ public struct WindowTarget: Equatable, Sendable {
     /// The Space it belongs on, nil when there is none for it.
     public var space: UInt64?
     public var screen: ScreenArea?
+    public var actualSize: CGSize?
 
-    public init(id: UInt32, frame: CGRect, visible: Bool, space: UInt64?, screen: ScreenArea?) {
+    public init(id: UInt32, frame: CGRect, visible: Bool, space: UInt64?, screen: ScreenArea?, actualSize: CGSize? = nil) {
         self.id = id
         self.frame = frame
         self.visible = visible
         self.space = space
         self.screen = screen
+        self.actualSize = actualSize
     }
 }
 
@@ -70,8 +72,12 @@ public enum Placement {
                 // On screen with no Space of ring's choosing: it stays on the Space it is on.
                 plan.frames[target.id] = target.frame
             } else if let screen = target.screen {
-                let origin = parkedOrigin(size: target.frame.size, on: screen, screens: screens)
-                plan.frames[target.id] = CGRect(origin: origin, size: target.frame.size)
+                let effectiveSize = CGSize(
+                    width: max(target.frame.width, target.actualSize?.width ?? 0),
+                    height: max(target.frame.height, target.actualSize?.height ?? 0)
+                )
+                let origin = parkedOrigin(size: effectiveSize, on: screen, screens: screens)
+                plan.frames[target.id] = CGRect(origin: origin, size: effectiveSize)
                 plan.parked.insert(target.id)
             } else {
                 plan.frames[target.id] = target.frame

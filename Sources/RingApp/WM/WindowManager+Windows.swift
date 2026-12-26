@@ -25,7 +25,7 @@ extension WindowManager {
         if noteOverlaySpaces(decorations, in: seen) { needsCommit = true }
         leavingHints = [:]
         for record in records.values where record.stage == .managed {
-            let stays = seen[record.id].map { WindowClassifier.presence($0, ownPID: ownPID) == .present } ?? false
+            let stays = seen[record.id].map { presence(of: $0, record: record) == .present } ?? false
             if !stays, let con = tree.con(window: record.id) { leavingHints[record.id] = treeHint(for: con) }
         }
         for record in records.values where seen[record.id] == nil {
@@ -71,7 +71,7 @@ extension WindowManager {
             guard let window = con.window, records[window.id]?.stage != .managed else { continue }
             changed = true
             if let record = records[window.id],
-               case .suspended(let reason) = WindowClassifier.presence(record.facts, ownPID: ownPID) {
+               case .suspended(let reason) = presence(of: record.facts, record: record) {
                 record.stage = .suspended(reason)
                 park(con, window: window.id)
             } else {
@@ -82,11 +82,27 @@ extension WindowManager {
         return changed
     }
 
+    func presence(of facts: ServerFacts, record: WindowRecord?) -> Presence {
+        let base = WindowClassifier.presence(facts, ownPID: ownPID)
+        if base == .suspended(.appHidden), record?.stage == .managed, ringHiddenPIDs.contains(facts.pid) {
+            if facts.spaceID != 0, facts.isOnFullscreenSpace { return .suspended(.nativeFullscreen) }
+            return .present
+        }
+        return base
+    }
+
+    private func pruneRingHiddenPID(_ pid: Int32) {
+        guard ringHiddenPIDs.contains(pid),
+              !records.values.contains(where: { $0.pid == pid && $0.stage == .managed }) else { return }
+        ringHiddenPIDs.remove(pid)
+        if processStart(pid) != nil { apps.setHidden(false, for: pid) }
+    }
+
     // MARK: One window
 
     private func update(_ id: UInt32, _ facts: ServerFacts, describeQueue: inout [WindowRecord],
                         reacquaintQueue: inout [WindowRecord]) -> Bool {
-        let presence = WindowClassifier.presence(facts, ownPID: ownPID)
+        let presence = presence(of: facts, record: records[id])
         guard let record = records[id] else {
             guard presence != .absent else { return false }
             let identity = appIdentity(facts.pid)
@@ -143,6 +159,14 @@ extension WindowManager {
         }
         if record.stage != previousStage { return true }
         if record.stage == .managed {
+            if ringHiddenPIDs.contains(facts.pid), previous.isAppHidden, !facts.isAppHidden, facts.isVisible {
+                ringHiddenPIDs.remove(facts.pid)
+                if server.frontPID() == facts.pid {
+                    scheduleFocusCheck()
+                } else {
+                    return true
+                }
+            }
             if !record.isDragged, !facts.isChangingFullscreen, modifierDrag?.window != id,
                ledger.reconcile(id, at: facts.frame) { return true }
             if facts.isChangingFullscreen != previous.isChangingFullscreen { return true }
@@ -166,6 +190,7 @@ extension WindowManager {
         dragged.remove(record.id)
         apps.forget(record.id, pid: record.pid)
         records[record.id] = nil
+        pruneRingHiddenPID(record.pid)
         if !records.values.contains(where: { $0.pid == record.pid }), processStart(record.pid) == nil {
             apps.untrack(pid: record.pid)
         }
@@ -447,6 +472,7 @@ extension WindowManager {
         dragged.remove(id)
         ledger.forget(id)
         clearTrailingReassert(id)
+        pruneRingHiddenPID(record.pid)
         guard let con = tree.con(window: id) else { return }
         if keyWhenHidden == id { keyWhenHidden = nil }
         let tile = TabTracker.Tile(id: id, pid: record.pid, frame: frame)

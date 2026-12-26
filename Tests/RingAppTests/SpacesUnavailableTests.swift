@@ -7,20 +7,30 @@ import Testing
 private let refusesSpaceCalls = ServerCapabilities(moveToSpace: false, createSpace: false, destroySpace: false, stages: false)
 
 @Test(arguments: ["auto", "stage", "space"])
-func workspacesParkAtTheCornerWhereMacOSRefusesSpaceCalls(hideMethod: String) {
+func workspacesHideAppsOrParkFallbackWindowsWhereMacOSRefusesSpaceCalls(hideMethod: String) {
     let h = Harness(config: "default_border none\nhide_method \(hideMethod)\n")
     h.desktop.capabilities = refusesSpaceCalls
-    let window = h.desktop.open(h.desktop.launch("Ghostty"), "a")
+    let soloApp = h.desktop.launch("Spotify")
+    let solo = h.desktop.open(soloApp, "solo")
+    let splitApp = h.desktop.launch("Ghostty")
+    let parked = h.desktop.open(splitApp, "parked")
     h.start()
-    let shown = h.desktop.frame(of: window)
+    let shownSolo = h.desktop.frame(of: solo)
+    let shownParked = h.desktop.frame(of: parked)
 
     h.show("2")
+    _ = h.desktop.open(splitApp, "visible")
     h.wait(1)
-    #expect(h.desktop.frame(of: window).origin == CGPoint(x: 1439, y: 899))
+    #expect(h.desktop.apps[soloApp]?.hidden == true)
+    #expect(h.desktop.frame(of: solo) == shownSolo)
+    #expect(h.desktop.apps[splitApp]?.hidden == false)
+    #expect(h.desktop.frame(of: parked).origin == CGPoint(x: 1439, y: 899))
 
     h.show("1")
     h.wait(1)
-    #expect(h.desktop.frame(of: window) == shown)
+    #expect(h.desktop.apps[soloApp]?.hidden == false)
+    #expect(h.desktop.frame(of: solo) == shownSolo)
+    #expect(h.desktop.frame(of: parked) == shownParked)
 
     var left = false
     h.wm.release { left = true }
@@ -42,6 +52,7 @@ func workspacesParkAtTheCornerWhereMacOSRefusesSpaceCalls(hideMethod: String) {
     let shownTiled = crashed.desktop.frame(of: tiled)
     let shownFloating = crashed.desktop.frame(of: floating)
     crashed.show("2")
+    _ = crashed.desktop.open(app, "visible")
     crashed.wait(1)
     #expect(crashed.desktop.frame(of: tiled).origin == CGPoint(x: 1439, y: 899))
     #expect(crashed.desktop.frame(of: floating).origin == CGPoint(x: 1439, y: 899))
@@ -68,8 +79,8 @@ func workspacesParkAtTheCornerWhereMacOSRefusesSpaceCalls(hideMethod: String) {
         $0.resizable = false
     }
     crashed.start()
-    let shownTiled = crashed.desktop.frame(of: tiled)
     crashed.show("2")
+    _ = crashed.desktop.open(app, "visible")
     crashed.wait(1)
     #expect(crashed.desktop.frame(of: tiled).origin == CGPoint(x: 1439, y: 899))
     #expect(crashed.desktop.frame(of: floating).origin == CGPoint(x: 1439, y: 899))
@@ -78,9 +89,9 @@ func workspacesParkAtTheCornerWhereMacOSRefusesSpaceCalls(hideMethod: String) {
     let reopened = Harness(continuing: crashed, config: "default_border none\n")
     reopened.start()
     reopened.wait(1)
-    #expect(reopened.desktop.frame(of: tiled) == shownTiled)
-    let rescuedFloating = reopened.desktop.frame(of: floating)
-    #expect(reopened.desktop.displays[0].frame.contains(rescuedFloating))
+    let screen = reopened.desktop.displays[0].frame
+    #expect(screen.contains(reopened.desktop.frame(of: tiled)))
+    #expect(screen.contains(reopened.desktop.frame(of: floating)))
 }
 
 @Test func leftoverSpacesDoNotRestartDockOrDeleteStateWithoutSpaceSupport() throws {
@@ -152,9 +163,11 @@ func workspacesParkAtTheCornerWhereMacOSRefusesSpaceCalls(hideMethod: String) {
 @Test func releaseWhilePausedForPermissionSkipsFrameWrites() {
     let h = Harness(config: "default_border none\n")
     h.desktop.capabilities = refusesSpaceCalls
-    let window = h.desktop.open(h.desktop.launch("Ghostty"), "a")
+    let app = h.desktop.launch("Ghostty")
+    let window = h.desktop.open(app, "a")
     h.start()
     h.show("2")
+    _ = h.desktop.open(app, "b")
     h.wait(1)
     #expect(h.desktop.frame(of: window).origin == CGPoint(x: 1439, y: 899))
 
@@ -170,10 +183,12 @@ func workspacesParkAtTheCornerWhereMacOSRefusesSpaceCalls(hideMethod: String) {
 @Test func releaseRestoreFramesOverridesStalePauseState() {
     let h = Harness(config: "default_border none\n")
     h.desktop.capabilities = refusesSpaceCalls
-    let window = h.desktop.open(h.desktop.launch("Ghostty"), "a")
+    let app = h.desktop.launch("Ghostty")
+    let window = h.desktop.open(app, "a")
     h.start()
     let shown = h.desktop.frame(of: window)
     h.show("2")
+    _ = h.desktop.open(app, "b")
     h.wait(1)
     #expect(h.desktop.frame(of: window).origin == CGPoint(x: 1439, y: 899))
 
@@ -196,6 +211,7 @@ func workspacesParkAtTheCornerWhereMacOSRefusesSpaceCalls(hideMethod: String) {
     let shown = h.desktop.frame(of: floating)
 
     h.show("2")
+    _ = h.desktop.open(app, "visible")
     h.wait(1)
     #expect(h.desktop.frame(of: floating).origin == CGPoint(x: 1439, y: 899))
 
@@ -217,6 +233,7 @@ func workspacesParkAtTheCornerWhereMacOSRefusesSpaceCalls(hideMethod: String) {
     let ruleFloated = crashed.desktop.open(app, "settings", frame: CGRect(x: 200, y: 150, width: 500, height: 400))
     crashed.start()
     crashed.show("2")
+    _ = crashed.desktop.open(app, "visible")
     crashed.wait(1)
     #expect(crashed.desktop.frame(of: tiled).origin == CGPoint(x: 1439, y: 899))
     #expect(crashed.desktop.frame(of: ruleFloated).origin == CGPoint(x: 1439, y: 899))
@@ -323,4 +340,157 @@ func workspacesParkAtTheCornerWhereMacOSRefusesSpaceCalls(hideMethod: String) {
     h.desktop.enterNativeFullscreen(first)
     h.wait(1)
     #expect(!h.wm.hasWindowsOnOtherDesktops)
+}
+
+@Test func allHiddenPIDIsAppHiddenStaysInTreeAndUnhidesOnSwitchActivationAndStop() {
+    let h = Harness(config: "default_border none\n")
+    h.desktop.capabilities = refusesSpaceCalls
+    let spotify = h.desktop.launch("Spotify")
+    let terminal = h.desktop.launch("Ghostty")
+    let s = h.desktop.open(spotify, "Spotify")
+    h.start()
+    let spotifyFrame = h.desktop.frame(of: s)
+
+    h.show("2")
+    let t = h.desktop.open(terminal, "term")
+    h.wait(1)
+    #expect(h.wm.ringHiddenPIDs.contains(spotify))
+    #expect(h.desktop.apps[spotify]?.hidden == true)
+    #expect(h.desktop.frame(of: s) == spotifyFrame)
+    #expect(h.wm.cornerParked.isEmpty)
+    #expect(h.dump == "A{1:H[Spotify] >2:H[term*]}")
+
+    h.wm.sync()
+    h.wait(1)
+    #expect(h.dump == "A{1:H[Spotify] >2:H[term*]}")
+    #expect(h.wm.parked.isEmpty)
+    #expect(h.desktop.apps[spotify]?.hidden == true)
+
+    h.desktop.clearLog()
+    h.show("1")
+    h.wait(0.5)
+    #expect(!h.wm.ringHiddenPIDs.contains(spotify))
+    #expect(h.desktop.apps[spotify]?.hidden == false)
+    #expect(h.desktop.frame(of: s) == spotifyFrame)
+    #expect(!h.desktop.log.contains { $0.hasPrefix("frame \(s)") })
+    #expect(h.desktop.apps[terminal]?.hidden == true)
+
+    h.input.userActedRecently = true
+    h.desktop.switchTo(terminal)
+    h.wait(0.5)
+    #expect(h.dump == "A{1:H[Spotify] >2:H[term*]}")
+    #expect(h.desktop.apps[terminal]?.hidden == false)
+    #expect(h.desktop.keyWindow == t)
+    #expect(h.desktop.apps[spotify]?.hidden == true)
+
+    h.wm.stop()
+    #expect(h.wm.ringHiddenPIDs.isEmpty)
+    #expect(h.desktop.apps[spotify]?.hidden == false)
+    #expect(h.desktop.violations.isEmpty)
+}
+
+@Test func releaseUnhidesAllRingHiddenPIDs() {
+    let h = Harness(config: "default_border none\n")
+    h.desktop.capabilities = refusesSpaceCalls
+    let spotify = h.desktop.launch("Spotify")
+    _ = h.desktop.open(spotify, "Spotify")
+    h.start()
+    h.show("2")
+    h.wait(0.5)
+    #expect(h.desktop.apps[spotify]?.hidden == true)
+
+    var left = false
+    h.wm.release { left = true }
+    h.wait(1)
+    #expect(left)
+    #expect(h.wm.ringHiddenPIDs.isEmpty)
+    #expect(h.desktop.apps[spotify]?.hidden == false)
+}
+
+@Test func multiWindowAppAcrossVisibleAndHiddenWorkspacesParksOnlyHiddenWindow() {
+    let h = Harness(config: "default_border none\n")
+    h.desktop.capabilities = refusesSpaceCalls
+    let chrome = h.desktop.launch("Chrome")
+    let hidden = h.desktop.open(chrome, "hidden")
+    h.start()
+
+    h.show("2")
+    let visible = h.desktop.open(chrome, "visible")
+    h.wait(1)
+    #expect(!h.wm.ringHiddenPIDs.contains(chrome))
+    #expect(h.desktop.apps[chrome]?.hidden == false)
+    #expect(h.wm.cornerParked == [hidden])
+    #expect(h.desktop.frame(of: hidden).origin == CGPoint(x: 1439, y: 899))
+    #expect(h.desktop.frame(of: visible) == CGRect(x: 0, y: 0, width: 1440, height: 900))
+    h.expectSound()
+}
+
+@Test func appWithVisibleUnmanagedWindowIsNotAppHidden() {
+    let h = Harness(config: "default_border none\n")
+    h.desktop.capabilities = refusesSpaceCalls
+    let browser = h.desktop.launch("Zen")
+    let main = h.desktop.open(browser, "main")
+    _ = h.desktop.open(browser, "pip", frame: CGRect(x: 900, y: 500, width: 320, height: 180)) {
+        $0.level = 3
+        $0.isDocument = false
+    }
+    h.start()
+
+    h.show("2")
+    h.wait(1)
+    #expect(!h.wm.ringHiddenPIDs.contains(browser))
+    #expect(h.desktop.apps[browser]?.hidden == false)
+    #expect(h.wm.cornerParked == [main])
+    h.expectSound()
+}
+
+@Test func cornerParkingWideMinimumWidthWindowLeavesOnlyOnePointOnScreen() {
+    let displays = [
+        FakeDesktop.Display(key: "A", frame: CGRect(x: 0, y: 0, width: 1512, height: 982), spaces: [SpaceEntry(id: 1)], shown: 1),
+        FakeDesktop.Display(key: "B", frame: CGRect(x: 1512, y: 0, width: 1920, height: 1080), spaces: [SpaceEntry(id: 2)], shown: 2),
+    ]
+    let h = Harness(config: "default_border none\ngaps outer 12\ngaps inner 16\n", displays: displays)
+    h.desktop.capabilities = refusesSpaceCalls
+    let spotify = h.desktop.launch("Spotify")
+    let left = h.desktop.open(spotify, "spotify", display: 0) { $0.minSize = CGSize(width: 800, height: 300) }
+    _ = h.desktop.open(h.desktop.launch("Ghostty"), "other", display: 0)
+    h.start()
+    #expect(h.desktop.frame(of: left).width == 800)
+
+    h.run("workspace 3")
+    _ = h.desktop.open(spotify, "mini", display: 0)
+    h.wait(1)
+    let parked = h.desktop.frame(of: left)
+    #expect(h.wm.cornerParked.contains(left))
+    #expect(parked.origin.x == -799)
+    #expect(parked.maxX == 1)
+    h.expectSound()
+}
+
+@Test func visibleTiledWindowOverlappingCornerParkedWindowRaisesOnFocus() {
+    let h = Harness(config: "default_border none\n")
+    h.desktop.capabilities = refusesSpaceCalls
+    let chrome = h.desktop.launch("Chrome")
+    let parked = h.desktop.open(chrome, "parked")
+    h.start()
+
+    h.show("2")
+    let left = h.desktop.open(chrome, "left")
+    h.settle()
+    let right = h.desktop.open(h.desktop.launch("Ghostty"), "right")
+    h.wait(1)
+    #expect(h.wm.cornerParked == [parked])
+    #expect(h.desktop.frame(of: parked).origin == CGPoint(x: 1439, y: 899))
+
+    h.run("focus left")
+    h.wait(0.5)
+    #expect(h.desktop.keyWindow == left)
+    h.desktop.clearLog()
+
+    h.run("focus right")
+    h.wait(0.5)
+    #expect(h.desktop.keyWindow == right)
+    #expect(h.desktop.log.contains("focus+raise \(right)"))
+    #expect(h.desktop.log.contains("raise \(right)"))
+    h.expectSound()
 }

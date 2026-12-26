@@ -699,6 +699,26 @@ private func target(_ id: UInt32, visible: Bool, space: UInt64?, screen: ScreenA
     #expect(plan.frames[3] == CGRect(x: 10, y: 40, width: 700, height: 800))
 }
 
+@Test func placementParksUsingActualSizeWhenWiderThanTiledTarget() {
+    let left = ScreenArea(frame: CGRect(x: 0, y: 0, width: 1512, height: 982),
+                          visibleFrame: CGRect(x: 0, y: 25, width: 1512, height: 957))
+    let right = ScreenArea(frame: CGRect(x: 1512, y: 0, width: 1920, height: 1080))
+    let spotify = WindowTarget(
+        id: 173,
+        frame: CGRect(x: 12, y: 44, width: 736, height: 850),
+        visible: false,
+        space: nil,
+        screen: left,
+        actualSize: CGSize(width: 800, height: 850)
+    )
+    let plan = Placement.plan(targets: [spotify], spaces: [173: 1], screens: [left, right])
+    #expect(plan.parked == [173])
+    let frame = plan.frames[173]!
+    #expect(frame.origin == CGPoint(x: -799, y: 981))
+    #expect(frame.width == 800)
+    #expect(frame.maxX == left.area.minX + 1)
+}
+
 @Test func parkedCornerAvoidsNeighbouringScreensAndDock() {
     let size = CGSize(width: 700, height: 800)
     let right = ScreenArea(frame: CGRect(x: 1440, y: 0, width: 1920, height: 1080))
