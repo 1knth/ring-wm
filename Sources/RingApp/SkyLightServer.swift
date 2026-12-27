@@ -633,34 +633,49 @@ final class SkyLightServer: WindowServer {
                     return
                 }
                 let filter = SCContentFilter(desktopIndependentWindow: target)
-                let recorder: AgentRecorder
-                do {
-                    recorder = try AgentRecorder(filter: filter, outputURL: URL(fileURLWithPath: path), cursor: cursor) { [weak self, weak slot] problem in
-                        guard let self, let slot, self.recordings[window] === slot else { return }
-                        self.recordings[window] = nil
-                        if let problem { Log.debug("recording of window \(window) ended: \(problem)") }
-                        onEnded()
-                    }
-                } catch {
-                    self.recordings[window] = nil
-                    slot.completeStart(error.localizedDescription)
-                    return
-                }
-                slot.recorder = recorder
-                recorder.start { [weak self, weak slot] problem in
-                    if let problem {
-                        if let self, let slot, self.recordings[window] === slot {
-                            self.recordings[window] = nil
-                        }
-                        slot?.completeStart(problem)
-                        return
-                    }
-                    if let slot, !slot.isStopping {
-                        slot.isRunning = true
-                    }
-                    slot?.completeStart(nil)
+                self.startRecording(window, slot: slot, onEnded: onEnded) { ended, started in
+                    let recorder = try AgentRecorder(filter: filter, outputURL: URL(fileURLWithPath: path), cursor: cursor, onEnded: ended)
+                    slot.recorder = recorder
+                    recorder.start(completion: started)
                 }
             }
+        }
+    }
+
+    func startRecording(
+        _ window: UInt32,
+        slot: RecordingSlot,
+        onEnded: @escaping () -> Void,
+        begin: (@escaping (String?) -> Void, @escaping (String?) -> Void) throws -> Void
+    ) {
+        recordings[window] = slot
+        do {
+            try begin(
+                { [weak self, weak slot] problem in
+                    guard let self, let slot, self.recordings[window] === slot else { return }
+                    self.recordings[window] = nil
+                    if let problem { Log.debug("recording of window \(window) ended: \(problem)") }
+                    onEnded()
+                },
+                { [weak self, slot] problem in
+                    if let problem {
+                        if let self, self.recordings[window] === slot {
+                            self.recordings[window] = nil
+                        }
+                        slot.completeStart(problem)
+                        return
+                    }
+                    if !slot.isStopping {
+                        slot.isRunning = true
+                    }
+                    slot.completeStart(nil)
+                }
+            )
+        } catch {
+            if recordings[window] === slot {
+                recordings[window] = nil
+            }
+            slot.completeStart(error.localizedDescription)
         }
     }
 
@@ -698,7 +713,7 @@ final class SkyLightServer: WindowServer {
     var isLeftMouseDown: Bool { CGEventSource.buttonState(.combinedSessionState, button: .left) }
 }
 
-private final class RecordingSlot {
+final class RecordingSlot {
     let showsCursor: Bool
     var recorder: AgentRecorder?
     var isRunning = false
