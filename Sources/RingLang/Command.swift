@@ -214,6 +214,7 @@ public enum AgentCommand: Sendable, Equatable, CustomStringConvertible {
     case windows(AgentWindowsFilter)
     case borrow(slot: String? = nil)
     case release(AgentReleaseTarget)
+    case done(AgentReleaseTarget)
     case sessions
     case look(AgentLook)
     case act(AgentAction)
@@ -238,6 +239,12 @@ public enum AgentCommand: Sendable, Equatable, CustomStringConvertible {
             return "agent @\(slot) release"
         case .release(.all):
             return "agent release all"
+        case .done(.defaultSlot):
+            return "agent done"
+        case .done(.slot(let slot)):
+            return "agent @\(slot) done"
+        case .done(.all):
+            return "agent all done"
         case .sessions:
             return "agent sessions"
         case .look(.shot(let path, let native)):

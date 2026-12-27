@@ -665,6 +665,8 @@ final class SkyLightServer: WindowServer {
         return slot.isRunning && !slot.isStopping && slot.showsCursor
     }
 
+    var hasActiveRecordings: Bool { !recordings.isEmpty }
+
     func updateRecordingCursor(_ update: AgentCursorUpdate, for window: UInt32) {
         recordings[window]?.recorder?.updateCursor(update)
     }

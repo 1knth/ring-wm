@@ -127,6 +127,8 @@ final class WindowManager {
     var lastPhysicalDisplayFrames: [CGRect] = []
     var agentDisplayNeedsReposition = false
     var isEvacuatingAgentDisplay = false
+    var agentDisplayTeardown: ScheduledWork?
+    var agentDisplayTeardownRetries = 0
     /// The result of the last commit's layout pass.
     var lastRender: RenderResult?
     /// The container whose window had focus at the last commit, to announce a change of focused window.
@@ -325,6 +327,7 @@ final class WindowManager {
         trailingReasserts.removeAll()
         trailingRejected.removeAll()
         agentDisplayNeedsReposition = false
+        cancelAgentDisplayTeardown()
         unhideRingHiddenPIDs()
         evacuateAgentDisplay()
         unhidingPIDs.removeAll()

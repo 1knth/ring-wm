@@ -137,6 +137,7 @@ protocol WindowServer: AnyObject {
     func stopRecordings()
     func isRecording(_ window: UInt32) -> Bool
     func isRecordingWithCursor(_ window: UInt32) -> Bool
+    var hasActiveRecordings: Bool { get }
     func updateRecordingCursor(_ update: AgentCursorUpdate, for window: UInt32)
 
     /// The topmost window at a point that does not belong to ring.
@@ -146,6 +147,10 @@ protocol WindowServer: AnyObject {
     var isLeftMouseDown: Bool { get }
     /// Whether Mission Control is on screen at this moment. One reading can be wrong while it opens or closes.
     var isMissionControlShowing: Bool { get }
+}
+
+extension WindowServer {
+    var hasActiveRecordings: Bool { false }
 }
 
 // MARK: Accessibility

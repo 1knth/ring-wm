@@ -136,7 +136,10 @@ final class FakeDesktop {
     fileprivate(set) var recordingStoppedTimes: [(window: UInt32, time: TimeInterval)] = []
     /// The windows being recorded, and the files.
     fileprivate(set) var recording: [UInt32: String] = [:]
+    fileprivate(set) var stoppingRecordings: Set<UInt32> = []
     fileprivate(set) var recordingCursor: Set<UInt32> = []
+    fileprivate(set) var terminatedPIDs: [Int32] = []
+    var refusesTerminatePIDs: Set<Int32> = []
     fileprivate(set) var cursorUpdates: [(time: TimeInterval, window: UInt32, update: AgentCursorUpdate)] = []
     fileprivate var recordingEnded: [UInt32: () -> Void] = [:]
     var shouldPost: (UInt32, AgentInput) -> Bool = { _, _ in true }
@@ -227,6 +230,7 @@ final class FakeDesktop {
     }
 
     fileprivate func stopRecordings() {
+        stoppingRecordings.removeAll()
         let active = recording.keys.sorted()
         guard !active.isEmpty else { return }
         record("stop recordings \(active.map(String.init).joined(separator: ","))")
@@ -413,6 +417,13 @@ final class FakeDesktop {
     func activatesItself(_ pid: Int32, window: UInt32? = nil) {
         if let window { apps[pid]?.keyWindow = window }
         switchTo(pid)
+    }
+
+    func terminate(_ pid: Int32) {
+        terminatedPIDs.append(pid)
+        record("terminate \(pid)")
+        guard !refusesTerminatePIDs.contains(pid) else { return }
+        quit(pid)
     }
 
     func quit(_ pid: Int32) {
@@ -1047,9 +1058,10 @@ final class FakeWindowServer: WindowServer {
         }
         desktop.recordingCursor.remove(window)
         desktop.recordingStoppedTimes.append((window, desktop.scheduler.now))
+        desktop.stoppingRecordings.insert(window)
         let onEnded = desktop.recordingEnded.removeValue(forKey: window)
-        // Closing the file takes a moment, as the real one does.
-        desktop.scheduler.after(0.1) {
+        desktop.scheduler.after(0.1) { [weak desktop] in
+            desktop?.stoppingRecordings.remove(window)
             onEnded?()
             completion(nil)
         }
@@ -1065,6 +1077,10 @@ final class FakeWindowServer: WindowServer {
 
     func isRecordingWithCursor(_ window: UInt32) -> Bool {
         desktop.recordingCursor.contains(window)
+    }
+
+    var hasActiveRecordings: Bool {
+        !desktop.recording.isEmpty || !desktop.stoppingRecordings.isEmpty
     }
 
     func updateRecordingCursor(_ update: AgentCursorUpdate, for window: UInt32) {

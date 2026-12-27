@@ -60,6 +60,7 @@ extension WindowManager {
         if !events.isEmpty { onTreeEvents?(events) }
         Trace.mark("events")
         onCommit?()
+        scheduleAgentDisplayTeardownIfIdle()
         Trace.end()
     }
 

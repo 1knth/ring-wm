@@ -80,6 +80,7 @@ extension WindowManager {
             commit()
         }
         hideStrayAgentWindows()
+        scheduleAgentDisplayTeardownIfIdle(seen: seen)
     }
 
     @discardableResult
@@ -226,6 +227,7 @@ extension WindowManager {
         clearTrailingReassert(record.id)
         dragged.remove(record.id)
         borrowedWindows[record.id] = nil
+        agentDisplayTeardownRetries = 0
         apps.forget(record.id, pid: record.pid)
         records[record.id] = nil
         pruneRingHiddenPID(record.pid)

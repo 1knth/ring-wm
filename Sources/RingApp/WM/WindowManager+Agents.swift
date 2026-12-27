@@ -76,14 +76,20 @@ extension WindowManager {
 
     func adoptAgent(_ pid: Int32, slot: String? = nil) -> Bool {
         guard let startedAt = processStart(pid) else { return false }
+        cancelAgentDisplayTeardown()
         agents[pid] = AgentApp(startedAt: startedAt, slot: slot)
         return true
     }
 
     func forgetEndedAgents() {
+        let beforeAgents = agents.count
+        let beforeBorrowed = borrowedWindows.count
         agents = agents.filter { pid, app in processStart(pid) == app.startedAt }
         borrowedWindows = borrowedWindows.filter { id, borrowed in
             server.facts(id)?.pid == borrowed.pid
+        }
+        if agents.count != beforeAgents || borrowedWindows.count != beforeBorrowed {
+            scheduleAgentDisplayTeardownIfIdle(resetRetries: true)
         }
     }
 
@@ -164,9 +170,95 @@ extension WindowManager {
 
     @discardableResult
     func ensureAgentDisplay() -> AgentDisplayInfo? {
+        cancelAgentDisplayTeardown()
         let display = server.ensureAgentDisplay()
         updatePointerFence()
         return display
+    }
+
+    func cancelAgentDisplayTeardown() {
+        agentDisplayTeardown?.cancel()
+        agentDisplayTeardown = nil
+        agentDisplayTeardownRetries = 0
+    }
+
+    func scheduleAgentDisplayTeardownIfIdle(resetRetries: Bool = false, seen: [UInt32: ServerFacts]? = nil) {
+        guard isRunning, !isEvacuatingAgentDisplay, server.hasAgentDisplayHandle else { return }
+        guard agents.isEmpty, borrowedWindows.isEmpty else {
+            cancelAgentDisplayTeardown()
+            return
+        }
+        if resetRetries {
+            agentDisplayTeardownRetries = 0
+        } else if agentDisplayTeardownRetries >= Self.agentDisplayIdleTeardownMaxRetries {
+            if let ad = server.agentDisplay {
+                let remaining = windowsRemainingOnAgentDisplay(ad, seen: seen ?? server.windows(known: Set(records.keys)))
+                guard !remaining.hasAny else { return }
+            }
+            agentDisplayTeardownRetries = 0
+        }
+        guard agentDisplayTeardown == nil else { return }
+        agentDisplayTeardown = scheduler.after(Self.agentDisplayIdleTeardownDelay) { [weak self] in
+            self?.performAgentDisplayIdleTeardown()
+        }
+    }
+
+    private func performAgentDisplayIdleTeardown() {
+        agentDisplayTeardown = nil
+        guard isRunning, !isEvacuatingAgentDisplay, server.hasAgentDisplayHandle else {
+            agentDisplayTeardownRetries = 0
+            return
+        }
+        forgetEndedAgents()
+        guard agents.isEmpty, borrowedWindows.isEmpty else {
+            agentDisplayTeardownRetries = 0
+            return
+        }
+        if isPausedForPermission || isMissionControlActive || commitScheduled || !movedToVerify.isEmpty || server.hasActiveRecordings {
+            retryAgentDisplayTeardown()
+            return
+        }
+        if let ad = server.agentDisplay {
+            let remaining = windowsRemainingOnAgentDisplay(ad, seen: server.windows(known: Set(records.keys)))
+            if remaining.hasAny {
+                if remaining.hasManaged { scheduleCommit() }
+                retryAgentDisplayTeardown()
+                return
+            }
+        }
+        cancelAgentDisplayTeardown()
+        server.releaseAgentDisplay()
+        updatePointerFence()
+    }
+
+    private func retryAgentDisplayTeardown() {
+        guard agentDisplayTeardownRetries < Self.agentDisplayIdleTeardownMaxRetries else { return }
+        agentDisplayTeardownRetries += 1
+        guard agentDisplayTeardown == nil else { return }
+        agentDisplayTeardown = scheduler.after(Self.agentDisplayIdleTeardownDelay) { [weak self] in
+            self?.performAgentDisplayIdleTeardown()
+        }
+    }
+
+    private func isFactsOnAgentDisplay(_ facts: ServerFacts, on ad: AgentDisplayInfo, requireActiveState: Bool) -> Bool {
+        guard facts.exists, facts.pid != ownPID else { return false }
+        if usesSpaces, ad.spaceID != 0, facts.spaceID == ad.spaceID { return true }
+        if requireActiveState, !facts.isVisible, !facts.isMinimized, !facts.isAppHidden { return false }
+        guard !facts.frame.isEmpty else { return false }
+        return ad.frame.contains(CGPoint(x: facts.frame.midX, y: facts.frame.midY))
+    }
+
+    private func windowsRemainingOnAgentDisplay(_ ad: AgentDisplayInfo,
+                                                seen: [UInt32: ServerFacts]?) -> (hasAny: Bool, hasManaged: Bool) {
+        for record in records.values where record.stage == .managed {
+            if isFactsOnAgentDisplay(record.facts, on: ad, requireActiveState: false)
+                || (seen?[record.id].map { isFactsOnAgentDisplay($0, on: ad, requireActiveState: false) } ?? false) {
+                return (true, true)
+            }
+        }
+        guard let seen else { return (true, false) }
+        let hasLive = seen.values.contains { isFactsOnAgentDisplay($0, on: ad, requireActiveState: true) }
+        return (hasLive, false)
     }
 
     func updatePointerFence() {
@@ -196,6 +288,8 @@ extension WindowManager {
     static let agentDisplayMenuBarHeight: CGFloat = 32
     static let agentDisplayCascadeStep: CGFloat = 24
     static let agentDisplayEvacuationTimeout: TimeInterval = 0.5
+    static let agentDisplayIdleTeardownDelay: TimeInterval = 1.5
+    static let agentDisplayIdleTeardownMaxRetries = 5
 
     func agentDisplayUsableFrame(on display: AgentDisplayInfo) -> CGRect {
         let topInset = display.frame.height > Self.agentDisplayMenuBarHeight ? Self.agentDisplayMenuBarHeight : 0
@@ -255,6 +349,7 @@ extension WindowManager {
     }
 
     func evacuateAgentDisplay() {
+        cancelAgentDisplayTeardown()
         guard !isEvacuatingAgentDisplay else { return }
         guard let ad = server.agentDisplay else {
             server.releaseAgentDisplay()

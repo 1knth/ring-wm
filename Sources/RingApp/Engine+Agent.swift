@@ -72,6 +72,7 @@ extension Engine {
                     let owner = existing.slot.map { "@\($0)" } ?? "the default slot"
                     return .failed("window \(window.id) is already borrowed by \(owner)")
                 }
+                wm.cancelAgentDisplayTeardown()
                 wm.borrowedWindows[window.id] = BorrowedWindow(pid: window.pid, slot: slot)
                 wm.ensureAgentDisplay()
                 if !wm.usesSpaces, wm.ringHiddenPIDs.remove(window.pid) != nil {
@@ -92,15 +93,58 @@ extension Engine {
             for (window, _) in released {
                 wm.borrowedWindows[window] = nil
             }
-            let frontPID = wm.server.frontPID()
-            for (window, borrowed) in released {
-                guard borrowed.pid != frontPID,
-                      wm.agents[borrowed.pid] == nil,
-                      wm.server.facts(window) != nil,
-                      !wm.borrowedWindows.values.contains(where: { $0.pid == borrowed.pid }) else { continue }
-                wm.server.post(.active(false), to: window, pid: borrowed.pid)
-            }
+            deactivateReleasedBorrowed(released, frontPID: wm.server.frontPID())
             if !released.isEmpty { wm.scheduleCommit() }
+            wm.scheduleAgentDisplayTeardownIfIdle(resetRetries: true)
+            return .ok
+        case .done(let target):
+            wm.forgetEndedAgents()
+            let matchingAgents = wm.agents
+                .filter { matchesRelease(target, slot: $0.value.slot) }
+                .sorted { $0.key < $1.key }
+            let matchingPIDs = Set(matchingAgents.map(\.key))
+            let released = wm.borrowedWindows
+                .filter { matchesRelease(target, slot: $0.value.slot) }
+                .sorted { $0.key < $1.key }
+            var affectedWindows = Set(released.map(\.key))
+            for record in wm.records.values where matchingPIDs.contains(record.pid) {
+                affectedWindows.insert(record.id)
+            }
+            for pid in matchingPIDs {
+                for id in wm.server.windows(of: pid).keys {
+                    affectedWindows.insert(id)
+                }
+            }
+            for id in affectedWindows.sorted() {
+                pointerAnimator.cancel(window: id)
+                if wm.server.isRecording(id) {
+                    wm.server.stopRecording(id) { [weak wm] _ in
+                        wm?.scheduleAgentDisplayTeardownIfIdle(resetRetries: true)
+                    }
+                }
+            }
+            let frontPID = wm.server.frontPID()
+            for record in wm.records.values.sorted(by: { $0.id < $1.id })
+                where record.stage == .managed && matchingPIDs.contains(record.pid) {
+                guard record.pid != frontPID, wm.server.facts(record.id) != nil else { continue }
+                wm.server.post(.active(false), to: record.id, pid: record.pid)
+            }
+            for (window, _) in released {
+                wm.borrowedWindows[window] = nil
+            }
+            for (pid, app) in matchingAgents {
+                if app.assignedSpace != nil { wm.server.assign(pid, toSpace: 0) }
+                wm.agents[pid] = nil
+            }
+            deactivateReleasedBorrowed(released, frontPID: frontPID)
+            for (pid, app) in matchingAgents {
+                guard wm.processStart(pid) == app.startedAt else { continue }
+                terminate(pid)
+            }
+            if !matchingAgents.isEmpty || !released.isEmpty {
+                wm.scheduleCommit()
+            }
+            wm.scheduleAgentDisplayTeardownIfIdle(resetRetries: true)
             return .ok
         case .sessions:
             return CommandOutcome(success: true, error: nil, sessions: wm.agentSessions())
@@ -108,6 +152,16 @@ extension Engine {
             return withOneWindow(targets, for: command) { self.look(look, at: $0) }
         case .act(let action):
             return withOneWindow(targets, for: command) { self.act(action, on: $0) }
+        }
+    }
+
+    private func deactivateReleasedBorrowed(_ released: [(key: UInt32, value: BorrowedWindow)], frontPID: Int32) {
+        for (window, borrowed) in released {
+            guard borrowed.pid != frontPID,
+                  wm.agents[borrowed.pid] == nil,
+                  wm.server.facts(window) != nil,
+                  !wm.borrowedWindows.values.contains(where: { $0.pid == borrowed.pid }) else { continue }
+            wm.server.post(.active(false), to: window, pid: borrowed.pid)
         }
     }
 
@@ -142,7 +196,11 @@ extension Engine {
         wm.scheduler.after(2) { [weak self] in
             guard let self else { return done(launched) }
             guard self.wm.processStart(pid) == startedAt, self.wm.agents[pid]?.startedAt == startedAt else {
-                if self.wm.agents[pid]?.startedAt == startedAt { self.wm.agents[pid] = nil }
+                if self.wm.agents[pid]?.startedAt == startedAt {
+                    if self.wm.agents[pid]?.assignedSpace != nil { self.wm.server.assign(pid, toSpace: 0) }
+                    self.wm.agents[pid] = nil
+                    self.wm.scheduleAgentDisplayTeardownIfIdle(resetRetries: true)
+                }
                 let borrow = slot.map { "[id=<window>] agent @\($0) borrow" } ?? "[id=<window>] agent borrow"
                 return done(.failed("\(app) was already running and took over the launch, so any window it opened is the user's. "
                     + "To work in a window of the running \(app), use \(borrow)"))
@@ -196,8 +254,9 @@ extension Engine {
         case .record(let path, let raw):
             guard let file = file(path) else { return needsFullPath }
             runAfterActiveWork { [wm, weak pointerAnimator] reply in
-                wm.server.record(window.id, to: file, cursor: !raw, onEnded: {
+                wm.server.record(window.id, to: file, cursor: !raw, onEnded: { [weak wm] in
                     pointerAnimator?.cancel(window: window.id)
+                    wm?.scheduleAgentDisplayTeardownIfIdle()
                 }) { problem in
                     if problem == nil { pointerAnimator?.resetCursor(for: window.id) }
                     reply(problem)
@@ -206,7 +265,10 @@ extension Engine {
         case .stopRecording:
             runAfterActiveWork(stopsRecording: true) { [wm, pointerAnimator] reply in
                 pointerAnimator.resetCursor(for: window.id)
-                wm.server.stopRecording(window.id, completion: reply)
+                wm.server.stopRecording(window.id) { [weak wm] problem in
+                    wm?.scheduleAgentDisplayTeardownIfIdle()
+                    reply(problem)
+                }
             }
         }
         return .ok
