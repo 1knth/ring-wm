@@ -68,6 +68,9 @@ final class Engine {
     init(wm: WindowManager) {
         self.wm = wm
         self.pointerAnimator = AgentPointerAnimator(server: wm.server, scheduler: wm.scheduler)
+        self.pointerAnimator.refusal = { [weak self] window, pid in
+            self?.refusalToAct(window: window, pid: pid)
+        }
     }
 
     var tree: Tree { wm.tree }

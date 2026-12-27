@@ -15,27 +15,35 @@ struct AgentApp: Equatable {
     }
 }
 
+struct BorrowedWindow: Equatable {
+    let pid: Int32
+    let slot: String?
+}
+
 struct AgentSession: Equatable {
     var slot: String?
-    var workspace: String
+    var workspace: String?
     var pids: [Int32]
+    var borrowedPIDs: [Int32]
     var windowIDs: [UInt32]
+    var borrowedWindowIDs: [UInt32]
     var recording: Bool
     var visible: Bool
 
     var json: [String: Any] {
         [
             "slot": slot ?? NSNull(),
-            "workspace": workspace,
+            "workspace": workspace ?? NSNull(),
             "pids": pids.map(Int.init),
+            "borrowed_pids": borrowedPIDs.map(Int.init),
             "window_ids": windowIDs.map(Int.init),
+            "borrowed_window_ids": borrowedWindowIDs.map(Int.init),
             "recording": recording,
             "visible": visible,
         ]
     }
 }
 
-/// A window of an app an agent started, in the tree or not (a menu, a popup), as `agent windows` lists it.
 struct AgentWindow: Equatable {
     var id: UInt32
     var pid: Int32
@@ -45,10 +53,11 @@ struct AgentWindow: Equatable {
     var title: String
     var workspace: String?
     var isInSight: Bool
+    var borrowed: Bool = false
 
     var json: [String: Any] {
         ["id": Int(id), "pid": Int(pid), "level": level, "title": title, "workspace": workspace ?? NSNull(),
-         "visible": isInSight,
+         "visible": isInSight, "borrowed": borrowed,
          "rect": ["x": Int(frame.minX), "y": Int(frame.minY), "width": Int(frame.width), "height": Int(frame.height)]]
     }
 }
@@ -72,33 +81,73 @@ extension WindowManager {
 
     func forgetEndedAgents() {
         agents = agents.filter { pid, app in processStart(pid) == app.startedAt }
+        borrowedWindows = borrowedWindows.filter { id, borrowed in
+            server.facts(id)?.pid == borrowed.pid
+        }
     }
 
     func agentSessions() -> [AgentSession] {
         forgetEndedAgents()
-        var grouped: [String: (slot: String?, pids: [Int32])] = [:]
+        struct Bucket {
+            var launchedWorkspace: String?
+            var launchedPIDs: [Int32] = []
+            var borrowed: [(id: UInt32, pid: Int32)] = []
+        }
+        var grouped: [String?: Bucket] = [:]
         for (pid, app) in agents {
-            var entry = grouped[app.workspace] ?? (slot: app.slot, pids: [])
-            entry.pids.append(pid)
-            grouped[app.workspace] = entry
+            var entry = grouped[app.slot] ?? Bucket()
+            entry.launchedWorkspace = app.workspace
+            entry.launchedPIDs.append(pid)
+            grouped[app.slot] = entry
+        }
+        for (windowID, borrowed) in borrowedWindows {
+            var entry = grouped[borrowed.slot] ?? Bucket()
+            entry.borrowed.append((id: windowID, pid: borrowed.pid))
+            grouped[borrowed.slot] = entry
         }
         let ordered = grouped.sorted { lhs, rhs in
-            if lhs.value.slot == nil { return rhs.value.slot != nil }
-            if rhs.value.slot == nil { return false }
-            return lhs.key < rhs.key
+            switch (lhs.key, rhs.key) {
+            case (nil, nil): false
+            case (nil, _): true
+            case (_, nil): false
+            case (let left?, let right?): left < right
+            }
         }
-        return ordered.map { workspace, entry in
-            let pids = entry.pids.sorted()
-            let windows = pids.flatMap { server.windows(of: $0) }
-            let windowIDs = windows.map(\.key).sorted()
+        return ordered.map { slot, entry in
+            let launchedPIDs = entry.launchedPIDs.sorted()
+            let borrowedPIDs = Set(entry.borrowed.map(\.pid)).sorted()
+            var windowFacts: [UInt32: ServerFacts] = [:]
+            for pid in launchedPIDs {
+                for (id, facts) in server.windows(of: pid) {
+                    windowFacts[id] = facts
+                }
+            }
+            let borrowedWindowIDs = entry.borrowed.map(\.id).sorted()
+            for id in borrowedWindowIDs {
+                if let facts = server.facts(id) {
+                    windowFacts[id] = facts
+                }
+            }
+            let windowIDs = windowFacts.keys.sorted()
             let recording = windowIDs.contains { server.isRecording($0) }
-            let workspaceVisible = tree.existingWorkspace(named: workspace).map { tree.isVisible(workspace: $0) } ?? false
-            let visible = workspaceVisible || windows.contains { isInSight($0.key, $0.value) }
+            let workspace: String?
+            if let launchedWorkspace = entry.launchedWorkspace {
+                workspace = launchedWorkspace
+            } else {
+                let workspaces = Set(borrowedWindowIDs.compactMap { tree.con(window: $0)?.workspace?.name })
+                workspace = workspaces.count == 1 ? workspaces.first : nil
+            }
+            let workspaceVisible = entry.launchedWorkspace
+                .flatMap { tree.existingWorkspace(named: $0) }
+                .map { tree.isVisible(workspace: $0) } ?? false
+            let visible = workspaceVisible || windowFacts.contains { isInSight($0.key, $0.value) }
             return AgentSession(
-                slot: entry.slot,
+                slot: slot,
                 workspace: workspace,
-                pids: pids,
+                pids: launchedPIDs,
+                borrowedPIDs: borrowedPIDs,
                 windowIDs: windowIDs,
+                borrowedWindowIDs: borrowedWindowIDs,
                 recording: recording,
                 visible: visible
             )
@@ -161,15 +210,30 @@ extension WindowManager {
         if server.frontPID() == pid { scheduleFocusCheck() }
     }
 
-    func windows(ofApps pids: [Int32]) -> [AgentWindow] {
-        pids.flatMap { pid in
-            server.windows(of: pid).sorted { $0.key < $1.key }.map { id, facts in
-                let con = tree.con(window: id)
-                return AgentWindow(id: id, pid: pid, frame: facts.frame, level: facts.level,
-                                   title: con?.window?.title ?? records[id]?.description?.facts.title ?? "",
-                                   workspace: con?.workspace?.name, isInSight: isInSight(id, facts))
+    private func agentWindow(id: UInt32, facts: ServerFacts, borrowed: Bool) -> AgentWindow {
+        let con = tree.con(window: id)
+        return AgentWindow(id: id, pid: facts.pid, frame: facts.frame, level: facts.level,
+                           title: con?.window?.title ?? records[id]?.description?.facts.title ?? "",
+                           workspace: con?.workspace?.name, isInSight: isInSight(id, facts),
+                           borrowed: borrowed)
+    }
+
+    func windows(ofApps pids: [Int32], borrowedIDs: [UInt32] = []) -> [AgentWindow] {
+        var seen: Set<UInt32> = []
+        var result: [AgentWindow] = []
+        for pid in pids {
+            for (id, facts) in server.windows(of: pid).sorted(by: { $0.key < $1.key }) {
+                guard seen.insert(id).inserted else { continue }
+                let isBorrowed = borrowedWindows[id]?.pid == pid
+                result.append(agentWindow(id: id, facts: facts, borrowed: isBorrowed))
             }
         }
+        for id in borrowedIDs.sorted() {
+            guard seen.insert(id).inserted, let borrowed = borrowedWindows[id],
+                  let facts = server.facts(id), facts.pid == borrowed.pid else { continue }
+            result.append(agentWindow(id: id, facts: facts, borrowed: true))
+        }
+        return result
     }
 
     func isInSight(_ window: UInt32, _ facts: ServerFacts) -> Bool {

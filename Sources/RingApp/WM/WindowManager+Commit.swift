@@ -178,10 +178,12 @@ extension WindowManager {
         let desktopPID = server.desktopPID()
         let frontPID = server.frontPID()
         let focusInFlight = pendingFocus.map { scheduler.now - $0.at < FocusPolicy.grace } ?? false
+        let borrowedPIDs = Set(borrowedWindows.values.map(\.pid))
         var hide: Set<Int32> = []
         var deferred: Set<Int32> = []
         for (pid, placements) in placementsByPID {
             guard pid > 0, pid != ownPID, pid != desktopPID, agents[pid] == nil,
+                  !borrowedPIDs.contains(pid),
                   pid != focusedPID, pid != dragPID,
                   placements.allSatisfy({ !$0.isVisible }) else { continue }
             let placedIDs = Set(placements.map(\.window))
