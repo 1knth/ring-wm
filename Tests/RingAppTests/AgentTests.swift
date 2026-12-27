@@ -2070,10 +2070,16 @@ private let noSpaceCapabilities = ServerCapabilities(
     #expect(ad.frame.contains(h.desktop.frame(of: borrowed)))
     #expect(!h.wm.cornerParked.contains(borrowed))
 
+    h.desktop.clearLog()
     #expect(h.run("agent @demo release"))
     h.wait(0.5)
+    #expect(!ad.frame.intersects(h.desktop.frame(of: borrowed)))
+    #expect(h.desktop.displays[0].frame.intersects(h.desktop.frame(of: borrowed)))
     #expect(h.wm.ringHiddenPIDs.contains(zen))
     #expect(h.desktop.apps[zen]?.hidden == true)
+    let frameIndex = try #require(h.desktop.log.firstIndex(where: { $0.hasPrefix("frame \(borrowed) ") }))
+    let hideIndex = try #require(h.desktop.log.firstIndex(of: "hide app \(zen)"))
+    #expect(frameIndex < hideIndex)
     h.expectSound()
 }
 
@@ -2269,7 +2275,7 @@ private let noSpaceCapabilities = ServerCapabilities(
     h.wait(0.5)
     #expect(h.desktop.agentDisplay == nil)
     #expect(h.desktop.agentDisplayCreateCount == 1)
-    #expect(h.input.allowedPointerRects.isEmpty)
+    #expect(h.input.allowedPointerRects == [h.desktop.displays[0].frame])
 
     let pid2 = Int32(try #require(h.reply(to: "agent @b launch Notes")[0]["pid"] as? Int))
     let w2 = h.desktop.open(pid2, "notes", inBackground: true)
@@ -2318,4 +2324,122 @@ private let noSpaceCapabilities = ServerCapabilities(
     #expect(noSpaces.wm.cornerParked.contains(w2))
     #expect(noSpaces.input.allowedPointerRects.isEmpty)
     noSpaces.expectSound()
+}
+
+@Test func hostedCascadeSortsByAscendingClampedAreaAndScalesStepForLargeCounts() throws {
+    let display = FakeDesktop.Display(key: "A", frame: CGRect(x: 0, y: 0, width: 1440, height: 875),
+                                      spaces: [.init(id: 1)], shown: 1)
+    let h = Harness(config: plain, displays: [display])
+    h.desktop.supportsAgentDisplay = true
+    let browserPID = h.desktop.launch("Zen")
+    let browser = h.desktop.open(browserPID, "browser", frame: CGRect(x: 0, y: 0, width: 1440, height: 875))
+    let _ = h.desktop.open(h.desktop.launch("Ghostty"), "t")
+    h.start()
+
+    #expect(h.run("[id=\(browser)] move container to workspace 2"))
+    #expect(h.run("[id=\(browser)] agent @web borrow"))
+    h.wait(0.5)
+
+    let smallPID = Int32(try #require(h.reply(to: "agent @calc launch Calculator")[0]["pid"] as? Int))
+    let small = h.desktop.open(smallPID, "calc", frame: CGRect(x: 100, y: 100, width: 232, height: 322), inBackground: true) {
+        $0.resizable = false
+    }
+    h.wait(0.5)
+
+    #expect(browser < small)
+    let ad = try #require(h.desktop.agentDisplay)
+    let browserFrame = h.desktop.frame(of: browser)
+    let smallFrame = h.desktop.frame(of: small)
+    let usable = h.wm.agentDisplayUsableFrame(on: ad)
+    #expect(usable.contains(browserFrame))
+    #expect(usable.contains(smallFrame))
+    #expect(smallFrame.origin == usable.origin)
+    #expect(browserFrame.origin == CGPoint(x: usable.minX + 24, y: usable.minY + 24))
+    #expect(browserFrame.size == CGSize(width: 1440, height: 875))
+    #expect(smallFrame.size == CGSize(width: 232, height: 322))
+    #expect(!browserFrame.contains(smallFrame))
+    #expect(!smallFrame.contains(browserFrame))
+
+    let placement = try #require(h.wm.lastRender?.placement(of: small))
+    let count = 40
+    let frames = (0..<count).map { h.wm.agentDisplayFrame(for: placement, on: ad, index: $0, count: count) }
+    #expect(frames.allSatisfy { usable.contains($0) })
+    #expect(frames[1].minX - frames[0].minX < 24)
+    #expect(frames[1].minX - frames[0].minX >= 4)
+    #expect(frames.last!.minX > frames[count - 2].minX)
+    h.expectSound()
+}
+
+@Test func wakeAndInitialRepositionFailureRepositionOnceWithoutLooping() throws {
+    let h = Harness(config: plain)
+    h.desktop.supportsAgentDisplay = true
+    h.desktop.agentDisplayNeedsReposition = true
+    let _ = h.desktop.open(h.desktop.launch("Ghostty"), "t")
+    h.start()
+
+    let pid = Int32(try #require(h.reply(to: "agent launch Calculator")[0]["pid"] as? Int))
+    let _ = h.desktop.open(pid, "calc", inBackground: true)
+    h.wait(0.5)
+    #expect(h.desktop.agentDisplayRepositionCount == 0)
+
+    h.wm.displaysChanged()
+    h.wait(0.5)
+    #expect(h.desktop.agentDisplayRepositionCount == 1)
+    #expect(!h.desktop.agentDisplayNeedsReposition)
+
+    h.wm.displaysChanged()
+    h.wait(0.5)
+    #expect(h.desktop.agentDisplayRepositionCount == 1)
+
+    h.wm.displaysChanged(afterWake: true)
+    h.wait(0.5)
+    #expect(h.desktop.agentDisplayRepositionCount == 2)
+
+    h.wm.displaysChanged()
+    h.wait(0.5)
+    #expect(h.desktop.agentDisplayRepositionCount == 2)
+    h.expectSound()
+}
+
+@Test func stopUnhidesBeforeEvacuationAndSkipsAxWritesWhenUntrusted() throws {
+    let h = Harness(config: plain)
+    h.desktop.capabilities = noSpaceCapabilities
+    h.desktop.supportsAgentDisplay = true
+    let editor = h.desktop.launch("Editor")
+    let _ = h.desktop.open(editor, "doc")
+    h.start()
+
+    h.show("2")
+    let _ = h.desktop.open(h.desktop.launch("Ghostty"), "t")
+    h.wait(0.5)
+    #expect(h.wm.ringHiddenPIDs.contains(editor))
+
+    let pid = Int32(try #require(h.reply(to: "agent launch Calculator")[0]["pid"] as? Int))
+    let w = h.desktop.open(pid, "calc", inBackground: true)
+    h.wait(0.5)
+
+    h.desktop.clearLog()
+    h.wm.stop()
+    let unhideIndex = try #require(h.desktop.log.firstIndex(of: "unhide app \(editor)"))
+    let frameIndex = try #require(h.desktop.log.firstIndex(where: { $0.hasPrefix("frame \(w) ") }))
+    let releaseIndex = try #require(h.desktop.log.firstIndex(of: "release agent display"))
+    #expect(unhideIndex < frameIndex)
+    #expect(frameIndex < releaseIndex)
+
+    let untrusted = Harness(config: plain)
+    untrusted.desktop.supportsAgentDisplay = true
+    let _ = untrusted.desktop.open(untrusted.desktop.launch("Ghostty"), "t")
+    untrusted.start()
+    let untrustedPID = Int32(try #require(untrusted.reply(to: "agent launch Calculator")[0]["pid"] as? Int))
+    let uw = untrusted.desktop.open(untrustedPID, "calc", inBackground: true)
+    untrusted.wait(0.5)
+    untrusted.desktop.setHung(untrustedPID, true)
+    untrusted.desktop.accessibility.isTrusted = false
+    untrusted.desktop.clearLog()
+    let beforeStop = untrusted.scheduler.now
+    untrusted.wm.stop()
+    #expect(untrusted.scheduler.now == beforeStop)
+    #expect(!untrusted.desktop.log.contains(where: { $0.hasPrefix("frame \(uw) ") }))
+    #expect(untrusted.desktop.space(of: uw) == untrusted.home())
+    #expect(untrusted.desktop.agentDisplay == nil)
 }

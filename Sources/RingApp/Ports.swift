@@ -63,6 +63,8 @@ protocol WindowServer: AnyObject {
     var capabilities: ServerCapabilities { get }
     var onEvent: ((ServerEvent) -> Void)? { get set }
     var agentDisplay: AgentDisplayInfo? { get }
+    var hasAgentDisplayHandle: Bool { get }
+    var agentDisplayNeedsReposition: Bool { get }
 
     func ensureAgentDisplay() -> AgentDisplayInfo?
     func releaseAgentDisplay()

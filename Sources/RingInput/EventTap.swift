@@ -112,6 +112,18 @@ public final class EventTap {
         return best
     }
 
+    private static func isPointerEvent(_ type: CGEventType) -> Bool {
+        switch type {
+        case .mouseMoved,
+             .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
+             .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp,
+             .scrollWheel:
+            true
+        default:
+            false
+        }
+    }
+
     func handle(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             if shouldReenable?() ?? true {
@@ -123,8 +135,7 @@ public final class EventTap {
             }
             return Unmanaged.passUnretained(event)
         }
-        if mode == .active, !allowedPointerRects.isEmpty,
-           type == .mouseMoved || type == .leftMouseDragged || type == .rightMouseDragged || type == .otherMouseDragged {
+        if mode == .active, !allowedPointerRects.isEmpty, Self.isPointerEvent(type) {
             let location = event.location
             let clamped = Self.clampPoint(location, to: allowedPointerRects)
             if clamped != location {

@@ -47,15 +47,16 @@ CGRect rn_virtual_display_bounds(uint32_t displayID)
     return CGDisplayBounds(displayID);
 }
 
-static bool position_virtual_display(CGDirectDisplayID vdid)
+static bool find_anchor_display_in_list(CGDirectDisplayID vdid,
+                                        CGError (*fetch)(uint32_t, CGDirectDisplayID *, uint32_t *),
+                                        CGRect *outChosen)
 {
-    if (vdid == 0) return false;
     uint32_t count = 0;
-    if (CGGetOnlineDisplayList(0, NULL, &count) != kCGErrorSuccess || count == 0) return false;
+    if (fetch(0, NULL, &count) != kCGErrorSuccess || count == 0) return false;
     CGDirectDisplayID *list = calloc(count, sizeof(CGDirectDisplayID));
     if (!list) return false;
     uint32_t actual = 0;
-    CGError err = CGGetOnlineDisplayList(count, list, &actual);
+    CGError err = fetch(count, list, &actual);
     if (err != kCGErrorSuccess || actual == 0) {
         free(list);
         return false;
@@ -84,6 +85,18 @@ static bool position_virtual_display(CGDirectDisplayID vdid)
     }
     free(list);
     if (!hasChosen) return false;
+    *outChosen = chosen;
+    return true;
+}
+
+static bool position_virtual_display(CGDirectDisplayID vdid)
+{
+    if (vdid == 0) return false;
+    CGRect chosen = CGRectNull;
+    if (!find_anchor_display_in_list(vdid, CGGetActiveDisplayList, &chosen)
+        && !find_anchor_display_in_list(vdid, CGGetOnlineDisplayList, &chosen)) {
+        return false;
+    }
 
     int32_t originX = (int32_t)llround(CGRectGetMaxX(chosen));
     int32_t originY = (int32_t)llround(CGRectGetMaxY(chosen));
@@ -143,8 +156,6 @@ RNVirtualDisplayHandle rn_virtual_display_create(uint32_t width, uint32_t height
         if (![display applySettings:settings]) return NULL;
         CGDirectDisplayID vdid = display.displayID;
         if (vdid == 0) return NULL;
-
-        position_virtual_display(vdid);
 
         RNVirtualDisplayHandle handle = calloc(1, sizeof(struct RNVirtualDisplayRef));
         if (!handle) return NULL;

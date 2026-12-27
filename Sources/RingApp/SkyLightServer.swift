@@ -17,6 +17,7 @@ final class SkyLightServer: WindowServer {
     private var virtualDisplayHandle: RNVirtualDisplayHandle?
     private var virtualDisplayUUID: String?
     private var cachedAgentDisplay: AgentDisplayInfo?
+    private(set) var agentDisplayNeedsReposition = false
 
     private static let wantedEventKinds: [RNEventKind] = [
         .windowClose, .windowMove, .windowResize, .windowLevel,
@@ -51,13 +52,15 @@ final class SkyLightServer: WindowServer {
         windowManagerWindows.removeAll()
         stopRecordings()
         releaseAgentDisplay()
+        virtualDisplayUUID = nil
     }
 
     func stopRecordings() {
         let ending = recordings.values.compactMap(\.recorder)
         recordings.removeAll()
         for recorder in ending { recorder.stopForShutdown() }
-        for recorder in ending { _ = recorder.closed.wait(timeout: .now() + 2) }
+        let deadline = DispatchTime.now() + 2
+        for recorder in ending { _ = recorder.closed.wait(timeout: deadline) }
     }
 
     deinit {
@@ -103,12 +106,21 @@ final class SkyLightServer: WindowServer {
 
     // MARK: Displays and Spaces
 
+    var hasAgentDisplayHandle: Bool { virtualDisplayHandle != nil }
+
     var agentDisplay: AgentDisplayInfo? {
         guard let handle = virtualDisplayHandle else { return nil }
         let displayID = rn_virtual_display_id(handle)
         guard displayID != 0 else { return nil }
         if let cached = cachedAgentDisplay, cached.displayID == displayID,
            (!capabilities.moveToSpace || cached.spaceID != 0) {
+            let bounds = rn_virtual_display_bounds(displayID)
+            guard !bounds.isNull, !bounds.isEmpty else { return nil }
+            if bounds != cached.frame {
+                let updated = AgentDisplayInfo(displayID: displayID, spaceID: cached.spaceID, frame: bounds)
+                cachedAgentDisplay = updated
+                return updated
+            }
             return cached
         }
         return refreshAgentDisplayInfo(displayID: displayID)
@@ -123,33 +135,43 @@ final class SkyLightServer: WindowServer {
             rn_virtual_display_destroy(handle)
             return nil
         }
+        virtualDisplayUUID = nil
         virtualDisplayHandle = handle
+        var positioned = rn_virtual_display_reposition(handle)
         recordVirtualDisplayUUID(for: displayID)
         var info = refreshAgentDisplayInfo(displayID: displayID)
-        if capabilities.moveToSpace {
-            var attempts = 0
-            while (info == nil || info?.spaceID == 0), attempts < 25 {
-                usleep(2000)
-                attempts += 1
+        var attempts = 0
+        while (info == nil || (capabilities.moveToSpace && info?.spaceID == 0)), attempts < 50 {
+            usleep(5000)
+            attempts += 1
+            if !positioned {
+                positioned = rn_virtual_display_reposition(handle)
+            }
+            info = refreshAgentDisplayInfo(displayID: displayID)
+        }
+        if !positioned {
+            positioned = rn_virtual_display_reposition(handle)
+            if positioned {
                 info = refreshAgentDisplayInfo(displayID: displayID)
             }
         }
+        agentDisplayNeedsReposition = !positioned
         return info
     }
 
     func releaseAgentDisplay() {
+        agentDisplayNeedsReposition = false
         guard let handle = virtualDisplayHandle else {
             cachedAgentDisplay = nil
-            virtualDisplayUUID = nil
             return
         }
         rn_virtual_display_destroy(handle)
         virtualDisplayHandle = nil
-        virtualDisplayUUID = nil
         cachedAgentDisplay = nil
     }
 
     func repositionAgentDisplay() {
+        agentDisplayNeedsReposition = false
         guard let handle = virtualDisplayHandle else { return }
         _ = rn_virtual_display_reposition(handle)
         let displayID = rn_virtual_display_id(handle)

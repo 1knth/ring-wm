@@ -786,7 +786,7 @@ private func bind(_ keyCode: CGKeyCode, _ modifiers: Modifiers = mod, _ flags: K
         let primary = CGRect(x: 0, y: 0, width: 1440, height: 900)
         var warped: [CGPoint] = []
         var seenLocations: [CGPoint] = []
-        let active = EventTap(mode: .active, events: [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]) { _, event in
+        let active = EventTap(mode: .active, events: InputTap.tappedEvents) { _, event in
             seenLocations.append(event.location)
             return false
         }
@@ -804,12 +804,21 @@ private func bind(_ keyCode: CGKeyCode, _ modifiers: Modifiers = mod, _ flags: K
         #expect(outsideMove.location == CGPoint(x: 1439, y: 899))
         #expect(seenLocations.last == CGPoint(x: 1439, y: 899))
 
-        for dragType in [CGEventType.leftMouseDragged, .rightMouseDragged, .otherMouseDragged] {
-            let drag = Synth.mouse(dragType, at: CGPoint(x: 1800, y: 1100))
-            _ = active.handle(dragType, drag)
-            #expect(drag.location == CGPoint(x: 1439, y: 899))
+        for pointerType in [CGEventType.leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
+                            .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp,
+                            .otherMouseDown, .otherMouseUp] {
+            let event = Synth.mouse(pointerType, at: CGPoint(x: 1800, y: 1100))
+            _ = active.handle(pointerType, event)
+            #expect(event.location == CGPoint(x: 1439, y: 899))
         }
-        #expect(warped.count == 4)
+        let outsideScroll = Synth.wheel(vertical: -1, at: CGPoint(x: 1800, y: 1100))
+        _ = active.handle(.scrollWheel, outsideScroll)
+        #expect(outsideScroll.location == CGPoint(x: 1439, y: 899))
+        #expect(warped.count == 11)
+
+        let keyDown = Synth.key(Code.l, down: true)
+        _ = active.handle(.keyDown, keyDown)
+        #expect(warped.count == 11)
 
         let listenOnly = EventTap(mode: .listenOnly, events: [.mouseMoved]) { _, _ in false }
         listenOnly.allowedPointerRects = [primary]

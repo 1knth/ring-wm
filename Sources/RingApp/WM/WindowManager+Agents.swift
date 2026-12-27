@@ -170,22 +170,27 @@ extension WindowManager {
     }
 
     func updatePointerFence() {
-        if server.agentDisplay != nil {
+        if server.hasAgentDisplayHandle {
             input.allowedPointerRects = tree.outputs.compactMap { $0.output?.frame }
         } else {
             input.allowedPointerRects = []
         }
     }
 
-    func isHostedOnAgentDisplay(_ placement: WindowPlacement, record: WindowRecord) -> Bool {
-        guard server.agentDisplay != nil, !placement.isVisible else { return false }
+    func isHostedOnAgentDisplay(_ placement: WindowPlacement, record: WindowRecord,
+                                on agentDisplay: AgentDisplayInfo?) -> Bool {
+        guard agentDisplay != nil, !placement.isVisible else { return false }
         return agents[record.pid] != nil || borrowedWindows[placement.window]?.pid == record.pid
     }
 
-    func isHostedOnAgentDisplay(_ window: UInt32) -> Bool {
+    func isHostedOnAgentDisplay(_ window: UInt32, on agentDisplay: AgentDisplayInfo?) -> Bool {
         guard let placement = lastRender?.placement(of: window),
               let record = records[window], record.stage == .managed else { return false }
-        return isHostedOnAgentDisplay(placement, record: record)
+        return isHostedOnAgentDisplay(placement, record: record, on: agentDisplay)
+    }
+
+    func isHostedOnAgentDisplay(_ window: UInt32) -> Bool {
+        isHostedOnAgentDisplay(window, on: server.agentDisplay)
     }
 
     static let agentDisplayMenuBarHeight: CGFloat = 32
@@ -202,23 +207,42 @@ extension WindowManager {
         )
     }
 
-    func agentDisplayFrame(for placement: WindowPlacement, on display: AgentDisplayInfo,
-                           index: Int, count: Int) -> CGRect {
+    private func agentDisplayCascadeMetrics(on display: AgentDisplayInfo, count: Int)
+        -> (usable: CGRect, maxCascade: CGFloat, step: CGFloat, totalSpan: CGFloat)
+    {
         let usable = agentDisplayUsableFrame(on: display)
         let maxCascade = min(max(usable.width - min(usable.width, 320), 0),
                              max(usable.height - min(usable.height, 240), 0))
-        let totalSpan = min(CGFloat(max(count - 1, 0)) * Self.agentDisplayCascadeStep, maxCascade)
-        let offset = count > 1 ? min(CGFloat(index) * Self.agentDisplayCascadeStep, maxCascade) : 0
-        let origin = CGPoint(x: usable.minX + offset, y: usable.minY + offset)
-        let width = min(max(placement.frame.width, 1), max(usable.width - totalSpan, 1))
-        let height = min(max(placement.frame.height, 1), max(usable.height - totalSpan, 1))
-        return CGRect(origin: origin, size: CGSize(width: width, height: height))
+        guard count > 1 else { return (usable, maxCascade, 0, 0) }
+        let intervals = CGFloat(count - 1)
+        let rawSpan = intervals * Self.agentDisplayCascadeStep
+        let step = rawSpan > maxCascade
+            ? max(4, maxCascade / intervals)
+            : Self.agentDisplayCascadeStep
+        let totalSpan = min(intervals * step, maxCascade)
+        return (usable, maxCascade, step, totalSpan)
     }
 
-    func isOnAgentDisplay(_ window: UInt32, _ facts: ServerFacts) -> Bool {
-        guard let ad = server.agentDisplay else { return false }
+    func agentDisplayClampedSize(for placement: WindowPlacement, on display: AgentDisplayInfo, count: Int) -> CGSize {
+        let metrics = agentDisplayCascadeMetrics(on: display, count: count)
+        return CGSize(
+            width: min(max(placement.frame.width, 1), max(metrics.usable.width - metrics.totalSpan, 1)),
+            height: min(max(placement.frame.height, 1), max(metrics.usable.height - metrics.totalSpan, 1))
+        )
+    }
+
+    func agentDisplayFrame(for placement: WindowPlacement, on display: AgentDisplayInfo,
+                           index: Int, count: Int) -> CGRect {
+        let metrics = agentDisplayCascadeMetrics(on: display, count: count)
+        let offset = count > 1 ? min(CGFloat(index) * metrics.step, metrics.maxCascade) : 0
+        let origin = CGPoint(x: metrics.usable.minX + offset, y: metrics.usable.minY + offset)
+        return CGRect(origin: origin, size: agentDisplayClampedSize(for: placement, on: display, count: count))
+    }
+
+    func isOnAgentDisplay(_ window: UInt32, _ facts: ServerFacts, on agentDisplay: AgentDisplayInfo?) -> Bool {
+        guard let ad = agentDisplay else { return false }
         if usesSpaces, ad.spaceID != 0, facts.spaceID == ad.spaceID { return true }
-        if isHostedOnAgentDisplay(window) { return true }
+        if isHostedOnAgentDisplay(window, on: ad) { return true }
         if !facts.frame.isEmpty {
             let center = CGPoint(x: facts.frame.midX, y: facts.frame.midY)
             if ad.frame.contains(center) { return true }
@@ -226,9 +250,13 @@ extension WindowManager {
         return false
     }
 
+    func isOnAgentDisplay(_ window: UInt32, _ facts: ServerFacts) -> Bool {
+        isOnAgentDisplay(window, facts, on: server.agentDisplay)
+    }
+
     func evacuateAgentDisplay() {
         guard !isEvacuatingAgentDisplay else { return }
-        guard server.agentDisplay != nil else {
+        guard let ad = server.agentDisplay else {
             server.releaseAgentDisplay()
             updatePointerFence()
             return
@@ -243,7 +271,8 @@ extension WindowManager {
             ?? stages.home.values.first
             ?? displaySpaces.first?.shown
         for id in records.keys.sorted() {
-            guard let record = records[id], record.stage == .managed, isOnAgentDisplay(id, record.facts) else { continue }
+            guard let record = records[id], record.stage == .managed,
+                  isOnAgentDisplay(id, record.facts, on: ad) else { continue }
             if usesSpaces {
                 let outputUUID = tree.con(window: id)?.outputCon?.output?.uuid ?? tree.outputs.first?.output?.uuid
                 let key = outputUUID.flatMap { spaceKeys[$0] }
@@ -261,17 +290,19 @@ extension WindowManager {
                 records[id]?.facts.spaceID = space
             }
         }
-        var pendingWrites = 0
-        for entry in frameWrites {
-            ledger.invalidate(entry.id)
-            pendingWrites += 1
-            apps.setFrame(entry.id, pid: entry.record.pid, to: entry.frame) { _ in
-                pendingWrites -= 1
+        if apps.isTrusted {
+            var pendingWrites = 0
+            for entry in frameWrites {
+                ledger.invalidate(entry.id)
+                pendingWrites += 1
+                apps.setFrame(entry.id, pid: entry.record.pid, to: entry.frame) { _ in
+                    pendingWrites -= 1
+                }
+                entry.record.facts.frame = entry.frame
             }
-            entry.record.facts.frame = entry.frame
-        }
-        if pendingWrites > 0 {
-            scheduler.pump(until: { pendingWrites == 0 }, timeout: Self.agentDisplayEvacuationTimeout)
+            if pendingWrites > 0 {
+                scheduler.pump(until: { pendingWrites == 0 }, timeout: Self.agentDisplayEvacuationTimeout)
+            }
         }
         server.releaseAgentDisplay()
         updatePointerFence()

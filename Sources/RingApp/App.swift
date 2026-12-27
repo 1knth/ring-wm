@@ -445,7 +445,7 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         watch(NSWorkspace.activeSpaceDidChangeNotification) { [unowned self] _ in
             self.wm.handleSpacesChanged()
         }
-        watch(NSWorkspace.didWakeNotification) { [unowned self] _ in self.wm.displaysChanged() }
+        watch(NSWorkspace.didWakeNotification) { [unowned self] _ in self.wm.displaysChanged(afterWake: true) }
     }
 
     private func unwatchTheSystem() {
@@ -614,14 +614,17 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
     private func handOver(change: String) {
         guard beginShutDown(change) else { return }
         save()
+        ipc.stop()
+        input.stop()
+        overlays.removeAll()
+        server.onEvent = nil
+        accessibility.onEvent = nil
+        server.stopRecordings()
         watchdog?.disarm()
         watchdog = nil
         wm.stop()
-        input.stop()
-        overlays.removeAll()
         accessibility.stop()
         server.stop()
-        ipc.stop()
     }
 
     private func leave(_ done: @escaping () -> Void) {
@@ -641,12 +644,14 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         } else {
             save()
         }
+        ipc.stop()
         input.stop()
         overlays.removeAll()
-        wm.evacuateAgentDisplay()
-        server.stop()
-        ipc.stop()
+        server.onEvent = nil
+        accessibility.onEvent = nil
+        server.stopRecordings()
         wm.release(restoreFrames: trusted) { [unowned self] in
+            self.server.stop()
             self.watchdog?.disarm()
             self.watchdog = nil
             self.accessibility.stop()

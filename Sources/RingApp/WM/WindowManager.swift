@@ -125,6 +125,7 @@ final class WindowManager {
     /// The key of each output's Space roles, by output UUID.
     var spaceKeys: [String: String] = [:]
     var lastPhysicalDisplayFrames: [CGRect] = []
+    var agentDisplayNeedsReposition = false
     var isEvacuatingAgentDisplay = false
     /// The result of the last commit's layout pass.
     var lastRender: RenderResult?
@@ -318,11 +319,14 @@ final class WindowManager {
         tidying?.cancel()
         retry?.cancel()
         missionControlCheck?.cancel()
+        focusRecheck?.cancel()
+        focusRecheck = nil
         for work in trailingReasserts.values { work.cancel() }
         trailingReasserts.removeAll()
         trailingRejected.removeAll()
-        evacuateAgentDisplay()
+        agentDisplayNeedsReposition = false
         unhideRingHiddenPIDs()
+        evacuateAgentDisplay()
         unhidingPIDs.removeAll()
         deferredHidePIDs.removeAll()
         cornerParked.removeAll()
@@ -685,11 +689,19 @@ final class WindowManager {
     }
 
     /// The displays changed: outputs, Space roles, and everything that follows from them.
-    func displaysChanged() {
+    func displaysChanged(afterWake: Bool = false) {
         guard isRunning else { return }
+        if afterWake, server.hasAgentDisplayHandle {
+            agentDisplayNeedsReposition = true
+        }
         let physicalFrames = Self.sortedDisplayFrames(displays())
-        if !physicalFrames.isEmpty, physicalFrames != lastPhysicalDisplayFrames {
+        let physicalChanged = !physicalFrames.isEmpty && physicalFrames != lastPhysicalDisplayFrames
+        if physicalChanged {
             lastPhysicalDisplayFrames = physicalFrames
+        }
+        if server.hasAgentDisplayHandle,
+           physicalChanged || agentDisplayNeedsReposition || server.agentDisplayNeedsReposition {
+            agentDisplayNeedsReposition = false
             server.repositionAgentDisplay()
         }
         // A display that came, went or woke may have lost what its Spaces were told.

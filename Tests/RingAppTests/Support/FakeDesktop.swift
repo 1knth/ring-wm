@@ -153,6 +153,7 @@ final class FakeDesktop {
     var focusDelay: TimeInterval = 0
     var supportsAgentDisplay = false
     var agentDisplayReady = true
+    var agentDisplayNeedsReposition = false
     private(set) var hasVirtualDisplayHandle = false
     private(set) var agentDisplay: AgentDisplayInfo?
     private(set) var agentDisplayCreateCount = 0
@@ -205,6 +206,7 @@ final class FakeDesktop {
     }
 
     fileprivate func releaseAgentDisplay() {
+        agentDisplayNeedsReposition = false
         guard hasVirtualDisplayHandle || agentDisplay != nil else { return }
         hasVirtualDisplayHandle = false
         agentDisplay = nil
@@ -214,6 +216,7 @@ final class FakeDesktop {
     }
 
     fileprivate func repositionAgentDisplay() {
+        agentDisplayNeedsReposition = false
         guard hasVirtualDisplayHandle else { return }
         if let existing = agentDisplay {
             agentDisplay = AgentDisplayInfo(displayID: existing.displayID, spaceID: existing.spaceID,
@@ -955,6 +958,8 @@ final class FakeWindowServer: WindowServer {
 
     var capabilities: ServerCapabilities { desktop.capabilities }
     var agentDisplay: AgentDisplayInfo? { desktop.agentDisplay }
+    var hasAgentDisplayHandle: Bool { desktop.hasVirtualDisplayHandle }
+    var agentDisplayNeedsReposition: Bool { desktop.agentDisplayNeedsReposition }
 
     func ensureAgentDisplay() -> AgentDisplayInfo? { desktop.ensureAgentDisplay() }
     func releaseAgentDisplay() { desktop.releaseAgentDisplay() }
