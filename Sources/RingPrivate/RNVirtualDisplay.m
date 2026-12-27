@@ -89,6 +89,38 @@ static bool find_anchor_display_in_list(CGDirectDisplayID vdid,
     return true;
 }
 
+static CGError configure_virtual_display_origin(CGDirectDisplayID vdid,
+                                                int32_t originX,
+                                                int32_t originY,
+                                                bool suppressFade)
+{
+    CGDisplayConfigRef cfg = NULL;
+    CGError err = CGBeginDisplayConfiguration(&cfg);
+    if (err != kCGErrorSuccess) return err;
+    if (!cfg) return kCGErrorFailure;
+
+    if (suppressFade) {
+        err = CGConfigureDisplayFadeEffect(cfg, 0, 0, 0, 0, 0);
+        if (err != kCGErrorSuccess) {
+            CGCancelDisplayConfiguration(cfg);
+            return err;
+        }
+    }
+    if (CGDisplayIsInMirrorSet(vdid)) {
+        err = CGConfigureDisplayMirrorOfDisplay(cfg, vdid, kCGNullDirectDisplay);
+        if (err != kCGErrorSuccess) {
+            CGCancelDisplayConfiguration(cfg);
+            return err;
+        }
+    }
+    err = CGConfigureDisplayOrigin(cfg, vdid, originX, originY);
+    if (err != kCGErrorSuccess) {
+        CGCancelDisplayConfiguration(cfg);
+        return err;
+    }
+    return CGCompleteDisplayConfiguration(cfg, kCGConfigureForSession);
+}
+
 static bool position_virtual_display(CGDirectDisplayID vdid)
 {
     if (vdid == 0) return false;
@@ -108,15 +140,11 @@ static bool position_virtual_display(CGDirectDisplayID vdid)
         return true;
     }
 
-    CGDisplayConfigRef cfg = NULL;
-    if (CGBeginDisplayConfiguration(&cfg) != kCGErrorSuccess || !cfg) return false;
-    CGConfigureDisplayFadeEffect(cfg, 0, 0, 0, 0, 0);
-    CGConfigureDisplayMirrorOfDisplay(cfg, vdid, kCGNullDirectDisplay);
-    if (CGConfigureDisplayOrigin(cfg, vdid, originX, originY) != kCGErrorSuccess) {
-        CGCancelDisplayConfiguration(cfg);
-        return false;
+    CGError err = configure_virtual_display_origin(vdid, originX, originY, true);
+    if (err == kCGErrorNotImplemented) {
+        err = configure_virtual_display_origin(vdid, originX, originY, false);
     }
-    return CGCompleteDisplayConfiguration(cfg, kCGConfigureForSession) == kCGErrorSuccess;
+    return err == kCGErrorSuccess;
 }
 
 RNVirtualDisplayHandle rn_virtual_display_create(uint32_t width, uint32_t height, bool hiDPI)
