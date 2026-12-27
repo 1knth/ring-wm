@@ -62,6 +62,8 @@ final class Harness {
             return nil
         }
         engine.terminate = { [unowned desktop] pid in desktop.terminate(pid) }
+        engine.signalTerm = { [unowned desktop] pid in desktop.signalTerm(pid) }
+        engine.processClock = { [unowned desktop] in desktop.scheduler.now }
         engine.launch = { [unowned self, unowned desktop] name, arguments, done in
             self.launchArguments = arguments
             // The app is up a moment after it was asked for.

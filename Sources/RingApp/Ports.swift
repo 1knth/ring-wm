@@ -149,10 +149,6 @@ protocol WindowServer: AnyObject {
     var isMissionControlShowing: Bool { get }
 }
 
-extension WindowServer {
-    var hasActiveRecordings: Bool { false }
-}
-
 // MARK: Accessibility
 
 /// What an app says about one of its windows.

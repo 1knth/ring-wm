@@ -51,6 +51,8 @@ final class Engine {
     var exec: (String) -> Void = { Exec.spawn($0) }
     /// Quits an app, for `kill client`.
     var terminate: (Int32) -> Void = { _ in }
+    var signalTerm: (Int32) -> Void = { _ in }
+    var processClock: () -> TimeInterval = { Date().timeIntervalSince1970 }
     /// `bar mode` and `bar hidden_state`: changes a bar's stored settings. False when there is no such bar.
     var changeBar: (Command) -> Bool = { _ in false }
     /// `agent launch`: starts a new instance of an app, by name, bundle identifier or path, with its command
@@ -64,6 +66,9 @@ final class Engine {
     /// The window the running command's criteria name by number, which need not be one in the tree. See `agent`.
     var named: UInt32?
     let pointerAnimator: AgentPointerAnimator
+    var pendingLaunches: [UUID: PendingAgentLaunch] = [:]
+    var activeClosings: [UUID: AgentClosingOperation] = [:]
+    var activeKeyboardWaits: [UUID: (window: UInt32, pid: Int32, wait: KeyboardWait)] = [:]
 
     init(wm: WindowManager) {
         self.wm = wm

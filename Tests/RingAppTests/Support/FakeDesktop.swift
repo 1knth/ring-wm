@@ -134,12 +134,37 @@ final class FakeDesktop {
     fileprivate(set) var captured: [(window: UInt32, path: String, native: Bool)] = []
     fileprivate(set) var capturedTimes: [TimeInterval] = []
     fileprivate(set) var recordingStoppedTimes: [(window: UInt32, time: TimeInterval)] = []
+    fileprivate final class PendingRecordingStart {
+        let path: String
+        let cursor: Bool
+        let onEnded: () -> Void
+        var startCompletion: ((String?) -> Void)?
+        var cancelled = false
+        var stopCompletions: [(String?) -> Void] = []
+        var startWork: ScheduledWork?
+
+        init(path: String, cursor: Bool, onEnded: @escaping () -> Void, startCompletion: @escaping (String?) -> Void) {
+            self.path = path
+            self.cursor = cursor
+            self.onEnded = onEnded
+            self.startCompletion = startCompletion
+        }
+    }
+
     /// The windows being recorded, and the files.
     fileprivate(set) var recording: [UInt32: String] = [:]
+    fileprivate(set) var startingRecordings: [UInt32: String] = [:]
+    fileprivate var pendingRecordingStarts: [UInt32: PendingRecordingStart] = [:]
     fileprivate(set) var stoppingRecordings: Set<UInt32> = []
+    fileprivate var stoppingRecordingCompletions: [UInt32: [(String?) -> Void]] = [:]
     fileprivate(set) var recordingCursor: Set<UInt32> = []
+    var recordingStartDelay: TimeInterval = 0.1
+    var recordingStopDelay: TimeInterval = 0.1
+    var recordingStopErrors: [UInt32: String] = [:]
     fileprivate(set) var terminatedPIDs: [Int32] = []
     var refusesTerminatePIDs: Set<Int32> = []
+    fileprivate(set) var signaledTermPIDs: [Int32] = []
+    var refusesSigtermPIDs: Set<Int32> = []
     fileprivate(set) var cursorUpdates: [(time: TimeInterval, window: UInt32, update: AgentCursorUpdate)] = []
     fileprivate var recordingEnded: [UInt32: () -> Void] = [:]
     var shouldPost: (UInt32, AgentInput) -> Bool = { _, _ in true }
@@ -230,7 +255,27 @@ final class FakeDesktop {
     }
 
     fileprivate func stopRecordings() {
+        let pendingStarts = pendingRecordingStarts
+        pendingRecordingStarts.removeAll()
+        startingRecordings.removeAll()
+        for (_, pending) in pendingStarts {
+            pending.cancelled = true
+            pending.startWork?.cancel()
+            pending.startWork = nil
+            pending.onEnded()
+            let startReply = pending.startCompletion
+            pending.startCompletion = nil
+            startReply?("recording stopped")
+            let stops = pending.stopCompletions
+            pending.stopCompletions.removeAll()
+            for stop in stops { stop(nil) }
+        }
+        let stopping = stoppingRecordingCompletions
+        stoppingRecordingCompletions.removeAll()
         stoppingRecordings.removeAll()
+        for (_, completions) in stopping {
+            for completion in completions { completion(nil) }
+        }
         let active = recording.keys.sorted()
         guard !active.isEmpty else { return }
         record("stop recordings \(active.map(String.init).joined(separator: ","))")
@@ -423,6 +468,13 @@ final class FakeDesktop {
         terminatedPIDs.append(pid)
         record("terminate \(pid)")
         guard !refusesTerminatePIDs.contains(pid) else { return }
+        quit(pid)
+    }
+
+    func signalTerm(_ pid: Int32) {
+        signaledTermPIDs.append(pid)
+        record("sigterm \(pid)")
+        guard !refusesSigtermPIDs.contains(pid) else { return }
         quit(pid)
     }
 
@@ -1045,25 +1097,77 @@ final class FakeWindowServer: WindowServer {
 
     func record(_ window: UInt32, to path: String, cursor: Bool, onEnded: @escaping () -> Void, completion: @escaping (String?) -> Void) {
         guard desktop.mayCapture else { return completion("ring may not record the screen") }
-        guard desktop.recording[window] == nil else { return completion("window \(window) is already being recorded") }
-        desktop.recording[window] = path
-        if cursor { desktop.recordingCursor.insert(window) }
-        desktop.recordingEnded[window] = onEnded
-        desktop.scheduler.after(0.1) { completion(nil) }
+        guard desktop.recording[window] == nil,
+              desktop.pendingRecordingStarts[window] == nil,
+              !desktop.stoppingRecordings.contains(window) else {
+            return completion("window \(window) is already being recorded")
+        }
+        let pending = FakeDesktop.PendingRecordingStart(
+            path: path,
+            cursor: cursor,
+            onEnded: onEnded,
+            startCompletion: completion
+        )
+        desktop.startingRecordings[window] = path
+        desktop.pendingRecordingStarts[window] = pending
+        pending.startWork = desktop.scheduler.after(desktop.recordingStartDelay) { [weak desktop, weak pending] in
+            guard let desktop, let pending, desktop.pendingRecordingStarts[window] === pending else { return }
+            desktop.pendingRecordingStarts[window] = nil
+            desktop.startingRecordings[window] = nil
+            guard !pending.cancelled else { return }
+            desktop.recording[window] = pending.path
+            if pending.cursor { desktop.recordingCursor.insert(window) }
+            desktop.recordingEnded[window] = pending.onEnded
+            let startReply = pending.startCompletion
+            pending.startCompletion = nil
+            startReply?(nil)
+        }
     }
 
     func stopRecording(_ window: UInt32, completion: @escaping (String?) -> Void) {
+        if let pending = desktop.pendingRecordingStarts[window] {
+            pending.stopCompletions.append(completion)
+            guard !pending.cancelled else { return }
+            pending.cancelled = true
+            pending.startWork?.cancel()
+            pending.startWork = nil
+            desktop.stoppingRecordings.insert(window)
+            desktop.recordingStoppedTimes.append((window, desktop.scheduler.now))
+            desktop.scheduler.after(desktop.recordingStopDelay) { [weak desktop, weak pending] in
+                guard let desktop, let pending, desktop.pendingRecordingStarts[window] === pending else { return }
+                desktop.pendingRecordingStarts[window] = nil
+                desktop.startingRecordings[window] = nil
+                desktop.stoppingRecordings.remove(window)
+                let error = desktop.recordingStopErrors.removeValue(forKey: window)
+                pending.onEnded()
+                let startReply = pending.startCompletion
+                pending.startCompletion = nil
+                startReply?("recording stopped")
+                let stops = pending.stopCompletions
+                pending.stopCompletions.removeAll()
+                for reply in stops { reply(error) }
+            }
+            return
+        }
+        if desktop.stoppingRecordings.contains(window) {
+            desktop.stoppingRecordingCompletions[window, default: []].append(completion)
+            return
+        }
         guard desktop.recording.removeValue(forKey: window) != nil else {
             return completion("window \(window) is not being recorded")
         }
         desktop.recordingCursor.remove(window)
         desktop.recordingStoppedTimes.append((window, desktop.scheduler.now))
         desktop.stoppingRecordings.insert(window)
+        desktop.stoppingRecordingCompletions[window, default: []].append(completion)
         let onEnded = desktop.recordingEnded.removeValue(forKey: window)
-        desktop.scheduler.after(0.1) { [weak desktop] in
-            desktop?.stoppingRecordings.remove(window)
+        desktop.scheduler.after(desktop.recordingStopDelay) { [weak desktop] in
+            guard let desktop else { return }
+            desktop.stoppingRecordings.remove(window)
+            let completions = desktop.stoppingRecordingCompletions.removeValue(forKey: window) ?? []
+            let error = desktop.recordingStopErrors.removeValue(forKey: window)
             onEnded?()
-            completion(nil)
+            for reply in completions { reply(error) }
         }
     }
 
@@ -1073,6 +1177,8 @@ final class FakeWindowServer: WindowServer {
 
     func isRecording(_ window: UInt32) -> Bool {
         desktop.recording[window] != nil
+            || desktop.startingRecordings[window] != nil
+            || desktop.stoppingRecordings.contains(window)
     }
 
     func isRecordingWithCursor(_ window: UInt32) -> Bool {
@@ -1080,7 +1186,9 @@ final class FakeWindowServer: WindowServer {
     }
 
     var hasActiveRecordings: Bool {
-        !desktop.recording.isEmpty || !desktop.stoppingRecordings.isEmpty
+        !desktop.recording.isEmpty
+            || !desktop.startingRecordings.isEmpty
+            || !desktop.stoppingRecordings.isEmpty
     }
 
     func updateRecordingCursor(_ update: AgentCursorUpdate, for window: UInt32) {

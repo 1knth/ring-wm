@@ -56,9 +56,18 @@ final class SkyLightServer: WindowServer {
     }
 
     func stopRecordings() {
-        let ending = recordings.values.compactMap(\.recorder)
+        let slots = Array(recordings.values)
         recordings.removeAll()
-        for recorder in ending { recorder.stopForShutdown() }
+        var ending: [AgentRecorder] = []
+        for slot in slots {
+            slot.isStopping = true
+            if let recorder = slot.recorder {
+                ending.append(recorder)
+                recorder.stopForShutdown()
+            } else {
+                slot.completeStart("recording stopped")
+            }
+        }
         let deadline = DispatchTime.now() + 2
         for recorder in ending { _ = recorder.closed.wait(timeout: deadline) }
     }
@@ -610,14 +619,18 @@ final class SkyLightServer: WindowServer {
     func record(_ window: UInt32, to path: String, cursor: Bool, onEnded: @escaping () -> Void, completion: @escaping (String?) -> Void) {
         if let refusal = refusalToRecord() { return completion(refusal) }
         guard recordings[window] == nil else { return completion("window \(window) is already being recorded") }
-        let slot = RecordingSlot(showsCursor: cursor)
+        let slot = RecordingSlot(showsCursor: cursor, startCompletion: completion)
         recordings[window] = slot
         SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: false) { [weak self, weak slot] content, error in
             DispatchQueue.main.async { [weak self, weak slot] in
-                guard let self, let slot, self.recordings[window] === slot else { return completion("recording stopped") }
+                guard let self, let slot, self.recordings[window] === slot, !slot.isStopping else {
+                    slot?.completeStart("recording stopped")
+                    return
+                }
                 guard let target = content?.windows.first(where: { $0.windowID == window }) else {
                     self.recordings[window] = nil
-                    return completion(error?.localizedDescription ?? "ScreenCaptureKit does not list window \(window)")
+                    slot.completeStart(error?.localizedDescription ?? "ScreenCaptureKit does not list window \(window)")
+                    return
                 }
                 let filter = SCContentFilter(desktopIndependentWindow: target)
                 let recorder: AgentRecorder
@@ -630,7 +643,8 @@ final class SkyLightServer: WindowServer {
                     }
                 } catch {
                     self.recordings[window] = nil
-                    return completion(error.localizedDescription)
+                    slot.completeStart(error.localizedDescription)
+                    return
                 }
                 slot.recorder = recorder
                 recorder.start { [weak self, weak slot] problem in
@@ -638,26 +652,34 @@ final class SkyLightServer: WindowServer {
                         if let self, let slot, self.recordings[window] === slot {
                             self.recordings[window] = nil
                         }
-                        return completion(problem)
+                        slot?.completeStart(problem)
+                        return
                     }
-                    slot?.isRunning = true
-                    completion(nil)
+                    if let slot, !slot.isStopping {
+                        slot.isRunning = true
+                    }
+                    slot?.completeStart(nil)
                 }
             }
         }
     }
 
     func stopRecording(_ window: UInt32, completion: @escaping (String?) -> Void) {
-        guard let slot = recordings[window], slot.isRunning, !slot.isStopping, let recorder = slot.recorder else {
+        guard let slot = recordings[window] else {
             return completion("window \(window) is not being recorded")
         }
         slot.isStopping = true
-        recorder.stop(completion: completion)
+        if let recorder = slot.recorder {
+            recorder.stop(completion: completion)
+            return
+        }
+        recordings[window] = nil
+        slot.completeStart("recording stopped")
+        completion(nil)
     }
 
     func isRecording(_ window: UInt32) -> Bool {
-        guard let slot = recordings[window] else { return false }
-        return slot.isRunning && !slot.isStopping
+        recordings[window] != nil
     }
 
     func isRecordingWithCursor(_ window: UInt32) -> Bool {
@@ -681,8 +703,16 @@ private final class RecordingSlot {
     var recorder: AgentRecorder?
     var isRunning = false
     var isStopping = false
+    private var startCompletion: ((String?) -> Void)?
 
-    init(showsCursor: Bool) {
+    init(showsCursor: Bool, startCompletion: @escaping (String?) -> Void) {
         self.showsCursor = showsCursor
+        self.startCompletion = startCompletion
+    }
+
+    func completeStart(_ problem: String?) {
+        let callback = startCompletion
+        startCompletion = nil
+        callback?(problem)
     }
 }

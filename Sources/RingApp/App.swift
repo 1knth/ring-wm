@@ -362,11 +362,10 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
             self.scheduleSave()
             return true
         }
-        engine.terminate = { pid in
+        engine.terminate = { pid in NSRunningApplication(processIdentifier: pid)?.terminate() }
+        engine.signalTerm = { pid in
             guard pid > 0 else { return }
-            if NSRunningApplication(processIdentifier: pid)?.terminate() != true {
-                _ = kill(pid, SIGTERM)
-            }
+            _ = kill(pid, SIGTERM)
         }
         engine.changeBar = { [unowned self] command in self.changeBar(command) }
         engine.launch = { app, arguments, done in Self.launchInBackground(app, arguments, done) }

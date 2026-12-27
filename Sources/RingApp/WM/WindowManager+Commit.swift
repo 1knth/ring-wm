@@ -343,6 +343,7 @@ extension WindowManager {
                 return
             }
         }
+        scheduleAgentDisplayTeardownIfIdle()
     }
 
     private func draw(_ result: RenderResult, activeAgentDisplay: AgentDisplayInfo?) {
