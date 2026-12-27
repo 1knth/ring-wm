@@ -11,7 +11,7 @@ extension WindowManager {
     func commit() {
         commitScheduled = false
         // While Mission Control is up, windows are not where they seem to be; the commit runs when it closes.
-        guard isRunning, !isPausedForPermission, !isMissionControlActive else { return }
+        guard isRunning, !isPausedForPermission, !isMissionControlActive, !isEvacuatingAgentDisplay else { return }
         Trace.mark("queue")
         let result = render(tree)
         lastRender = result
@@ -86,19 +86,32 @@ extension WindowManager {
         var spaces: [UInt32: UInt64] = [:]
         var wanted: [UInt32: UInt64] = [:]
         let agentDisplay = server.agentDisplay
+        let hostedIndices: [UInt32: Int]
+        if agentDisplay != nil {
+            let ids = result.windows.compactMap { placement -> UInt32? in
+                guard let record = records[placement.window], record.stage == .managed,
+                      placement.frame.width >= 1, placement.frame.height >= 1,
+                      isHostedOnAgentDisplay(placement, record: record) else { return nil }
+                return placement.window
+            }.sorted()
+            hostedIndices = Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($1, $0) })
+        } else {
+            hostedIndices = [:]
+        }
         for placement in result.windows {
             guard let record = records[placement.window], record.stage == .managed,
                   placement.frame.width >= 1, placement.frame.height >= 1 else { continue }
-            let hosted = isHostedOnAgentDisplay(placement, record: record)
+            let cascadeIndex = hostedIndices[placement.window]
+            let hosted = cascadeIndex != nil
             if !usesSpaces, !placement.isVisible, !hosted, skipParkingPIDs.contains(record.pid) { continue }
             var space: UInt64?
             var targetFrame = placement.frame
             var targetVisible = placement.isVisible
             var targetScreen = placement.outputUUID.flatMap { screens[$0] }
                 ?? front.map { ScreenArea(frame: $0.frame, visibleFrame: $0.visibleFrame) }
-            if hosted, let ad = agentDisplay {
-                targetFrame = agentDisplayFrame(for: placement, on: ad)
-                targetScreen = ScreenArea(frame: ad.frame)
+            if let cascadeIndex, let ad = agentDisplay {
+                targetFrame = agentDisplayFrame(for: placement, on: ad, index: cascadeIndex, count: hostedIndices.count)
+                targetScreen = ScreenArea(frame: ad.frame, visibleFrame: agentDisplayUsableFrame(on: ad))
                 if usesSpaces, ad.spaceID != 0 {
                     space = ad.spaceID
                 } else {
@@ -124,7 +137,8 @@ extension WindowManager {
         wantedSpaces = wanted
         directAgents()
         let orderedScreens = result.outputs.map { ScreenArea(frame: $0.frame, visibleFrame: $0.visibleFrame) }
-        let plan = Placement.plan(targets: targets, spaces: spaces, screens: orderedScreens)
+        let avoiding = agentDisplay.map { [$0.frame] } ?? []
+        let plan = Placement.plan(targets: targets, spaces: spaces, screens: orderedScreens, avoiding: avoiding)
         cornerParked = plan.parked
 
         // Spaces first: a window that goes off screen leaves at once, and one that comes on screen already has

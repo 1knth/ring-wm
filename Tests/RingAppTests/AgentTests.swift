@@ -2129,6 +2129,166 @@ private let noSpaceCapabilities = ServerCapabilities(
         CGRect(x: 1440, y: 0, width: 1920, height: 1080),
     ])
     #expect(h.desktop.agentDisplay!.frame.contains(h.desktop.frame(of: w)))
+
+    h.wm.displaysChanged()
+    h.wait(0.5)
+    #expect(h.desktop.agentDisplayRepositionCount == 1)
+
+    let shorterRight = FakeDesktop.Display(key: "B", frame: CGRect(x: 1440, y: 0, width: 1920, height: 900),
+                                           spaces: [.init(id: 2)], shown: 2)
+    let tallerLeft = FakeDesktop.Display(key: "A", frame: CGRect(x: 0, y: 0, width: 1440, height: 1080),
+                                         spaces: h.desktop.displays[0].spaces, shown: h.desktop.displays[0].shown)
+    h.desktop.setDisplays([tallerLeft, shorterRight])
+    h.wm.displaysChanged()
+    h.wait(0.5)
+    #expect(h.desktop.agentDisplayRepositionCount == 2)
+    #expect(h.desktop.agentDisplay?.frame.origin == CGPoint(x: 3360, y: 900))
+    h.expectSound()
+}
+
+@Test func hostedWindowsCascadeBelowMenuBarWithoutFullOcclusionAndKeep1920Width() throws {
+    let wideDisplay = FakeDesktop.Display(key: "A", frame: CGRect(x: 0, y: 0, width: 1920, height: 1080),
+                                          spaces: [.init(id: 1)], shown: 1)
+    let h = Harness(config: plain, displays: [wideDisplay])
+    h.desktop.supportsAgentDisplay = true
+    let _ = h.desktop.open(h.desktop.launch("Ghostty"), "t")
+    h.start()
+
+    let pidA = Int32(try #require(h.reply(to: "agent @a launch Calculator")[0]["pid"] as? Int))
+    let wA = h.desktop.open(pidA, "a", inBackground: true)
+    h.wait(0.5)
+
+    let ad = try #require(h.desktop.agentDisplay)
+    let singleFrame = h.desktop.frame(of: wA)
+    #expect(singleFrame.origin == CGPoint(x: ad.frame.minX, y: ad.frame.minY + 32))
+    #expect(singleFrame.width == 1920)
+    #expect(singleFrame.height == ad.frame.height - 32)
+
+    let pidB = Int32(try #require(h.reply(to: "agent @b launch Notes")[0]["pid"] as? Int))
+    let wB = h.desktop.open(pidB, "b", inBackground: true)
+    h.wait(0.5)
+
+    let frameA = h.desktop.frame(of: wA)
+    let frameB = h.desktop.frame(of: wB)
+    let usable = CGRect(x: ad.frame.minX, y: ad.frame.minY + 32,
+                        width: ad.frame.width, height: ad.frame.height - 32)
+    #expect(usable.contains(frameA))
+    #expect(usable.contains(frameB))
+    #expect(frameA.origin == CGPoint(x: usable.minX, y: usable.minY))
+    #expect(frameB.origin == CGPoint(x: usable.minX + 24, y: usable.minY + 24))
+    #expect(frameB.minX - frameA.minX == 24)
+    #expect(frameB.minY - frameA.minY == 24)
+    #expect(frameB.maxX - frameA.maxX == 24)
+    #expect(frameB.maxY - frameA.maxY == 24)
+    #expect(!frameB.contains(frameA))
+    #expect(!frameA.contains(frameB))
+    h.expectSound()
+}
+
+@Test func cornerParkedUserWindowAvoidsActiveVirtualDisplay() throws {
+    let h = Harness(config: plain)
+    h.desktop.capabilities = noSpaceCapabilities
+    h.desktop.supportsAgentDisplay = true
+    let editor = h.desktop.launch("Editor")
+    let visibleEditor = h.desktop.open(editor, "main")
+    let hiddenEditor = h.desktop.open(editor, "aux")
+    h.start()
+
+    #expect(h.run("[id=\(hiddenEditor)] move container to workspace 2"))
+    h.wait(0.5)
+    #expect(h.wm.cornerParked.contains(hiddenEditor))
+    #expect(h.desktop.frame(of: hiddenEditor).origin == CGPoint(x: 1439, y: 899))
+
+    let pid = Int32(try #require(h.reply(to: "agent launch Calculator")[0]["pid"] as? Int))
+    let _ = h.desktop.open(pid, "calc", inBackground: true)
+    h.wait(0.5)
+
+    let ad = try #require(h.desktop.agentDisplay)
+    let parkedFrame = h.desktop.frame(of: hiddenEditor)
+    #expect(h.wm.cornerParked.contains(hiddenEditor))
+    #expect(!parkedFrame.intersects(ad.frame))
+    #expect(parkedFrame.origin.x < 0)
+    #expect(h.desktop.displays[0].frame.contains(h.desktop.frame(of: visibleEditor)))
+    h.expectSound()
+}
+
+@Test func evacuationStopsRecordingsAndWaitsForAxWritesBeforeReleasingVirtualDisplay() throws {
+    let h = Harness(config: plain)
+    h.desktop.supportsAgentDisplay = true
+    let _ = h.desktop.open(h.desktop.launch("Ghostty"), "t")
+    h.start()
+
+    let pid = Int32(try #require(h.reply(to: "agent launch Calculator")[0]["pid"] as? Int))
+    let w = h.desktop.open(pid, "calc", inBackground: true)
+    h.wait(0.5)
+    #expect(h.run("[id=\(w)] agent record /tmp/evac.mov"))
+    h.wait(0.2)
+    #expect(h.desktop.recording[w] == "/tmp/evac.mov")
+
+    h.desktop.accessibility.answerDelay = 0.2
+    h.desktop.clearLog()
+    let beforeStop = h.scheduler.now
+    h.wm.stop()
+
+    let stopRecIndex = try #require(h.desktop.log.firstIndex(of: "stop recordings \(w)"))
+    let moveIndex = try #require(h.desktop.log.firstIndex(where: { $0.hasPrefix("move \(w) > ") }))
+    let frameIndex = try #require(h.desktop.log.firstIndex(where: { $0.hasPrefix("frame \(w) ") }))
+    let releaseIndex = try #require(h.desktop.log.firstIndex(of: "release agent display"))
+    #expect(stopRecIndex < releaseIndex)
+    #expect(moveIndex < releaseIndex)
+    #expect(frameIndex < releaseIndex)
+    #expect(h.scheduler.now - beforeStop >= 0.2)
+    #expect(h.scheduler.now - beforeStop < 0.5)
+    #expect(h.desktop.recording.isEmpty)
+    #expect(h.desktop.agentDisplay == nil)
+
+    let hung = Harness(config: plain)
+    hung.desktop.supportsAgentDisplay = true
+    let _ = hung.desktop.open(hung.desktop.launch("Ghostty"), "t")
+    hung.start()
+    let hungPID = Int32(try #require(hung.reply(to: "agent launch Calculator")[0]["pid"] as? Int))
+    let _ = hung.desktop.open(hungPID, "calc", inBackground: true)
+    hung.wait(0.5)
+    hung.desktop.setHung(hungPID, true)
+    let beforeHungStop = hung.scheduler.now
+    hung.wm.stop()
+    #expect(hung.scheduler.now - beforeHungStop >= 0.5)
+    #expect(hung.desktop.agentDisplay == nil)
+    #expect(hung.desktop.agentDisplayReleaseCount == 1)
+}
+
+@Test func delayedVirtualDisplayNeverLeaksDuplicateAndMovesWindowsOnDisplaysChanged() throws {
+    let h = Harness(config: plain)
+    h.desktop.supportsAgentDisplay = true
+    h.desktop.agentDisplayReady = false
+    let _ = h.desktop.open(h.desktop.launch("Ghostty"), "t")
+    h.start()
+
+    let pid1 = Int32(try #require(h.reply(to: "agent @a launch Calculator")[0]["pid"] as? Int))
+    let w1 = h.desktop.open(pid1, "calc", inBackground: true)
+    h.wait(0.5)
+    #expect(h.desktop.agentDisplay == nil)
+    #expect(h.desktop.agentDisplayCreateCount == 1)
+    #expect(h.input.allowedPointerRects.isEmpty)
+
+    let pid2 = Int32(try #require(h.reply(to: "agent @b launch Notes")[0]["pid"] as? Int))
+    let w2 = h.desktop.open(pid2, "notes", inBackground: true)
+    h.wait(0.5)
+    #expect(h.desktop.agentDisplay == nil)
+    #expect(h.desktop.agentDisplayCreateCount == 1)
+
+    h.desktop.finishAgentDisplayInitialization()
+    h.wm.displaysChanged()
+    h.wait(0.5)
+
+    let ad = try #require(h.desktop.agentDisplay)
+    #expect(h.desktop.agentDisplayCreateCount == 1)
+    #expect(h.desktop.agentDisplayRepositionCount == 0)
+    #expect(h.input.allowedPointerRects == [h.desktop.displays[0].frame])
+    #expect(h.desktop.space(of: w1) == ad.spaceID)
+    #expect(h.desktop.space(of: w2) == ad.spaceID)
+    #expect(ad.frame.contains(h.desktop.frame(of: w1)))
+    #expect(ad.frame.contains(h.desktop.frame(of: w2)))
     h.expectSound()
 }
 

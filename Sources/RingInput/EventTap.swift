@@ -23,7 +23,10 @@ public final class EventTap {
 
     public var shouldReenable: (() -> Bool)?
     public var allowedPointerRects: [CGRect] = []
-    var warpCursor: (CGPoint) -> Void = { _ = CGWarpMouseCursorPosition($0) }
+    var warpCursor: (CGPoint) -> Void = {
+        _ = CGWarpMouseCursorPosition($0)
+        _ = CGAssociateMouseAndMouseCursorPosition(1)
+    }
     var onStopped: (() -> Void)?
 
     private let handler: Handler

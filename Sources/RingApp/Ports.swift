@@ -132,6 +132,7 @@ protocol WindowServer: AnyObject {
     func record(_ window: UInt32, to path: String, cursor: Bool, onEnded: @escaping () -> Void, completion: @escaping (String?) -> Void)
     /// Ends a window's recording. Completes with what went wrong, nil when the file is closed and plays.
     func stopRecording(_ window: UInt32, completion: @escaping (String?) -> Void)
+    func stopRecordings()
     func isRecording(_ window: UInt32) -> Bool
     func isRecordingWithCursor(_ window: UInt32) -> Bool
     func updateRecordingCursor(_ update: AgentCursorUpdate, for window: UInt32)
@@ -316,6 +317,7 @@ protocol Scheduler: AnyObject {
     /// Runs `work` on the next turn of the main loop.
     func soon(_ work: @escaping () -> Void)
     @discardableResult func after(_ delay: TimeInterval, _ work: @escaping () -> Void) -> ScheduledWork
+    func pump(until done: () -> Bool, timeout: TimeInterval)
 }
 
 final class MainScheduler: Scheduler {
@@ -331,5 +333,14 @@ final class MainScheduler: Scheduler {
             if !scheduled.isCancelled { work() }
         }
         return scheduled
+    }
+
+    func pump(until done: () -> Bool, timeout: TimeInterval) {
+        guard !done() else { return }
+        let deadline = now + max(timeout, 0)
+        while !done(), now < deadline {
+            let remaining = deadline - now
+            RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: min(0.01, remaining)))
+        }
     }
 }

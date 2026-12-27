@@ -188,10 +188,31 @@ extension WindowManager {
         return isHostedOnAgentDisplay(placement, record: record)
     }
 
-    func agentDisplayFrame(for placement: WindowPlacement, on display: AgentDisplayInfo) -> CGRect {
-        let width = min(max(placement.frame.width, 1), display.frame.width)
-        let height = min(max(placement.frame.height, 1), display.frame.height)
-        return CGRect(origin: display.frame.origin, size: CGSize(width: width, height: height))
+    static let agentDisplayMenuBarHeight: CGFloat = 32
+    static let agentDisplayCascadeStep: CGFloat = 24
+    static let agentDisplayEvacuationTimeout: TimeInterval = 0.5
+
+    func agentDisplayUsableFrame(on display: AgentDisplayInfo) -> CGRect {
+        let topInset = display.frame.height > Self.agentDisplayMenuBarHeight ? Self.agentDisplayMenuBarHeight : 0
+        return CGRect(
+            x: display.frame.minX,
+            y: display.frame.minY + topInset,
+            width: max(display.frame.width, 1),
+            height: max(display.frame.height - topInset, 1)
+        )
+    }
+
+    func agentDisplayFrame(for placement: WindowPlacement, on display: AgentDisplayInfo,
+                           index: Int, count: Int) -> CGRect {
+        let usable = agentDisplayUsableFrame(on: display)
+        let maxCascade = min(max(usable.width - min(usable.width, 320), 0),
+                             max(usable.height - min(usable.height, 240), 0))
+        let totalSpan = min(CGFloat(max(count - 1, 0)) * Self.agentDisplayCascadeStep, maxCascade)
+        let offset = count > 1 ? min(CGFloat(index) * Self.agentDisplayCascadeStep, maxCascade) : 0
+        let origin = CGPoint(x: usable.minX + offset, y: usable.minY + offset)
+        let width = min(max(placement.frame.width, 1), max(usable.width - totalSpan, 1))
+        let height = min(max(placement.frame.height, 1), max(usable.height - totalSpan, 1))
+        return CGRect(origin: origin, size: CGSize(width: width, height: height))
     }
 
     func isOnAgentDisplay(_ window: UInt32, _ facts: ServerFacts) -> Bool {
@@ -206,8 +227,17 @@ extension WindowManager {
     }
 
     func evacuateAgentDisplay() {
-        guard server.agentDisplay != nil else { return }
+        guard !isEvacuatingAgentDisplay else { return }
+        guard server.agentDisplay != nil else {
+            server.releaseAgentDisplay()
+            updatePointerFence()
+            return
+        }
+        isEvacuatingAgentDisplay = true
+        defer { isEvacuatingAgentDisplay = false }
+        server.stopRecordings()
         var moves: [UInt64: [UInt32]] = [:]
+        var frameWrites: [(id: UInt32, record: WindowRecord, frame: CGRect)] = []
         let fallbackFrame = tree.outputs.first?.output?.visibleFrame ?? tree.outputs.first?.output?.frame
         let fallbackHome = tree.outputs.first?.output.flatMap { spaceKeys[$0.uuid] }.flatMap { stages.home[$0] }
             ?? stages.home.values.first
@@ -222,9 +252,7 @@ extension WindowManager {
                 }
             }
             if let targetFrame = lastRender?.placement(of: id)?.frame ?? fallbackFrame {
-                ledger.invalidate(id)
-                apps.setFrame(id, pid: record.pid, to: targetFrame) { _ in }
-                record.facts.frame = targetFrame
+                frameWrites.append((id, record, targetFrame))
             }
         }
         for space in moves.keys.sorted() {
@@ -232,6 +260,18 @@ extension WindowManager {
             for id in windows {
                 records[id]?.facts.spaceID = space
             }
+        }
+        var pendingWrites = 0
+        for entry in frameWrites {
+            ledger.invalidate(entry.id)
+            pendingWrites += 1
+            apps.setFrame(entry.id, pid: entry.record.pid, to: entry.frame) { _ in
+                pendingWrites -= 1
+            }
+            entry.record.facts.frame = entry.frame
+        }
+        if pendingWrites > 0 {
+            scheduler.pump(until: { pendingWrites == 0 }, timeout: Self.agentDisplayEvacuationTimeout)
         }
         server.releaseAgentDisplay()
         updatePointerFence()

@@ -152,46 +152,88 @@ final class FakeDesktop {
     var unhideDelay: TimeInterval = 0
     var focusDelay: TimeInterval = 0
     var supportsAgentDisplay = false
+    var agentDisplayReady = true
+    private(set) var hasVirtualDisplayHandle = false
     private(set) var agentDisplay: AgentDisplayInfo?
     private(set) var agentDisplayCreateCount = 0
     private(set) var agentDisplayReleaseCount = 0
     private(set) var agentDisplayRepositionCount = 0
-    var agentDisplaySize = CGSize(width: 1440, height: 900)
+    var agentDisplaySize = CGSize(width: 1920, height: 1080)
+    private var pendingAgentDisplaySpace: UInt64 = 0
 
-    private func physicalUnionMax() -> CGPoint {
-        var union = CGRect.null
-        for display in displays {
-            union = union.isNull ? display.frame : union.union(display.frame)
+    private func agentDisplayOrigin() -> CGPoint {
+        var chosen: CGRect?
+        for display in displays where !display.frame.isEmpty {
+            if let current = chosen {
+                if display.frame.maxX > current.maxX
+                    || (display.frame.maxX == current.maxX && display.frame.maxY > current.maxY) {
+                    chosen = display.frame
+                }
+            } else {
+                chosen = display.frame
+            }
         }
-        return union.isNull ? .zero : CGPoint(x: union.maxX, y: union.maxY)
+        return chosen.map { CGPoint(x: $0.maxX, y: $0.maxY) } ?? .zero
     }
 
     fileprivate func ensureAgentDisplay() -> AgentDisplayInfo? {
-        if let existing = agentDisplay { return existing }
+        if hasVirtualDisplayHandle {
+            if agentDisplay == nil, agentDisplayReady, pendingAgentDisplaySpace != 0 {
+                agentDisplay = AgentDisplayInfo(displayID: 999, spaceID: pendingAgentDisplaySpace,
+                                                frame: CGRect(origin: agentDisplayOrigin(), size: agentDisplaySize))
+            }
+            return agentDisplay
+        }
         guard supportsAgentDisplay else { return nil }
+        hasVirtualDisplayHandle = true
         nextSpace += 1
-        let origin = physicalUnionMax()
-        let info = AgentDisplayInfo(displayID: 999, spaceID: nextSpace, frame: CGRect(origin: origin, size: agentDisplaySize))
-        agentDisplay = info
+        pendingAgentDisplaySpace = nextSpace
         agentDisplayCreateCount += 1
-        record("create agent display \(info.spaceID)")
+        record("create agent display \(pendingAgentDisplaySpace)")
+        guard agentDisplayReady else { return nil }
+        let info = AgentDisplayInfo(displayID: 999, spaceID: pendingAgentDisplaySpace,
+                                    frame: CGRect(origin: agentDisplayOrigin(), size: agentDisplaySize))
+        agentDisplay = info
         return info
     }
 
+    func finishAgentDisplayInitialization() {
+        agentDisplayReady = true
+        guard hasVirtualDisplayHandle, agentDisplay == nil, pendingAgentDisplaySpace != 0 else { return }
+        agentDisplay = AgentDisplayInfo(displayID: 999, spaceID: pendingAgentDisplaySpace,
+                                        frame: CGRect(origin: agentDisplayOrigin(), size: agentDisplaySize))
+    }
+
     fileprivate func releaseAgentDisplay() {
-        guard agentDisplay != nil else { return }
+        guard hasVirtualDisplayHandle || agentDisplay != nil else { return }
+        hasVirtualDisplayHandle = false
         agentDisplay = nil
+        pendingAgentDisplaySpace = 0
         agentDisplayReleaseCount += 1
         record("release agent display")
     }
 
     fileprivate func repositionAgentDisplay() {
-        guard let existing = agentDisplay else { return }
-        let origin = physicalUnionMax()
-        agentDisplay = AgentDisplayInfo(displayID: existing.displayID, spaceID: existing.spaceID,
-                                        frame: CGRect(origin: origin, size: existing.frame.size))
+        guard hasVirtualDisplayHandle else { return }
+        if let existing = agentDisplay {
+            agentDisplay = AgentDisplayInfo(displayID: existing.displayID, spaceID: existing.spaceID,
+                                            frame: CGRect(origin: agentDisplayOrigin(), size: existing.frame.size))
+        }
         agentDisplayRepositionCount += 1
         record("reposition agent display")
+    }
+
+    fileprivate func stopRecordings() {
+        let active = recording.keys.sorted()
+        guard !active.isEmpty else { return }
+        record("stop recordings \(active.map(String.init).joined(separator: ","))")
+        for window in active {
+            recording.removeValue(forKey: window)
+            recordingCursor.remove(window)
+            recordingStoppedTimes.append((window, scheduler.now))
+            let onEnded = recordingEnded.removeValue(forKey: window)
+            onEnded?()
+        }
     }
 
     func setDisplays(_ next: [Display]) {
@@ -1006,6 +1048,10 @@ final class FakeWindowServer: WindowServer {
             onEnded?()
             completion(nil)
         }
+    }
+
+    func stopRecordings() {
+        desktop.stopRecordings()
     }
 
     func isRecording(_ window: UInt32) -> Bool {

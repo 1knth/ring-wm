@@ -61,19 +61,39 @@ static bool position_virtual_display(CGDirectDisplayID vdid)
         return false;
     }
 
-    CGRect physicalUnion = CGRectNull;
+    bool hasChosen = false;
+    CGRect chosen = CGRectNull;
     for (uint32_t i = 0; i < actual; i++) {
         CGDirectDisplayID candidate = list[i];
         if (candidate == vdid || rn_is_virtual_display(candidate)) continue;
         CGRect bounds = CGDisplayBounds(candidate);
         if (CGRectIsEmpty(bounds)) continue;
-        physicalUnion = CGRectIsNull(physicalUnion) ? bounds : CGRectUnion(physicalUnion, bounds);
+        if (!hasChosen) {
+            chosen = bounds;
+            hasChosen = true;
+        } else {
+            double candidateMaxX = CGRectGetMaxX(bounds);
+            double chosenMaxX = CGRectGetMaxX(chosen);
+            double candidateMaxY = CGRectGetMaxY(bounds);
+            double chosenMaxY = CGRectGetMaxY(chosen);
+            if (candidateMaxX > chosenMaxX
+                || (candidateMaxX == chosenMaxX && candidateMaxY > chosenMaxY)) {
+                chosen = bounds;
+            }
+        }
     }
     free(list);
-    if (CGRectIsNull(physicalUnion)) return false;
+    if (!hasChosen) return false;
 
-    int32_t originX = (int32_t)llround(CGRectGetMaxX(physicalUnion));
-    int32_t originY = (int32_t)llround(CGRectGetMaxY(physicalUnion));
+    int32_t originX = (int32_t)llround(CGRectGetMaxX(chosen));
+    int32_t originY = (int32_t)llround(CGRectGetMaxY(chosen));
+
+    CGRect currentBounds = CGDisplayBounds(vdid);
+    if (!CGRectIsEmpty(currentBounds)
+        && llround(CGRectGetMinX(currentBounds)) == originX
+        && llround(CGRectGetMinY(currentBounds)) == originY) {
+        return true;
+    }
 
     CGDisplayConfigRef cfg = NULL;
     if (CGBeginDisplayConfiguration(&cfg) != kCGErrorSuccess || !cfg) return false;
@@ -102,7 +122,7 @@ RNVirtualDisplayHandle rn_virtual_display_create(uint32_t width, uint32_t height
         descriptor.vendorID = RNVirtualDisplayVendorID;
         descriptor.productID = RNVirtualDisplayModelID;
         descriptor.serialNum = 1;
-        descriptor.sizeInMillimeters = CGSizeMake(300, 190);
+        descriptor.sizeInMillimeters = CGSizeMake(480, 270);
         descriptor.maxPixelsWide = hiDPI ? width * 2 : width;
         descriptor.maxPixelsHigh = hiDPI ? height * 2 : height;
         descriptor.queue = dispatch_get_main_queue();

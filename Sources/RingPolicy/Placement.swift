@@ -64,7 +64,8 @@ public enum Placement {
     /// - Parameters:
     ///   - spaces: the Space each window is on now, as WindowServer reports it. A window missing here is moved
     ///     if it has a destination.
-    public static func plan(targets: [WindowTarget], spaces: [UInt32: UInt64], screens: [ScreenArea]) -> PlacementPlan {
+    public static func plan(targets: [WindowTarget], spaces: [UInt32: UInt64], screens: [ScreenArea],
+                            avoiding: [CGRect] = []) -> PlacementPlan {
         var plan = PlacementPlan()
         for target in targets {
             if let destination = target.space {
@@ -78,7 +79,7 @@ public enum Placement {
                     width: max(target.frame.width, target.actualSize?.width ?? 0, target.minSize?.width ?? 0),
                     height: max(target.frame.height, target.actualSize?.height ?? 0, target.minSize?.height ?? 0)
                 )
-                let origin = parkedOrigin(size: effectiveSize, on: screen, screens: screens)
+                let origin = parkedOrigin(size: effectiveSize, on: screen, screens: screens, avoiding: avoiding)
                 plan.frames[target.id] = CGRect(origin: origin, size: effectiveSize)
                 plan.parked.insert(target.id)
             } else {
@@ -102,13 +103,14 @@ public enum Placement {
         return clamped
     }
 
-    public static func parkedOrigin(size: CGSize, on screen: ScreenArea, screens: [ScreenArea] = []) -> CGPoint {
+    public static func parkedOrigin(size: CGSize, on screen: ScreenArea, screens: [ScreenArea] = [],
+                                    avoiding: [CGRect] = []) -> CGPoint {
         let ordered = [screen] + screens.filter { $0 != screen }
         var best: CGPoint?
         var least = (actual: CGFloat.infinity, clamped: CGFloat.infinity)
         for display in ordered {
             let area = display.area
-            let others = ordered.filter { $0 != display }.map(\.frame)
+            let others = ordered.filter { $0 != display }.map(\.frame) + avoiding
             let headroom = min(CGFloat(64), area.height)
             let candidates = [
                 CGPoint(x: area.maxX - 1, y: area.maxY - 1),

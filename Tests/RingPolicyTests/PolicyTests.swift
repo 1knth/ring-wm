@@ -764,6 +764,25 @@ private func target(_ id: UInt32, visible: Bool, space: UInt64?, screen: ScreenA
     #expect(Placement.parkedOrigin(size: size, on: tallLeft, screens: [tallLeft, shorterRight]) == CGPoint(x: -2619, y: 1079))
 }
 
+@Test func parkedCornerAvoidsVirtualDisplayAtBottomRightCorner() {
+    let size = CGSize(width: 700, height: 800)
+    let virtualDisplay = CGRect(x: 1440, y: 900, width: 1920, height: 1080)
+    let origin = Placement.parkedOrigin(size: size, on: screenA, screens: [screenA], avoiding: [virtualDisplay])
+    #expect(origin == CGPoint(x: -699, y: 899))
+    #expect(!CGRect(origin: origin, size: size).intersects(virtualDisplay))
+
+    let plan = Placement.plan(
+        targets: [target(2, visible: false, space: nil, screen: screenA)],
+        spaces: [2: 1],
+        screens: [screenA],
+        avoiding: [virtualDisplay]
+    )
+    let parkedFrame = plan.frames[2]!
+    #expect(plan.parked == [2])
+    #expect(parkedFrame.origin == CGPoint(x: -699, y: 899))
+    #expect(!parkedFrame.intersects(virtualDisplay))
+}
+
 @Test func rescueFloatingFramePullsCornerParkedWindowsBackOnScreen() {
     let screen = ScreenArea(frame: CGRect(x: 0, y: 0, width: 1440, height: 900),
                             visibleFrame: CGRect(x: 0, y: 25, width: 1440, height: 875))

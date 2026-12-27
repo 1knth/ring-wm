@@ -47,6 +47,23 @@ final class VirtualScheduler: Scheduler {
         settle()
     }
 
+    func pump(until done: () -> Bool, timeout: TimeInterval) {
+        let end = now + max(timeout, 0)
+        settle()
+        while !done() {
+            guard let next = timers.filter({ !$0.work.isCancelled && $0.due <= end })
+                .min(by: { ($0.due, $0.order) < ($1.due, $1.order) }) else {
+                break
+            }
+            now = max(now, next.due)
+            settle()
+        }
+        if !done(), now < end {
+            now = end
+            settle()
+        }
+    }
+
     /// The number of timers still waiting.
     var pendingTimers: Int { timers.filter { !$0.work.isCancelled }.count }
 
