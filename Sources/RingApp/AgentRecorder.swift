@@ -484,6 +484,7 @@ final class AgentRecorder: NSObject, SCStreamDelegate, SCStreamOutput {
         configuration.queueDepth = 8
         configuration.pixelFormat = kCVPixelFormatType_32BGRA
         configuration.showsCursor = false
+        configuration.ignoreGlobalClipSingleWindow = true
         return configuration
     }
 

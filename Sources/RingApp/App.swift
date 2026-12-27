@@ -643,6 +643,7 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         }
         input.stop()
         overlays.removeAll()
+        wm.evacuateAgentDisplay()
         server.stop()
         ipc.stop()
         wm.release(restoreFrames: trusted) { [unowned self] in

@@ -53,9 +53,20 @@ enum AgentCursorUpdate: Equatable {
     case release(CGPoint)
 }
 
+struct AgentDisplayInfo: Equatable {
+    let displayID: UInt32
+    let spaceID: UInt64
+    let frame: CGRect
+}
+
 protocol WindowServer: AnyObject {
     var capabilities: ServerCapabilities { get }
     var onEvent: ((ServerEvent) -> Void)? { get set }
+    var agentDisplay: AgentDisplayInfo? { get }
+
+    func ensureAgentDisplay() -> AgentDisplayInfo?
+    func releaseAgentDisplay()
+    func repositionAgentDisplay()
 
     /// Each display's Spaces and the one it shows, in Mission Control's order. Nil when WindowServer did not
     /// answer, which says nothing about the Spaces: what was known before still holds.
@@ -287,6 +298,7 @@ protocol Input: AnyObject {
     /// A password field has the keyboard to itself: no key reaches ring's bindings.
     var isSecureInput: Bool { get }
     var isSuspended: Bool { get set }
+    var allowedPointerRects: [CGRect] { get set }
 }
 
 // MARK: Time

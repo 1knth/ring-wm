@@ -151,6 +151,52 @@ final class FakeDesktop {
     var hideDelay: TimeInterval = 0
     var unhideDelay: TimeInterval = 0
     var focusDelay: TimeInterval = 0
+    var supportsAgentDisplay = false
+    private(set) var agentDisplay: AgentDisplayInfo?
+    private(set) var agentDisplayCreateCount = 0
+    private(set) var agentDisplayReleaseCount = 0
+    private(set) var agentDisplayRepositionCount = 0
+    var agentDisplaySize = CGSize(width: 1440, height: 900)
+
+    private func physicalUnionMax() -> CGPoint {
+        var union = CGRect.null
+        for display in displays {
+            union = union.isNull ? display.frame : union.union(display.frame)
+        }
+        return union.isNull ? .zero : CGPoint(x: union.maxX, y: union.maxY)
+    }
+
+    fileprivate func ensureAgentDisplay() -> AgentDisplayInfo? {
+        if let existing = agentDisplay { return existing }
+        guard supportsAgentDisplay else { return nil }
+        nextSpace += 1
+        let origin = physicalUnionMax()
+        let info = AgentDisplayInfo(displayID: 999, spaceID: nextSpace, frame: CGRect(origin: origin, size: agentDisplaySize))
+        agentDisplay = info
+        agentDisplayCreateCount += 1
+        record("create agent display \(info.spaceID)")
+        return info
+    }
+
+    fileprivate func releaseAgentDisplay() {
+        guard agentDisplay != nil else { return }
+        agentDisplay = nil
+        agentDisplayReleaseCount += 1
+        record("release agent display")
+    }
+
+    fileprivate func repositionAgentDisplay() {
+        guard let existing = agentDisplay else { return }
+        let origin = physicalUnionMax()
+        agentDisplay = AgentDisplayInfo(displayID: existing.displayID, spaceID: existing.spaceID,
+                                        frame: CGRect(origin: origin, size: existing.frame.size))
+        agentDisplayRepositionCount += 1
+        record("reposition agent display")
+    }
+
+    func setDisplays(_ next: [Display]) {
+        displays = next
+    }
 
     func clearLog() { log.removeAll() }
     func endRecordingUnexpectedly(_ window: UInt32) {
@@ -413,7 +459,8 @@ final class FakeDesktop {
 
     fileprivate func accessibilityFinds(_ id: UInt32) -> Bool {
         guard let window = windows[id] else { return false }
-        guard window.askedAboutByAccessibility || displays.contains(where: { $0.shown == window.space }) else { return false }
+        let onAgentDisplay = agentDisplay.map { $0.spaceID == window.space } ?? false
+        guard window.askedAboutByAccessibility || onAgentDisplay || displays.contains(where: { $0.shown == window.space }) else { return false }
         windows[id]?.askedAboutByAccessibility = true
         return true
     }
@@ -676,7 +723,7 @@ final class FakeDesktop {
 
     fileprivate func moveWindows(_ ids: [UInt32], to space: UInt64) -> Bool {
         guard capabilities.moveToSpace else { return false }
-        guard displayIndex(ofSpace: space) != nil else {
+        guard displayIndex(ofSpace: space) != nil || agentDisplay?.spaceID == space else {
             violation("move to a Space that does not exist: \(space)")
             return true
         }
@@ -865,6 +912,11 @@ final class FakeWindowServer: WindowServer {
     init(desktop: FakeDesktop) { self.desktop = desktop }
 
     var capabilities: ServerCapabilities { desktop.capabilities }
+    var agentDisplay: AgentDisplayInfo? { desktop.agentDisplay }
+
+    func ensureAgentDisplay() -> AgentDisplayInfo? { desktop.ensureAgentDisplay() }
+    func releaseAgentDisplay() { desktop.releaseAgentDisplay() }
+    func repositionAgentDisplay() { desktop.repositionAgentDisplay() }
 
     func displaySpaces() -> [DisplaySpaces]? {
         guard !desktop.spacesUnreadable else { return nil }
@@ -872,7 +924,9 @@ final class FakeWindowServer: WindowServer {
             .map { DisplaySpaces(display: $0.key, shown: $0.shown, spaces: $0.spaces) }
     }
 
-    func spaceExists(_ space: UInt64) -> Bool { desktop.displayIndex(ofSpace: space) != nil }
+    func spaceExists(_ space: UInt64) -> Bool {
+        desktop.displayIndex(ofSpace: space) != nil || desktop.agentDisplay?.spaceID == space
+    }
 
     func windows(known: Set<UInt32>) -> [UInt32: ServerFacts]? {
         guard !desktop.windowsUnreadable else { return nil }
@@ -1109,6 +1163,7 @@ final class FakeInput: Input {
     var userActedRecently = false
     var isSecureInput = false
     var isSuspended = false
+    var allowedPointerRects: [CGRect] = []
     /// When a mouse button last went down, on the scheduler's clock.
     var lastMouseDown: TimeInterval?
 

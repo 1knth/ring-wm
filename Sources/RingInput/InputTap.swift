@@ -148,6 +148,11 @@ public final class InputTap {
         set { tap.shouldReenable = newValue }
     }
 
+    public var allowedPointerRects: [CGRect] {
+        get { tap.allowedPointerRects }
+        set { tap.allowedPointerRects = newValue }
+    }
+
     // MARK: Configuration
 
     /// While true no binding matches, no drag begins and the owner is not asked: every new event passes

@@ -14,6 +14,8 @@ final class SkyLightServer: WindowServer {
     private var cachedFinderPID: Int32 = 0
     private var cachedWindowManagerPID: Int32 = 0
     private var windowManagerWindows: Set<UInt32> = []
+    private var virtualDisplayHandle: RNVirtualDisplayHandle?
+    private var cachedAgentDisplay: AgentDisplayInfo?
 
     private static let wantedEventKinds: [RNEventKind] = [
         .windowClose, .windowMove, .windowResize, .windowLevel,
@@ -50,6 +52,11 @@ final class SkyLightServer: WindowServer {
         recordings.removeAll()
         for recorder in ending { recorder.stopForShutdown() }
         for recorder in ending { _ = recorder.closed.wait(timeout: .now() + 2) }
+        releaseAgentDisplay()
+    }
+
+    deinit {
+        releaseAgentDisplay()
     }
 
     private func handle(_ event: RNEvent) {
@@ -91,19 +98,118 @@ final class SkyLightServer: WindowServer {
 
     // MARK: Displays and Spaces
 
+    var agentDisplay: AgentDisplayInfo? {
+        guard let handle = virtualDisplayHandle else { return nil }
+        let displayID = rn_virtual_display_id(handle)
+        guard displayID != 0 else { return nil }
+        if let cached = cachedAgentDisplay, cached.displayID == displayID,
+           (!capabilities.moveToSpace || cached.spaceID != 0) {
+            return cached
+        }
+        return refreshAgentDisplayInfo(displayID: displayID)
+    }
+
+    func ensureAgentDisplay() -> AgentDisplayInfo? {
+        if let existing = agentDisplay { return existing }
+        guard NSScreen.screensHaveSeparateSpaces else { return nil }
+        guard let handle = rn_virtual_display_create(1440, 900, true) else { return nil }
+        let displayID = rn_virtual_display_id(handle)
+        guard displayID != 0 else {
+            rn_virtual_display_destroy(handle)
+            return nil
+        }
+        virtualDisplayHandle = handle
+        var info = refreshAgentDisplayInfo(displayID: displayID)
+        if capabilities.moveToSpace {
+            var attempts = 0
+            while (info == nil || info?.spaceID == 0), attempts < 25 {
+                usleep(2000)
+                attempts += 1
+                info = refreshAgentDisplayInfo(displayID: displayID)
+            }
+        }
+        return info
+    }
+
+    func releaseAgentDisplay() {
+        guard let handle = virtualDisplayHandle else {
+            cachedAgentDisplay = nil
+            return
+        }
+        rn_virtual_display_destroy(handle)
+        virtualDisplayHandle = nil
+        cachedAgentDisplay = nil
+    }
+
+    func repositionAgentDisplay() {
+        guard let handle = virtualDisplayHandle else { return }
+        _ = rn_virtual_display_reposition(handle)
+        let displayID = rn_virtual_display_id(handle)
+        if displayID != 0 {
+            _ = refreshAgentDisplayInfo(displayID: displayID)
+        }
+    }
+
+    @discardableResult
+    private func refreshAgentDisplayInfo(displayID: UInt32) -> AgentDisplayInfo? {
+        let frame = rn_virtual_display_bounds(displayID)
+        guard !frame.isNull, !frame.isEmpty else { return nil }
+        var spaceID: UInt64 = 0
+        var list = RNDisplayList()
+        if rn_copy_displays(&list) == .success {
+            defer { rn_display_list_free(&list) }
+            let targetUUID = CGDisplayCreateUUIDFromDisplayID(displayID).map {
+                CFUUIDCreateString(nil, $0.takeRetainedValue()) as String
+            }
+            for display in UnsafeBufferPointer(start: list.displays, count: list.count) {
+                let matchesID = display.displayID == displayID
+                let matchesUUID = targetUUID.map {
+                    String(cString: display.uuid).caseInsensitiveCompare($0) == .orderedSame
+                } ?? false
+                guard matchesID || matchesUUID else { continue }
+                if display.currentSpaceID != 0 {
+                    spaceID = display.currentSpaceID
+                } else {
+                    let spaces = UnsafeBufferPointer(start: display.spaces, count: display.spaceCount)
+                    spaceID = spaces.first(where: { $0.type == .user })?.spaceID ?? 0
+                }
+                break
+            }
+        }
+        let info = AgentDisplayInfo(displayID: displayID, spaceID: spaceID, frame: frame)
+        cachedAgentDisplay = info
+        return info
+    }
+
     func displaySpaces() -> [DisplaySpaces]? {
         var list = RNDisplayList()
         guard rn_copy_displays(&list) == .success else { return nil }
         defer { rn_display_list_free(&list) }
-        let displays = UnsafeBufferPointer(start: list.displays, count: list.count).map { display -> DisplaySpaces in
+        let activeVirtualID = virtualDisplayHandle.map { rn_virtual_display_id($0) }
+        var displays: [DisplaySpaces] = []
+        var allFullscreen: Set<UInt64> = []
+        for display in UnsafeBufferPointer(start: list.displays, count: list.count) {
             let spaces = UnsafeBufferPointer(start: display.spaces, count: display.spaceCount).map { space -> SpaceEntry in
                 let kind: SpaceKind = space.type == .user ? .user : space.type == .fullscreen ? .fullscreen : .system
                 return SpaceEntry(id: space.spaceID, kind: kind, uuid: String(cString: space.uuid))
             }
-            return DisplaySpaces(display: String(cString: display.identifier), uuid: String(cString: display.uuid),
-                                 shown: display.currentSpaceID, spaces: spaces)
+            for space in spaces where space.kind == .fullscreen { allFullscreen.insert(space.id) }
+            if display.displayID != 0 && rn_is_virtual_display(display.displayID) {
+                if activeVirtualID == display.displayID {
+                    let sid = display.currentSpaceID != 0
+                        ? display.currentSpaceID
+                        : (spaces.first(where: { $0.kind == .user })?.id ?? 0)
+                    let bounds = rn_virtual_display_bounds(display.displayID)
+                    if !bounds.isNull, !bounds.isEmpty {
+                        cachedAgentDisplay = AgentDisplayInfo(displayID: display.displayID, spaceID: sid, frame: bounds)
+                    }
+                }
+                continue
+            }
+            displays.append(DisplaySpaces(display: String(cString: display.identifier), uuid: String(cString: display.uuid),
+                                          shown: display.currentSpaceID, spaces: spaces))
         }
-        fullscreenSpaces = Set(displays.flatMap(\.spaces).filter { $0.kind == .fullscreen }.map(\.id))
+        fullscreenSpaces = allFullscreen
         return displays
     }
 
@@ -437,6 +543,7 @@ final class SkyLightServer: WindowServer {
             configuration.width = Int(target.frame.width * scale)
             configuration.height = Int(target.frame.height * scale)
             configuration.showsCursor = false
+            configuration.ignoreGlobalClipSingleWindow = true
             SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration) { image, error in
                 guard let image else { return done(error?.localizedDescription ?? "window \(window) could not be captured") }
                 let url = URL(fileURLWithPath: path) as CFURL

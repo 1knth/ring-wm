@@ -73,10 +73,11 @@ extension Engine {
                     return .failed("window \(window.id) is already borrowed by \(owner)")
                 }
                 wm.borrowedWindows[window.id] = BorrowedWindow(pid: window.pid, slot: slot)
+                wm.ensureAgentDisplay()
                 if !wm.usesSpaces, wm.ringHiddenPIDs.remove(window.pid) != nil {
                     wm.beginUnhide(window.pid, at: wm.scheduler.now)
-                    wm.scheduleCommit()
                 }
+                wm.scheduleCommit()
                 return .ok
             }
         case .release(let target):
@@ -99,6 +100,7 @@ extension Engine {
                       !wm.borrowedWindows.values.contains(where: { $0.pid == borrowed.pid }) else { continue }
                 wm.server.post(.active(false), to: window, pid: borrowed.pid)
             }
+            if !released.isEmpty { wm.scheduleCommit() }
             return .ok
         case .sessions:
             return CommandOutcome(success: true, error: nil, sessions: wm.agentSessions())
@@ -129,6 +131,8 @@ extension Engine {
         guard wm.adoptAgent(pid, slot: slot), let startedAt = wm.agents[pid]?.startedAt else {
             return done(.failed("\(app) quit as soon as it started"))
         }
+        wm.ensureAgentDisplay()
+        wm.directAgents()
         let workspace = WorkspaceTarget.name(WindowManager.agentWorkspace(for: slot))
         run(CommandList([CommandGroup(criteria: Criteria([.pid(pid)]),
                                       commands: [.moveToWorkspace(workspace, noAutoBackAndForth: true)])]))

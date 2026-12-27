@@ -272,6 +272,10 @@ final class WindowManager {
 
         syncOutputs()
         refreshSpaces()
+        if !agents.isEmpty {
+            ensureAgentDisplay()
+            directAgents()
+        }
         if restored == nil {
             if usesSpaces { stages.adoptLeftovers(displaySpaces) }
             stages.dockStartedAt = server.dockPID().flatMap(processStart)
@@ -300,6 +304,7 @@ final class WindowManager {
     func stop() {
         guard isRunning else { return }
         isRunning = false
+        evacuateAgentDisplay()
         unhideRingHiddenPIDs()
         unhidingPIDs.removeAll()
         deferredHidePIDs.removeAll()
@@ -657,6 +662,7 @@ final class WindowManager {
             treeRemoveOutput(con)
         }
         keyOutputs()
+        updatePointerFence()
     }
 
     /// Works out which set of Spaces each output has, from the displays as they were last read. An output
@@ -672,6 +678,7 @@ final class WindowManager {
     /// The displays changed: outputs, Space roles, and everything that follows from them.
     func displaysChanged() {
         guard isRunning else { return }
+        server.repositionAgentDisplay()
         // A display that came, went or woke may have lost what its Spaces were told.
         forgetStageState()
         syncOutputs()

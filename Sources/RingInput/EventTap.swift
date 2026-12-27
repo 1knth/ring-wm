@@ -22,6 +22,8 @@ public final class EventTap {
     public let eventMask: CGEventMask
 
     public var shouldReenable: (() -> Bool)?
+    public var allowedPointerRects: [CGRect] = []
+    var warpCursor: (CGPoint) -> Void = { _ = CGWarpMouseCursorPosition($0) }
     var onStopped: (() -> Void)?
 
     private let handler: Handler
@@ -82,7 +84,31 @@ public final class EventTap {
         port = nil
     }
 
-    /// The callback body: nil swallows the event. Internal so tests can call it with events they built.
+    public static func clampPoint(_ point: CGPoint, to rects: [CGRect]) -> CGPoint {
+        guard !rects.isEmpty else { return point }
+        for rect in rects where rect.width > 0 && rect.height > 0 {
+            if rect.contains(point) { return point }
+        }
+        var best = point
+        var bestDistance = CGFloat.greatestFiniteMagnitude
+        for rect in rects where rect.width > 0 && rect.height > 0 {
+            let maxX = max(rect.minX, rect.maxX - 1)
+            let maxY = max(rect.minY, rect.maxY - 1)
+            let clamped = CGPoint(
+                x: min(max(point.x, rect.minX), maxX),
+                y: min(max(point.y, rect.minY), maxY)
+            )
+            let dx = point.x - clamped.x
+            let dy = point.y - clamped.y
+            let distSq = dx * dx + dy * dy
+            if distSq < bestDistance {
+                bestDistance = distSq
+                best = clamped
+            }
+        }
+        return best
+    }
+
     func handle(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             if shouldReenable?() ?? true {
@@ -93,6 +119,15 @@ public final class EventTap {
                 onStopped?()
             }
             return Unmanaged.passUnretained(event)
+        }
+        if mode == .active, !allowedPointerRects.isEmpty,
+           type == .mouseMoved || type == .leftMouseDragged || type == .rightMouseDragged || type == .otherMouseDragged {
+            let location = event.location
+            let clamped = Self.clampPoint(location, to: allowedPointerRects)
+            if clamped != location {
+                event.location = clamped
+                warpCursor(clamped)
+            }
         }
         let swallow = handler(type, event)
         return swallow && mode == .active ? nil : Unmanaged.passUnretained(event)

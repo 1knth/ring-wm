@@ -67,6 +67,11 @@ final class InputBridge: Input {
         set { tap.isSuspended = newValue }
     }
 
+    var allowedPointerRects: [CGRect] {
+        get { tap.allowedPointerRects }
+        set { tap.allowedPointerRects = newValue }
+    }
+
     var isSecureInput: Bool { tap.isSecureInputEnabled }
 
     var userActedRecently: Bool {

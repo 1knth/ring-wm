@@ -249,7 +249,7 @@ reserve top 0 bottom 30
 
 ### Isolated agent workspaces (`agent` commands)
 
-`ring` includes built-in `agent` commands for launching and driving apps off-screen without disturbing your active workspace or pointer. Input goes only to apps `agent launch` started, and to a window of your own that `[id=1234] agent [@<slot>] borrow` names, until `agent [@<slot>] release` (or `agent release all`). Input to a borrowed window is refused while you are working in another window of that app, and a browser may stop drawing while its workspace is not shown, so a picture of it can be out of date. Install the bundled agent skill for coding assistants with `ring skill install` (or inspect it with `ring skill show`):
+`ring` includes built-in `agent` commands for launching and driving apps off-screen without disturbing your active workspace or pointer. When "Displays have separate Spaces" is enabled, `ring` lazily hosts hidden agent and borrowed windows on a dedicated off-screen virtual display so all browsers and apps (including Firefox/Zen and Chromium/Electron) stay active and repaint at 60 FPS off-screen without needing browser flags or moving your cursor. If separate Spaces are disabled, `ring` falls back to hidden Spaces or corner parking. Input goes only to apps `agent launch` started, and to a window of your own that `[id=1234] agent [@<slot>] borrow` names, until `agent [@<slot>] release` (or `agent release all`). Input to a borrowed window is refused while you are working in another window of that app. Install the bundled agent skill for coding assistants with `ring skill install` (or inspect it with `ring skill show`):
 
 ```sh
 ring-msg 'agent launch com.apple.TextEdit'
@@ -285,7 +285,7 @@ macOS 27.3 blocks the private calls that move windows between Spaces, so `ring` 
 
 - **Keep one desktop per display.** `ring` cannot show windows on other desktops. Move them onto one desktop and remove the rest in Mission Control, including any an older `ring` left behind. `ring doctor` notes extra desktops, while the menu bar warns only when managed windows are stranded on another desktop.
 - **After a crash or force quit,** hidden apps stay hidden and corner-parked windows stay at the corner. Open `ring` again and switch back to their workspace (or quit `ring`) to bring them back.
-- **Agent windows** show for a moment before they are parked, and menus or popups that are windows of their own stay in front of you.
+- **Agent windows** are hosted on the off-screen virtual display when "Displays have separate Spaces" is enabled (falling back to corner parking if disabled), and separate menus or popups that are windows of their own can still appear on screen.
 
 ## Troubleshooting
 

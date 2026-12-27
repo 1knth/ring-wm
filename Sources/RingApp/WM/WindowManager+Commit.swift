@@ -85,12 +85,26 @@ extension WindowManager {
         var targets: [WindowTarget] = []
         var spaces: [UInt32: UInt64] = [:]
         var wanted: [UInt32: UInt64] = [:]
+        let agentDisplay = server.agentDisplay
         for placement in result.windows {
             guard let record = records[placement.window], record.stage == .managed,
                   placement.frame.width >= 1, placement.frame.height >= 1 else { continue }
-            if !usesSpaces, !placement.isVisible, skipParkingPIDs.contains(record.pid) { continue }
+            let hosted = isHostedOnAgentDisplay(placement, record: record)
+            if !usesSpaces, !placement.isVisible, !hosted, skipParkingPIDs.contains(record.pid) { continue }
             var space: UInt64?
-            if usesSpaces, let key = placement.outputUUID.flatMap({ spaceKeys[$0] }) ?? fallbackKey {
+            var targetFrame = placement.frame
+            var targetVisible = placement.isVisible
+            var targetScreen = placement.outputUUID.flatMap { screens[$0] }
+                ?? front.map { ScreenArea(frame: $0.frame, visibleFrame: $0.visibleFrame) }
+            if hosted, let ad = agentDisplay {
+                targetFrame = agentDisplayFrame(for: placement, on: ad)
+                targetScreen = ScreenArea(frame: ad.frame)
+                if usesSpaces, ad.spaceID != 0 {
+                    space = ad.spaceID
+                } else {
+                    targetVisible = true
+                }
+            } else if usesSpaces, let key = placement.outputUUID.flatMap({ spaceKeys[$0] }) ?? fallbackKey {
                 space = stages.space(workspace: placement.workspace, display: key,
                                      shownInWorkspace: placement.isShownInWorkspace,
                                      workspaceVisible: placement.workspace.map(visible.contains) ?? false)
@@ -99,12 +113,10 @@ extension WindowManager {
                     space = isOnStage ? stages.home[key] : record.facts.spaceID
                 }
             }
-            let targetScreen = placement.outputUUID.flatMap { screens[$0] }
-                ?? front.map { ScreenArea(frame: $0.frame, visibleFrame: $0.visibleFrame) }
             let currentFrame = actualFrame(of: placement.window) ?? record.facts.frame
             let actualSize = currentFrame.width >= 1 && currentFrame.height >= 1 ? currentFrame.size : nil
-            let minSize = (!placement.isFloating && !placement.isFullscreen) ? windowMinSizes[placement.window] : nil
-            targets.append(WindowTarget(id: placement.window, frame: placement.frame, visible: placement.isVisible,
+            let minSize = (!placement.isFloating && !placement.isFullscreen && !hosted) ? windowMinSizes[placement.window] : nil
+            targets.append(WindowTarget(id: placement.window, frame: targetFrame, visible: targetVisible,
                                         space: space, screen: targetScreen, actualSize: actualSize, minSize: minSize))
             spaces[placement.window] = record.facts.spaceID
             wanted[placement.window] = space
@@ -316,7 +328,8 @@ extension WindowManager {
                 var staged: [UInt32: Bool] = [:]
                 staged.reserveCapacity(result.windows.count)
                 for placement in result.windows {
-                    staged[placement.window] = placement.workspace.map { stages.stage[$0] != nil } ?? false
+                    let hosted = records[placement.window].map { isHostedOnAgentDisplay(placement, record: $0) } ?? false
+                    staged[placement.window] = !hosted && (placement.workspace.map { stages.stage[$0] != nil } ?? false)
                 }
                 borders += Drawings.stagedBorders(result, theme: theme, radius: radius).filter { staged[$0.window] == true }
             }
@@ -537,7 +550,7 @@ extension WindowManager {
     }
 
     private func canAdoptFloating(_ con: Con, window id: UInt32) -> Bool {
-        con.isInsideFloating && !cornerParked.contains(id)
+        con.isInsideFloating && !cornerParked.contains(id) && !isHostedOnAgentDisplay(id)
             && (usesSpaces || lastRender?.placement(of: id)?.isVisible == true)
     }
 

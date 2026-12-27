@@ -1,5 +1,6 @@
 import CoreGraphics
 import RingPolicy
+import RingRender
 import Foundation
 
 struct AgentApp: Equatable {
@@ -161,15 +162,110 @@ extension WindowManager {
     // agent's app is told to open its windows on the Space of its window, and one that comes up somewhere
     // else all the same is moved there.
 
+    @discardableResult
+    func ensureAgentDisplay() -> AgentDisplayInfo? {
+        let display = server.ensureAgentDisplay()
+        updatePointerFence()
+        return display
+    }
+
+    func updatePointerFence() {
+        if server.agentDisplay != nil {
+            input.allowedPointerRects = tree.outputs.compactMap { $0.output?.frame }
+        } else {
+            input.allowedPointerRects = []
+        }
+    }
+
+    func isHostedOnAgentDisplay(_ placement: WindowPlacement, record: WindowRecord) -> Bool {
+        guard server.agentDisplay != nil, !placement.isVisible else { return false }
+        return agents[record.pid] != nil || borrowedWindows[placement.window]?.pid == record.pid
+    }
+
+    func isHostedOnAgentDisplay(_ window: UInt32) -> Bool {
+        guard let placement = lastRender?.placement(of: window),
+              let record = records[window], record.stage == .managed else { return false }
+        return isHostedOnAgentDisplay(placement, record: record)
+    }
+
+    func agentDisplayFrame(for placement: WindowPlacement, on display: AgentDisplayInfo) -> CGRect {
+        let width = min(max(placement.frame.width, 1), display.frame.width)
+        let height = min(max(placement.frame.height, 1), display.frame.height)
+        return CGRect(origin: display.frame.origin, size: CGSize(width: width, height: height))
+    }
+
+    func isOnAgentDisplay(_ window: UInt32, _ facts: ServerFacts) -> Bool {
+        guard let ad = server.agentDisplay else { return false }
+        if usesSpaces, ad.spaceID != 0, facts.spaceID == ad.spaceID { return true }
+        if isHostedOnAgentDisplay(window) { return true }
+        if !facts.frame.isEmpty {
+            let center = CGPoint(x: facts.frame.midX, y: facts.frame.midY)
+            if ad.frame.contains(center) { return true }
+        }
+        return false
+    }
+
+    func evacuateAgentDisplay() {
+        guard server.agentDisplay != nil else { return }
+        var moves: [UInt64: [UInt32]] = [:]
+        let fallbackFrame = tree.outputs.first?.output?.visibleFrame ?? tree.outputs.first?.output?.frame
+        let fallbackHome = tree.outputs.first?.output.flatMap { spaceKeys[$0.uuid] }.flatMap { stages.home[$0] }
+            ?? stages.home.values.first
+            ?? displaySpaces.first?.shown
+        for id in records.keys.sorted() {
+            guard let record = records[id], record.stage == .managed, isOnAgentDisplay(id, record.facts) else { continue }
+            if usesSpaces {
+                let outputUUID = tree.con(window: id)?.outputCon?.output?.uuid ?? tree.outputs.first?.output?.uuid
+                let key = outputUUID.flatMap { spaceKeys[$0] }
+                if let home = key.flatMap({ stages.home[$0] }) ?? fallbackHome, record.facts.spaceID != home {
+                    moves[home, default: []].append(id)
+                }
+            }
+            if let targetFrame = lastRender?.placement(of: id)?.frame ?? fallbackFrame {
+                ledger.invalidate(id)
+                apps.setFrame(id, pid: record.pid, to: targetFrame) { _ in }
+                record.facts.frame = targetFrame
+            }
+        }
+        for space in moves.keys.sorted() {
+            guard let windows = moves[space], server.move(windows, toSpace: space) else { continue }
+            for id in windows {
+                records[id]?.facts.spaceID = space
+            }
+        }
+        server.releaseAgentDisplay()
+        updatePointerFence()
+    }
+
+    private func isAgentWorkspaceVisible(for pid: Int32) -> Bool {
+        guard let workspaceName = agents[pid]?.workspace,
+              let workspace = tree.existingWorkspace(named: workspaceName) else {
+            return false
+        }
+        return tree.isVisible(workspace: workspace)
+    }
+
     private func spaceOfManagedWindows(_ pid: Int32) -> UInt64? {
         let windows = records.values.filter { $0.pid == pid && $0.stage == .managed }.map(\.id).sorted()
-        return windows.lazy.compactMap { self.wantedSpaces[$0] }.first
+        if let wanted = windows.lazy.compactMap({ self.wantedSpaces[$0] }).first {
+            return wanted
+        }
+        if usesSpaces, let ad = server.agentDisplay, ad.spaceID != 0,
+           agents[pid] != nil, !isAgentWorkspaceVisible(for: pid) {
+            return ad.spaceID
+        }
+        return nil
     }
 
     private func spaceForUnmanagedWindows(_ pid: Int32) -> UInt64? {
         let own = records.values.filter { $0.pid == pid }
         if own.contains(where: { $0.stage == .managed }) { return spaceOfManagedWindows(pid) }
-        guard usesSpaces, let first = own.filter(\.isLeftAlone).min(by: { $0.id < $1.id }),
+        guard usesSpaces else { return nil }
+        if let ad = server.agentDisplay, ad.spaceID != 0,
+           agents[pid] != nil, !isAgentWorkspaceVisible(for: pid) {
+            return ad.spaceID
+        }
+        guard let first = own.filter(\.isLeftAlone).min(by: { $0.id < $1.id }),
               let display = displaySpaces.first(where: { $0.spaces.contains { $0.id == first.facts.spaceID } }) else { return nil }
         return stages.backstage[display.display]
     }
@@ -238,6 +334,7 @@ extension WindowManager {
 
     func isInSight(_ window: UInt32, _ facts: ServerFacts) -> Bool {
         guard facts.isVisible else { return false }
+        if isOnAgentDisplay(window, facts) { return false }
         guard usesSpaces else {
             guard !facts.isMinimized, !facts.isAppHidden else { return false }
             if let placement = lastRender?.placement(of: window) { return placement.isVisible }
