@@ -634,6 +634,26 @@ func closingAndOpeningTheLidKeepsNumbersOnEachMonitor(external name: String) thr
     expectSound(tree)
 }
 
+@Test(arguments: [false, true])
+func windowsFollowTheirNumberToTheMonitorItIsAssignedTo(focusUnplugged: Bool) throws {
+    var settings = outputScopedSettings()
+    settings.workspaceAssignments = [TreeSettings.WorkspaceAssignment(workspace: "1", outputs: ["LG"])]
+    let tree = Tree(settings: settings)
+    let laptop = tree.addOutput(display("Built-in", x: 0, primary: true))
+    let middle = tree.addOutput(display("DELL", x: 1000))
+    tree.addOutput(display("LG", x: 2000))
+    tree.focusOutput(laptop)
+    try open(tree, "a", onNumber: "2")
+    try open(tree, "l", onNumber: "1")
+    tree.focusOutput(middle)
+    try open(tree, "d", onNumber: "1")
+    if !focusUnplugged { tree.focusOutput(laptop) }
+
+    tree.removeOutput(middle)
+    #expect(tree.dump() == (focusUnplugged ? "Built-in{>2:H[a]} LG{>1:H[d* l]}" : "Built-in{>2:H[a*]} LG{>1:H[l d]}"))
+    expectSound(tree)
+}
+
 @Test func assignedWorkspacesKeepTheirNamesWhenMonitorsChange() throws {
     var settings = outputScopedSettings()
     settings.workspaceAssignments = [TreeSettings.WorkspaceAssignment(workspace: "3", outputs: ["DELL"])]

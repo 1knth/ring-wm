@@ -150,10 +150,11 @@ public extension Tree {
             for workspace in output.nodes where assignedOutput(forScopedName: workspace.name) !== output {
                 let unprefixed = Self.monitorPrefixParts(workspace.name).map { String($0.remainder) } ?? workspace.name
                 let name = scopedWorkspaceName(text: unprefixed, on: output)
-                let assigned = assignedOutput(forScopedName: name)
-                guard name != workspace.name, assigned == nil || assigned === output else { continue }
+                guard name != workspace.name else { continue }
                 if workspace.name == previousName { previousWorkspaceName = name }
-                if let sameNumber = output.nodes.first(where: { $0.name == name }) {
+                let home = assignedOutput(forScopedName: name) ?? output
+                moveWorkspace(workspace, toOutput: home)
+                if let sameNumber = home.nodes.first(where: { $0.name == name }) {
                     guard isVisible(workspace: workspace) else {
                         moveWindows(ofHidden: workspace, to: sameNumber)
                         continue

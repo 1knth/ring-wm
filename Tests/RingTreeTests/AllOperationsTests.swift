@@ -176,6 +176,7 @@ func everyOperationKeepsTheTreeSound(seed: Int) {
     settings.focusWrapping = [.yes, .no, .force, .workspace][seed % 4]
     settings.workspaceLayout = [.default, .tabbed, .stacked, .accordion][seed % 4]
     settings.workspaceScope = seed % 3 == 0 ? .global : .output
+    if seed % 5 == 0 { settings.workspaceAssignments = [TreeSettings.WorkspaceAssignment(workspace: "2", outputs: ["O"])] }
     let tree = oneOutput(settings)
     parkedWindows = []
     var titles = 0
