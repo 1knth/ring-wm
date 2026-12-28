@@ -25,7 +25,7 @@
 `ring` includes a built-in updater backed by GitHub Releases:
 
 - **Menu bar:** click the `ring` icon → **Misc ▸ Check for Updates…** to check for a newer release, download it, and install it in place.
-- **CLI:** run `ring update --check` to see whether a newer release is available, or `ring update` to download and install it.
+- **CLI:** run `ring update --check` to see whether a newer release is available, or `ring update` to download and install it. This works both directly from `/Applications/ring.app/Contents/MacOS/ring` and through a symlinked CLI (such as `~/.local/bin/ring`), verifying release integrity before swapping the app bundle in place.
 
 Your config stays intact across updates.
 
@@ -100,7 +100,7 @@ macOS modifiers map onto i3 names as follows:
 | --- | --- | --- |
 | `Mod1` | `Alt`, `Option`, `Opt` | Option (`⌥`) |
 | `Mod4` | `Cmd`, `Command`, `Super`, `Win` | Command (`⌘`) |
-| `Shift` | — | Shift (`⇧`) |
+| `Shift` | - | Shift (`⇧`) |
 | `Control` | `Ctrl` | Control (`⌃`) |
 
 The default config sets `mod = "Alt"` (or `set $mod Alt` in i3 `config`).
@@ -249,7 +249,7 @@ reserve top 0 bottom 30
 
 ### Isolated agent workspaces (`agent` commands)
 
-`ring` includes built-in `agent` commands for launching and driving apps off-screen without disturbing your active workspace or pointer. When "Displays have separate Spaces" is enabled, `ring` lazily hosts hidden agent and borrowed windows on a dedicated off-screen virtual display so all browsers and apps (including Firefox/Zen and Chromium/Electron) stay active and repaint at 60 FPS off-screen without moving your cursor. Once the last agent or borrowed session finishes (or its launched apps exit) and no windows remain on the virtual display, `ring` tears down the virtual display automatically after a short grace period. If separate Spaces are disabled, `ring` falls back to hidden Spaces or corner parking (for launched Chromium or Electron browsers, passing `--disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling --disable-features=CalculateNativeWinOcclusion` remains recommended defense-in-depth). Input goes only to apps `agent launch` started, and to a window of your own that `[id=1234] agent [@<slot>] borrow` names, until `agent [@<slot>] release` (or `agent release all`) or `agent [@<slot>|all] done`. Input to a borrowed window is refused while you are working in another window of that app. Install the bundled agent skill for coding assistants with `ring skill install` (or inspect it with `ring skill show`):
+`ring` includes built-in `agent` commands for launching and driving apps off-screen without disturbing your active workspace or pointer. When "Displays have separate Spaces" is enabled, `ring` lazily hosts hidden agent and borrowed windows on a dedicated off-screen virtual display so all browsers and apps (including Firefox/Zen and Chromium/Electron) stay active and repaint at 60 FPS off-screen without moving your cursor. Once the last agent or borrowed session finishes (or its launched apps exit) and no windows remain on the virtual display, `ring` tears down the virtual display automatically after a 30-second idle grace window while preserving your physical displays' modes, refresh rates, mirroring, and layout. If separate Spaces are disabled, `ring` falls back to hidden Spaces or corner parking (for launched Chromium or Electron browsers, passing `--disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling --disable-features=CalculateNativeWinOcclusion` remains recommended defense-in-depth). Input goes only to apps `agent launch` started, and to a window of your own that `[id=1234] agent [@<slot>] borrow` names, until `agent [@<slot>] release` (or `agent release all`) or `agent [@<slot>|all] done`. Input to a borrowed window is refused while you are working in another window of that app. Install the bundled agent skill for coding assistants with `ring skill install` (or inspect it with `ring skill show`):
 
 ```sh
 ring-msg 'agent launch com.apple.TextEdit'
@@ -278,7 +278,7 @@ ring-msg 'agent @demo done'
 ring-msg 'agent all done'
 ```
 
-`agent release` drops synthetic focus and un-borrows borrowed windows in the default `agent` slot without terminating launched apps, `agent @<slot> release` does the same for `@<slot>`, and `agent release all` (or `agent all release`) releases every active session. `agent done`, `agent @<slot> done`, and `agent all done` (or `agent done all`) perform full slot cleanup: cancelling in-flight launches and pending pointer work, stopping active recordings on matching windows, dropping synthetic focus, un-borrowing matching borrowed windows, and terminating only the apps launched in that target (never apps whose windows were borrowed). When no active sessions, recordings, or windows (including minimized windows still assigned to the display) remain on the virtual display, `ring` tears down the virtual display automatically. `agent sessions` returns every active session (including borrow-only slots) with its `slot`, `workspace`, `pids`, `borrowed_pids`, `window_ids`, `borrowed_window_ids`, `recording`, and `visible` state.
+`agent release` drops synthetic focus and un-borrows borrowed windows in the default `agent` slot without terminating launched apps, `agent @<slot> release` does the same for `@<slot>`, and `agent release all` (or `agent all release`) releases every active session. `agent done`, `agent @<slot> done`, and `agent all done` (or `agent done all`) perform full slot cleanup: cancelling in-flight launches and pending pointer work, stopping active recordings on matching windows, dropping synthetic focus, un-borrowing matching borrowed windows, and terminating only the apps launched in that target (never apps whose windows were borrowed). When no active sessions, recordings, or windows (including minimized windows still assigned to the display) remain on the virtual display, `ring` tears down the virtual display automatically after a 30-second idle grace window. `agent sessions` returns every active session (including borrow-only slots) with its `slot`, `workspace`, `pids`, `borrowed_pids`, `window_ids`, `borrowed_window_ids`, `recording`, and `visible` state.
 
 `agent record <path>` writes a real-time paced up to 60 FPS QuickTime movie with a smooth virtual cursor synchronized to `click`, `move`, `drag`, and `scroll` actions. Use `agent record raw <path>` for up to 60 FPS recording without a virtual cursor or pointer glide delays.
 

@@ -261,7 +261,7 @@ Key `ring.toml` options and sections:
 
 ## Hidden `agent` workspace (computer use)
 
-Ring holds Accessibility and Screen Recording permissions, so use `ring-msg` `agent` commands instead of AppleScript, System Events, `cliclick`, `CGEvent` scripts, or `screencapture`. Apps started with `agent launch` open on the hidden `agent` workspace while the user's pointer, front app, and visible workspace stay unchanged. Ring lazily hosts hidden agent and borrowed windows on a dedicated off-screen virtual display so all browsers and apps (including Firefox/Zen and Chromium/Electron) stay active and repaint at 60 FPS off-screen without moving your cursor, and tears down that virtual display automatically after the last session finishes and its windows clear the display.
+Ring holds Accessibility and Screen Recording permissions, so use `ring-msg` `agent` commands instead of AppleScript, System Events, `cliclick`, `CGEvent` scripts, or `screencapture`. Apps started with `agent launch` open on the hidden `agent` workspace while the user's pointer, front app, and visible workspace stay unchanged. Ring lazily hosts hidden agent and borrowed windows on a dedicated off-screen virtual display so all browsers and apps (including Firefox/Zen and Chromium/Electron) stay active and repaint at 60 FPS off-screen without moving your cursor, and tears down that virtual display automatically after a 30-second idle grace window once the last session finishes and its windows clear the display.
 
 ### Core loop
 
@@ -314,7 +314,7 @@ $M 'agent all done'
   - `agent record /tmp/out.mov` records at up to 60 FPS (real-time paced) with a smooth virtual cursor synchronized to `click`, `move`, `drag`, and `scroll` (clicks wait for the cursor to arrive and land before firing).
   - `agent record raw /tmp/out.mov` records at up to 60 FPS (real-time paced) with no virtual cursor and instant pointer actions.
 - **Save files under `/tmp`** with absolute paths so macOS does not prompt for Desktop/Documents/Downloads access on Ring's behalf.
-- **Clean up when done:** run `$M 'agent @<slot> done'` (or `$M 'agent done'` for the default slot, or `$M 'agent all done'` to finish every session) to cancel pending pointer work, stop active recordings, release borrowed windows, and terminate only the PIDs launched in that slot (leaving borrowed user apps running). Use `$M 'agent [@<slot>] release'` (or `$M 'agent release all'`) if you want to un-borrow windows and drop synthetic focus without terminating launched apps. Ring automatically tears down the virtual display once the last session finishes (or its launched apps exit) and no windows remain on it. Delete temporary profiles, screenshots, and recordings in `/tmp`.
+- **Clean up when done:** run `$M 'agent @<slot> done'` (or `$M 'agent done'` for the default slot, or `$M 'agent all done'` to finish every session) to cancel pending pointer work, stop active recordings, release borrowed windows, and terminate only the PIDs launched in that slot (leaving borrowed user apps running). Use `$M 'agent [@<slot>] release'` (or `$M 'agent release all'`) if you want to un-borrow windows and drop synthetic focus without terminating launched apps. Ring automatically tears down the virtual display after a 30-second idle grace window once the last session finishes (or its launched apps exit) and no windows remain on it. Delete temporary profiles, screenshots, and recordings in `/tmp`.
 
 ### Explicit limits & reporting
 

@@ -13,7 +13,7 @@ A fast, i3-compatible tiling window manager for macOS 15+ that works with System
 - **Per-monitor workspaces & monitor leader mode**: `workspace_scope = "output"` gives each display its own numbered workspaces (`1`–`10`, `2:1`–`2:10`, …) with canonical 1-based monitor indexing, unplug/replug workspace preservation, and a one-handed `` ⌥ ` `` leader mode.
 - **Built-in self-updater & diagnostics**: check and install GitHub Releases from **Misc ▸ Check for Updates…** or `ring update [--check]`, and verify live permissions, active `hide_method`, displays, and conflicting tilers with `ring doctor`.
 - **Horizontal Accordion & symmetric layouts**: toggle peeking Accordion and full-width Tabbed with `⌥ ,`, or horizontal and vertical splits with `⌥ /`, with configurable `accordion_padding`.
-- **Isolated `agent` workspaces, 60 FPS recording & bundled skill**: run multiple agents in parallel via `agent @<slot>` (`agent-<slot>`) with `agent sessions` monitoring, record at up to 60 FPS (real-time paced) with a synchronized smooth cursor (`agent record`), and install the bundled skill with `ring skill install`.
+- **Isolated `agent` workspaces, 60 FPS recording & bundled skill**: run multiple agents in parallel via `agent @<slot>` (`agent-<slot>`) with `agent borrow`, `agent done`, and `agent sessions`, host hidden agent and borrowed windows on a lazy off-screen virtual display so browsers and apps keep repainting at 60 FPS without moving your cursor, record at up to 60 FPS (real-time paced) with a synchronized smooth cursor (`agent record`), and install the bundled skill with `ring skill install`.
 - **Experimental Window Borders panel**: off by default in starter configs; open **Appearance ▸ Borders (Experimental)…** to live-edit widths, accent presets, edge rules, and colors with lossless config patching.
 - **Fast C `ring-msg` client**: standalone C binary with no Swift or AppKit startup overhead (~2 ms end-to-end CLI round-trip for status bars and scripts).
 - **Session persistence**: restarting `ring` (`ring restart` or `ring --replace`) restores your tiling tree, workspaces, and parked windows in place.
@@ -24,8 +24,8 @@ Measured on an **Apple M2 MacBook Air (macOS 15.7.7)** against upstream Dinky `0
 
 | Benchmark | Ring (`5c7fb2f`) | Dinky `0.31` | AeroSpace `0.21.3` | Ring vs. others |
 | --- | ---: | ---: | ---: | --- |
-| **Switch workspace — 6 windows** (hotkey) | **8.5 ms**\* | 80.5 ms | 46.2 ms | **9.5×** vs Dinky · **5.4×** vs AeroSpace |
-| **Switch workspace — 2 windows** (hotkey) | **7.5 ms**\* | 79.1 ms | 23.9 ms | **10.5×** vs Dinky · **3.2×** vs AeroSpace |
+| **Switch workspace (6 windows, hotkey)** | **8.5 ms**\* | 80.5 ms | 46.2 ms | **9.5×** vs Dinky · **5.4×** vs AeroSpace |
+| **Switch workspace (2 windows, hotkey)** | **7.5 ms**\* | 79.1 ms | 23.9 ms | **10.5×** vs Dinky · **3.2×** vs AeroSpace |
 | **Status bar / CLI query** (`get_workspaces`) | **1.97 ms** | 15.7 ms | 11.4 ms | **8.0×** vs Dinky · **5.8×** vs AeroSpace |
 | **Switch window focus** (hotkey) | **6.6 ms**\* | 8.6 ms | 9.4 ms | **1.3×** vs Dinky · **1.4×** vs AeroSpace |
 | **Swap / move window** (settled) | **13.6 ms**\* | 22.4 ms | 27.9 ms | **1.6×** vs Dinky · **2.1×** vs AeroSpace |
@@ -37,7 +37,7 @@ Measured on an **Apple M2 MacBook Air (macOS 15.7.7)** against upstream Dinky `0
 | **150-window state JSON dump** (`Release -O`) | **0.19 ms** | 3.06 ms† | 1.20 ms† | **16.3×** vs dinky/main · **6.4×** vs AeroSpace |
 
 - **60 Hz frame budget**: a single display refresh is `16.7 ms` (`8.3 ms` at 120 Hz). `ring` completes 2-window and 6-window workspace switches inside a single frame.
-- **Measurement notes**: CLI query (`1.97 ms` median over 40 runs; full `get_tree` is `2.13 ms`), idle memory (`11.97 MB` footprint / `7.27 MB` RSS, `0.00/s` package-idle wakeups), and the 150-window `Release -O` microbenchmark (`188.3 µs`) were measured live on installed `ring` (`5c7fb2f`). \*Live desktop window timings come from the M2 `stages-2` `wmbench` capture using `hide_method stage` (`0.4` defaults to `hide_method space`, with `hide_method stage` opt-in), taken before PR #2 slimmed `ring`'s AX open/close paths, so current `main` is at least as fast on switches and faster on open/close. †150-window microbenchmark baselines use `dinky/main` (`5dfcaca`) and AeroSpace `v0.19.2-Beta` compiled in `Release -O` on Swift 6.1.2.
+- **Measurement notes**: CLI query (`1.97 ms` median over 40 runs; full `get_tree` is `2.13 ms`), idle memory (`11.97 MB` footprint / `7.27 MB` RSS, `0.00/s` package-idle wakeups), and the 150-window `Release -O` microbenchmark (`188.3 µs`) were measured live on installed `ring` (`5c7fb2f`). \*Live desktop window timings come from the M2 `stages-2` `wmbench` capture using `hide_method stage` (`0.4+` defaults to `hide_method space`, with `hide_method stage` opt-in), taken before PR #2 slimmed `ring`'s AX open/close paths, so current `main` is at least as fast on switches and faster on open/close. †150-window microbenchmark baselines use `dinky/main` (`5dfcaca`) and AeroSpace `v0.19.2-Beta` compiled in `Release -O` on Swift 6.1.2.
 
 ## Getting Started
 
@@ -109,10 +109,10 @@ ln -sf /Applications/ring.app/Contents/MacOS/ring-msg ~/.local/bin/ring-msg
 
 ## Documentation
 
-- **[Usage Guide](docs/usage.md)** — configuration, keybindings, ring-specific directives, CLI & `ring-msg`, IPC, and troubleshooting.
+- **[Usage Guide](docs/usage.md):** configuration, keybindings, ring-specific directives, CLI & `ring-msg`, IPC, and troubleshooting.
 - **[Changelog](CHANGELOG.md):** release history and notable changes.
-- **[Development Guide](docs/development.md)** — architecture, module map, building, running headless/live/soak tests, local signing, and debugging.
-- **[Contributing](CONTRIBUTING.md)** — code style, testing requirements, PR workflow, and macOS/SIP design rules.
+- **[Development Guide](docs/development.md):** architecture, module map, building, running headless/live/soak tests, local signing, and debugging.
+- **[Contributing](CONTRIBUTING.md):** code style, testing requirements, PR workflow, and macOS/SIP design rules.
 
 ## License
 
