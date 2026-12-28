@@ -82,6 +82,8 @@ import Testing
                                     refreshMilliHz: 60_000, modeIOFlags: 0x2000001, rotation: 0)
         let dellWithEphemeralDiffs = Self.makeDisplay(id: 9, uuidByte: 0x02, isMain: false, modeID: 99,
                                                       refreshMilliHz: 59_940, modeIOFlags: 0x1, rotation: 360)
+        let dellNegativeRotation = Self.makeDisplay(id: 2, uuidByte: 0x02, isMain: false, rotation: -90)
+        let dellPositiveRotation = Self.makeDisplay(id: 2, uuidByte: 0x02, isMain: false, rotation: 270)
         let inactiveClamshellA = Self.makeDisplay(id: 3, uuidByte: 0x03, isActive: false, isMain: false,
                                                   modeID: 6, width: 1470, height: 956, originX: 0, originY: 0)
         let inactiveClamshellB = Self.makeDisplay(id: 3, uuidByte: 0x03, isActive: false, isMain: false,
@@ -89,6 +91,7 @@ import Testing
 
         let base = Self.serial([builtin, dell])
         #expect(base == Self.serial([dellWithEphemeralDiffs, builtin]))
+        #expect(Self.serial([builtin, dellNegativeRotation]) == Self.serial([builtin, dellPositiveRotation]))
         #expect(base == Self.serial([builtin, dell, inactiveClamshellA]))
         #expect(base == Self.serial([builtin, dell, inactiveClamshellB]))
     }
@@ -147,7 +150,13 @@ import Testing
         #expect(!Self.drifted(expected: [builtin, dellDual], current: [dellClamshell]))
         #expect(!Self.drifted(expected: [builtin], current: [builtin, dellDual]))
         #expect(!Self.drifted(expected: [builtin, dellDual], current: [builtinSleeping, dellClamshell]))
+        #expect(!Self.drifted(expected: [builtinSleeping, dellClamshell], current: [builtin, dellDual]))
         #expect(!Self.drifted(expected: [builtinSleeping, dellDual], current: [builtinSleeping, dellDual]))
+
+        let mirrorSlave = Self.makeDisplay(id: 2, uuidByte: 0x02, isActive: false, isMain: false,
+                                           mirrorOfDisplayID: 1, mirrorOfUUIDByte: 0x01)
+        let mirrorSlaveSleeping = Self.makeDisplay(id: 2, uuidByte: 0x02, isActive: false, isMain: false)
+        #expect(!Self.drifted(expected: [builtin, mirrorSlave], current: [builtin, mirrorSlaveSleeping]))
     }
 
     @Test func driftDetectionHandlesFallbackIDsMirrorsAndNullMode() {

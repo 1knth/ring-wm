@@ -46,10 +46,18 @@ typedef struct {
     size_t count;
 } RNPhysicalDisplaySnapshot;
 
+typedef enum {
+    RNRestoreNoDrift = 0,
+    RNRestoreSucceeded = 1,
+    RNRestoreFailed = 2,
+} RNRestoreOutcome;
+
 typedef struct {
     uint64_t generation;
     CGDirectDisplayID vdid;
     bool expectOnline;
+    bool sawVirtualTransition;
+    bool settleScheduled;
     RNPhysicalDisplaySnapshot expected;
     bool active;
 } RNDisplayRestoreGuard;
@@ -59,12 +67,22 @@ static os_unfair_lock g_guard_lock = OS_UNFAIR_LOCK_INIT;
 static RNDisplayRestoreGuard *g_active_guard = NULL;
 static uint64_t g_guard_generation = 0;
 
-static dispatch_queue_t rn_virtual_display_queue(void)
+static dispatch_queue_t rn_virtual_display_descriptor_queue(void)
 {
     static dispatch_queue_t queue = NULL;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        queue = dispatch_queue_create("com.ring.virtual-display", DISPATCH_QUEUE_SERIAL);
+        queue = dispatch_queue_create("com.ring.virtual-display.descriptor", DISPATCH_QUEUE_SERIAL);
+    });
+    return queue;
+}
+
+static dispatch_queue_t rn_display_config_queue(void)
+{
+    static dispatch_queue_t queue = NULL;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        queue = dispatch_queue_create("com.ring.virtual-display.config", DISPATCH_QUEUE_SERIAL);
     });
     return queue;
 }
@@ -276,9 +294,9 @@ bool rn_physical_displays_drifted(const RNPhysicalDisplayState *expected,
         const RNPhysicalDisplayState *exp = &expected[i];
         const RNPhysicalDisplayState *cur = find_matching_state(exp, current, currentCount);
         if (!cur) return false;
-        if (exp->isActive && !state_is_mirror_slave(exp) && !cur->isActive && !state_is_mirror_slave(cur)) {
-            return false;
-        }
+        bool expInactive = !exp->isActive && !state_is_mirror_slave(exp);
+        bool curInactive = !cur->isActive && !state_is_mirror_slave(cur);
+        if (expInactive != curInactive) return false;
     }
     for (size_t i = 0; i < currentCount; i++) {
         if (!find_matching_state(&current[i], expected, expectedCount)) return false;
@@ -611,20 +629,20 @@ static CGError run_physical_restore_transaction(const RNPhysicalDisplaySnapshot 
     });
 }
 
-static bool restore_physical_displays_if_drifted(const RNPhysicalDisplaySnapshot *expected,
-                                                 CGDirectDisplayID vdid)
+static RNRestoreOutcome restore_physical_displays_if_drifted(const RNPhysicalDisplaySnapshot *expected,
+                                                             CGDirectDisplayID vdid)
 {
-    if (!expected || expected->count == 0) return false;
+    if (!expected || expected->count == 0) return RNRestoreNoDrift;
     RNPhysicalDisplaySnapshot current = capture_physical_displays(vdid);
     if (!rn_physical_displays_drifted(expected->states, expected->count, current.states, current.count)) {
         free_physical_snapshot(&current);
-        return false;
+        return RNRestoreNoDrift;
     }
 
     CGDisplayModeRef *resolvedModes = calloc(expected->count, sizeof(CGDisplayModeRef));
     if (!resolvedModes) {
         free_physical_snapshot(&current);
-        return false;
+        return RNRestoreFailed;
     }
     for (size_t i = 0; i < expected->count; i++) {
         const RNPhysicalDisplayState *exp = &expected->states[i];
@@ -654,7 +672,7 @@ static bool restore_physical_displays_if_drifted(const RNPhysicalDisplaySnapshot
     }
     free(resolvedModes);
     free_physical_snapshot(&current);
-    return err == kCGErrorSuccess;
+    return err == kCGErrorSuccess ? RNRestoreSucceeded : RNRestoreFailed;
 }
 
 static void destroy_guard(RNDisplayRestoreGuard *guard)
@@ -664,7 +682,7 @@ static void destroy_guard(RNDisplayRestoreGuard *guard)
     free(guard);
 }
 
-static void disarm_active_guard(void)
+static void disarm_active_guard_on_config_queue(void)
 {
     RNDisplayRestoreGuard *stale = NULL;
     os_unfair_lock_lock(&g_guard_lock);
@@ -678,50 +696,109 @@ static void disarm_active_guard(void)
     destroy_guard(stale);
 }
 
-static void evaluate_restore_guard(uint64_t generation, bool timedOut)
+static void disarm_active_guard(void)
 {
-    RNDisplayRestoreGuard *guard = NULL;
-    bool shouldRestore = false;
+    dispatch_sync(rn_display_config_queue(), ^{
+        disarm_active_guard_on_config_queue();
+    });
+}
+
+static bool virtual_display_reached_target(CGDirectDisplayID vdid, bool expectOnline)
+{
+    if (!expectOnline) return !CGDisplayIsOnline(vdid);
+    if (!CGDisplayIsOnline(vdid)) return false;
+    CGRect bounds = CGDisplayBounds(vdid);
+    return !CGRectIsNull(bounds) && !CGRectIsEmpty(bounds) && !CGRectIsInfinite(bounds);
+}
+
+static void evaluate_restore_guard_on_config_queue(uint64_t generation, bool finalize)
+{
+    CGDirectDisplayID vdid = 0;
+    bool expectOnline = false;
 
     os_unfair_lock_lock(&g_guard_lock);
     if (g_active_guard && g_active_guard->active && g_active_guard->generation == generation) {
-        bool ready = g_active_guard->expectOnline
-            ? (CGDisplayIsOnline(g_active_guard->vdid) && !CGRectIsEmpty(CGDisplayBounds(g_active_guard->vdid)))
-            : !CGDisplayIsOnline(g_active_guard->vdid);
-        if (ready || timedOut) {
-            guard = g_active_guard;
-            guard->active = false;
-            g_active_guard = NULL;
-            shouldRestore = ready && !timedOut;
-        }
+        vdid = g_active_guard->vdid;
+        expectOnline = g_active_guard->expectOnline;
     }
     os_unfair_lock_unlock(&g_guard_lock);
 
-    if (!guard) return;
-    if (shouldRestore) {
-        restore_physical_displays_if_drifted(&guard->expected, guard->expectOnline ? guard->vdid : 0);
+    if (vdid == 0) return;
+
+    bool ready = virtual_display_reached_target(vdid, expectOnline);
+    if (!ready && !finalize) return;
+
+    RNDisplayRestoreGuard *finished = NULL;
+    bool scheduleSettle = false;
+
+    if (ready) {
+        RNRestoreOutcome outcome = RNRestoreNoDrift;
+        os_unfair_lock_lock(&g_guard_lock);
+        RNDisplayRestoreGuard *guard = (g_active_guard && g_active_guard->active && g_active_guard->generation == generation)
+            ? g_active_guard
+            : NULL;
+        os_unfair_lock_unlock(&g_guard_lock);
+        if (!guard) return;
+
+        outcome = restore_physical_displays_if_drifted(&guard->expected, expectOnline ? vdid : 0);
+
+        os_unfair_lock_lock(&g_guard_lock);
+        if (g_active_guard == guard && guard->active && guard->generation == generation) {
+            if (outcome == RNRestoreSucceeded || finalize) {
+                g_active_guard = NULL;
+                guard->active = false;
+                finished = guard;
+            } else if (!guard->settleScheduled) {
+                guard->settleScheduled = true;
+                scheduleSettle = true;
+            }
+        }
+        os_unfair_lock_unlock(&g_guard_lock);
+    } else if (finalize) {
+        os_unfair_lock_lock(&g_guard_lock);
+        if (g_active_guard && g_active_guard->active && g_active_guard->generation == generation) {
+            finished = g_active_guard;
+            finished->active = false;
+            g_active_guard = NULL;
+        }
+        os_unfair_lock_unlock(&g_guard_lock);
     }
-    destroy_guard(guard);
+
+    destroy_guard(finished);
+    if (scheduleSettle) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(250 * NSEC_PER_MSEC)),
+                       rn_display_config_queue(), ^{
+            evaluate_restore_guard_on_config_queue(generation, true);
+        });
+    }
 }
 
 static void virtual_display_reconfig_callback(CGDirectDisplayID display,
                                               CGDisplayChangeSummaryFlags flags,
                                               void *userInfo)
 {
-    (void)display;
     (void)userInfo;
     if (flags & kCGDisplayBeginConfigurationFlag) return;
 
     uint64_t gen = 0;
     os_unfair_lock_lock(&g_guard_lock);
     if (g_active_guard && g_active_guard->active) {
-        gen = g_active_guard->generation;
+        CGDirectDisplayID targetVdid = g_active_guard->vdid;
+        bool expectOnline = g_active_guard->expectOnline;
+        bool isVirtualTransition = (display == targetVdid)
+            && (expectOnline ? ((flags & kCGDisplayAddFlag) != 0) : ((flags & kCGDisplayRemoveFlag) != 0));
+        if (isVirtualTransition) {
+            g_active_guard->sawVirtualTransition = true;
+            gen = g_active_guard->generation;
+        } else if (g_active_guard->sawVirtualTransition && display != targetVdid) {
+            gen = g_active_guard->generation;
+        }
     }
     os_unfair_lock_unlock(&g_guard_lock);
 
     if (gen != 0) {
-        dispatch_async(rn_virtual_display_queue(), ^{
-            evaluate_restore_guard(gen, false);
+        dispatch_async(rn_display_config_queue(), ^{
+            evaluate_restore_guard_on_config_queue(gen, false);
         });
     }
 }
@@ -734,15 +811,15 @@ static void ensure_reconfig_callback_registered(void)
     });
 }
 
-static void arm_restore_guard(RNPhysicalDisplaySnapshot *expectedOwnership,
-                              CGDirectDisplayID vdid,
-                              bool expectOnline,
-                              uint64_t timeoutMs)
+static uint64_t arm_restore_guard_on_config_queue(RNPhysicalDisplaySnapshot *expectedOwnership,
+                                                  CGDirectDisplayID vdid,
+                                                  bool expectOnline,
+                                                  uint64_t timeoutMs)
 {
-    if (!expectedOwnership || expectedOwnership->count == 0 || vdid == 0) return;
+    if (!expectedOwnership || expectedOwnership->count == 0 || vdid == 0) return 0;
 
     RNDisplayRestoreGuard *guard = calloc(1, sizeof(RNDisplayRestoreGuard));
-    if (!guard) return;
+    if (!guard) return 0;
 
     guard->vdid = vdid;
     guard->expectOnline = expectOnline;
@@ -764,9 +841,22 @@ static void arm_restore_guard(RNPhysicalDisplaySnapshot *expectedOwnership,
 
     destroy_guard(stale);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeoutMs * NSEC_PER_MSEC)),
-                   rn_virtual_display_queue(), ^{
-        evaluate_restore_guard(gen, true);
+                   rn_display_config_queue(), ^{
+        evaluate_restore_guard_on_config_queue(gen, true);
     });
+    return gen;
+}
+
+static uint64_t arm_restore_guard(RNPhysicalDisplaySnapshot *expectedOwnership,
+                                  CGDirectDisplayID vdid,
+                                  bool expectOnline,
+                                  uint64_t timeoutMs)
+{
+    __block uint64_t gen = 0;
+    dispatch_sync(rn_display_config_queue(), ^{
+        gen = arm_restore_guard_on_config_queue(expectedOwnership, vdid, expectOnline, timeoutMs);
+    });
+    return gen;
 }
 
 RNVirtualDisplayHandle rn_virtual_display_create(uint32_t width, uint32_t height, bool hiDPI)
@@ -778,6 +868,7 @@ RNVirtualDisplayHandle rn_virtual_display_create(uint32_t width, uint32_t height
     RNPhysicalDisplaySnapshot before = capture_physical_displays(0);
     uint32_t serialNum = rn_virtual_display_serial_for_displays(before.states, before.count);
     RNVirtualDisplayHandle result = NULL;
+    uint64_t armedGeneration = 0;
 
     @autoreleasepool {
         Class descriptorClass = NSClassFromString(@"CGVirtualDisplayDescriptor");
@@ -793,7 +884,7 @@ RNVirtualDisplayHandle rn_virtual_display_create(uint32_t width, uint32_t height
             descriptor.sizeInMillimeters = CGSizeMake(480, 270);
             descriptor.maxPixelsWide = hiDPI ? width * 2 : width;
             descriptor.maxPixelsHigh = hiDPI ? height * 2 : height;
-            descriptor.queue = rn_virtual_display_queue();
+            descriptor.queue = rn_virtual_display_descriptor_queue();
 
             id<RNVirtualDisplayObject> display = [(id<RNVirtualDisplayObject>)[displayClass alloc] initWithDescriptor:descriptor];
             id<RNVirtualDisplayMode> mode = display
@@ -803,6 +894,10 @@ RNVirtualDisplayHandle rn_virtual_display_create(uint32_t width, uint32_t height
             if (settings) {
                 settings.hiDPI = hiDPI ? 1 : 0;
                 settings.modes = @[mode];
+                CGDirectDisplayID preVdid = display.displayID;
+                if (preVdid != 0 && before.count > 0) {
+                    armedGeneration = arm_restore_guard(&before, preVdid, true, 1200);
+                }
                 if ([display applySettings:settings] && display.displayID != 0) {
                     CGDirectDisplayID vdid = display.displayID;
                     result = calloc(1, sizeof(struct RNVirtualDisplayRef));
@@ -810,15 +905,25 @@ RNVirtualDisplayHandle rn_virtual_display_create(uint32_t width, uint32_t height
                         result->display = CFBridgingRetain(display);
                         result->displayID = vdid;
                         result->createdSerialNum = serialNum;
-                        if (before.count > 0) {
-                            bool restoredNow = CGDisplayIsOnline(vdid)
-                                && !CGRectIsEmpty(CGDisplayBounds(vdid))
-                                && restore_physical_displays_if_drifted(&before, vdid);
-                            if (!restoredNow) {
-                                arm_restore_guard(&before, vdid, true, 1500);
+                        if (armedGeneration != 0 && vdid != preVdid) {
+                            os_unfair_lock_lock(&g_guard_lock);
+                            if (g_active_guard && g_active_guard->generation == armedGeneration) {
+                                g_active_guard->vdid = vdid;
                             }
+                            os_unfair_lock_unlock(&g_guard_lock);
+                        } else if (armedGeneration == 0 && before.count > 0) {
+                            armedGeneration = arm_restore_guard(&before, vdid, true, 1200);
                         }
+                        if (armedGeneration != 0) {
+                            dispatch_sync(rn_display_config_queue(), ^{
+                                evaluate_restore_guard_on_config_queue(armedGeneration, false);
+                            });
+                        }
+                    } else if (armedGeneration != 0) {
+                        disarm_active_guard();
                     }
+                } else if (armedGeneration != 0) {
+                    disarm_active_guard();
                 }
             }
         }
@@ -837,39 +942,46 @@ bool rn_virtual_display_reposition(RNVirtualDisplayHandle handle)
 {
     if (!handle || handle->displayID == 0) return false;
     CGDirectDisplayID vdid = handle->displayID;
-    if (!CGDisplayIsOnline(vdid)) return false;
+    uint32_t createdSerial = handle->createdSerialNum;
 
-    RNPhysicalDisplaySnapshot physical = capture_physical_displays(vdid);
-    int32_t originX = 0;
-    int32_t originY = 0;
-    if (!anchor_origin_from_snapshot(&physical, &originX, &originY)) {
-        free_physical_snapshot(&physical);
-        return false;
-    }
+    __block bool succeeded = false;
+    dispatch_sync(rn_display_config_queue(), ^{
+        if (!CGDisplayIsOnline(vdid)) return;
 
-    CGRect currentBounds = CGDisplayBounds(vdid);
-    if (!CGRectIsNull(currentBounds)
-        && !CGRectIsEmpty(currentBounds)
-        && !CGRectIsInfinite(currentBounds)
-        && CGDisplayMirrorsDisplay(vdid) == kCGNullDirectDisplay
-        && llround(CGRectGetMinX(currentBounds)) == originX
-        && llround(CGRectGetMinY(currentBounds)) == originY) {
-        free_physical_snapshot(&physical);
-        return true;
-    }
-
-    uint32_t currentSerial = rn_virtual_display_serial_for_displays(physical.states, physical.count);
-    free_physical_snapshot(&physical);
-
-    bool persist = (currentSerial == handle->createdSerialNum);
-    CGError err = apply_display_config(persist, ^CGError(CGDisplayConfigRef cfg) {
-        if (CGDisplayMirrorsDisplay(vdid) != kCGNullDirectDisplay) {
-            CGError mirrorErr = CGConfigureDisplayMirrorOfDisplay(cfg, vdid, kCGNullDirectDisplay);
-            if (mirrorErr != kCGErrorSuccess) return mirrorErr;
+        RNPhysicalDisplaySnapshot physical = capture_physical_displays(vdid);
+        int32_t originX = 0;
+        int32_t originY = 0;
+        if (!anchor_origin_from_snapshot(&physical, &originX, &originY)) {
+            free_physical_snapshot(&physical);
+            return;
         }
-        return CGConfigureDisplayOrigin(cfg, vdid, originX, originY);
+
+        CGRect currentBounds = CGDisplayBounds(vdid);
+        if (!CGRectIsNull(currentBounds)
+            && !CGRectIsEmpty(currentBounds)
+            && !CGRectIsInfinite(currentBounds)
+            && CGDisplayMirrorsDisplay(vdid) == kCGNullDirectDisplay
+            && llround(CGRectGetMinX(currentBounds)) == originX
+            && llround(CGRectGetMinY(currentBounds)) == originY) {
+            free_physical_snapshot(&physical);
+            succeeded = true;
+            return;
+        }
+
+        uint32_t currentSerial = rn_virtual_display_serial_for_displays(physical.states, physical.count);
+        free_physical_snapshot(&physical);
+
+        bool persist = (currentSerial == createdSerial);
+        CGError err = apply_display_config(persist, ^CGError(CGDisplayConfigRef cfg) {
+            if (CGDisplayMirrorsDisplay(vdid) != kCGNullDirectDisplay) {
+                CGError mirrorErr = CGConfigureDisplayMirrorOfDisplay(cfg, vdid, kCGNullDirectDisplay);
+                if (mirrorErr != kCGErrorSuccess) return mirrorErr;
+            }
+            return CGConfigureDisplayOrigin(cfg, vdid, originX, originY);
+        });
+        succeeded = (err == kCGErrorSuccess);
     });
-    return err == kCGErrorSuccess;
+    return succeeded;
 }
 
 void rn_virtual_display_destroy(RNVirtualDisplayHandle handle)
@@ -879,7 +991,15 @@ void rn_virtual_display_destroy(RNVirtualDisplayHandle handle)
     ensure_reconfig_callback_registered();
 
     CGDirectDisplayID vdid = handle->displayID;
-    RNPhysicalDisplaySnapshot before = capture_physical_displays(vdid);
+    bool wasOnline = (vdid != 0) && CGDisplayIsOnline(vdid);
+    uint64_t armedGeneration = 0;
+    if (wasOnline) {
+        RNPhysicalDisplaySnapshot before = capture_physical_displays(vdid);
+        if (before.count > 0) {
+            armedGeneration = arm_restore_guard(&before, vdid, false, 2000);
+        }
+        free_physical_snapshot(&before);
+    }
 
     @autoreleasepool {
         if (handle->display) {
@@ -890,11 +1010,9 @@ void rn_virtual_display_destroy(RNVirtualDisplayHandle handle)
     handle->displayID = 0;
     free(handle);
 
-    if (vdid != 0 && before.count > 0) {
-        bool restoredNow = !CGDisplayIsOnline(vdid) && restore_physical_displays_if_drifted(&before, 0);
-        if (!restoredNow) {
-            arm_restore_guard(&before, vdid, false, 2000);
-        }
+    if (armedGeneration != 0) {
+        dispatch_sync(rn_display_config_queue(), ^{
+            evaluate_restore_guard_on_config_queue(armedGeneration, false);
+        });
     }
-    free_physical_snapshot(&before);
 }
