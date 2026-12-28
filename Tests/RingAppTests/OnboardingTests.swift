@@ -166,7 +166,7 @@ import Testing
             #expect(layouts == [
                 Onboarding.ShortcutItem(keys: "Alt + ,", description: "Accordion / tabbed"),
                 Onboarding.ShortcutItem(keys: "Alt + /", description: "Tiled / toggle split"),
-                Onboarding.ShortcutItem(keys: "Alt + Shift + Space", description: "Float"),
+                Onboarding.ShortcutItem(keys: "Alt + Shift + f", description: "Toggle float"),
             ])
         } else {
             Issue.record("expected shortcuts body")

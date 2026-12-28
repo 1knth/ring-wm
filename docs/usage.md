@@ -116,7 +116,7 @@ The default config sets `mod = "Alt"` (or `set $mod Alt` in i3 `config`).
 | `$mod+b` / `$mod+v` | Split horizontal / vertical |
 | `$mod+f` | Toggle fullscreen |
 | `$mod+comma` / `$mod+slash` | Toggle accordion / tabbed, or tiled / toggle split layout |
-| `$mod+Shift+space` | Toggle floating |
+| `$mod+Shift+f` | Toggle floating |
 | `$mod+space` | Toggle focus between tiling and floating |
 | `$mod+a` | Focus parent container |
 | `$mod+1` .. `$mod+0` | Switch to workspace 1–10 (on the focused monitor with `workspace_scope output`) |

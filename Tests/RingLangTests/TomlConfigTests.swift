@@ -30,6 +30,8 @@ import Testing
     #expect(defaultBindings["Mod1+period"] == nil)
     #expect(defaultBindings["Mod1+slash"] == "layout toggle split")
     #expect(defaultBindings["Mod1+e"] == nil)
+    #expect(defaultBindings["Mod1+Shift+f"] == "floating toggle")
+    #expect(defaultBindings["Mod1+Shift+space"] == nil)
     #expect(defaultBindings["Mod1+Tab"] == "workspace back_and_forth")
     #expect(defaultBindings["Mod1+r"] == "mode resize")
     #expect(defaultBindings["Mod1+grave"] == "mode monitor")
