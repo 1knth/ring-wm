@@ -2,7 +2,7 @@
 
 A fast, i3-compatible tiling window manager for macOS 15+ that works with System Integrity Protection (SIP) enabled.
 
-<a href="https://x.com/CloudCe1l"><img src="docs/images/x.svg" width="28" alt="@CloudCe1l on X"></a>
+<a href="https://x.com/CloudCe1l"><img src="docs/images/x.svg" width="24" align="absmiddle" alt="X"></a> [@CloudCe1l](https://x.com/CloudCe1l)
 
 ![Browsing in one workspace while an agent tests a website in its own hidden workspace, captioned "Your agents work uninterrupted"](docs/images/agent-workspace.webp)
 
