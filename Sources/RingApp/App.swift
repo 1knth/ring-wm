@@ -124,8 +124,26 @@ struct SavedState: Codable {
 
 final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
     static var version: String {
-        let bundled = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-        return bundled.flatMap { $0 == "VERSION" ? nil : $0 } ?? "dev"
+        resolveVersion(
+            infoVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+            bundleURL: Bundle.main.bundleURL,
+            executableURL: Bundle.main.executableURL
+        )
+    }
+
+    static func resolveVersion(
+        infoVersion: String?,
+        bundleURL: URL,
+        executableURL: URL?
+    ) -> String {
+        if let infoVersion, !infoVersion.isEmpty, infoVersion != "VERSION" {
+            return infoVersion
+        }
+        if let appURL = Updater.resolvedAppBundleURL(bundleURL: bundleURL, executableURL: executableURL),
+           let bundled = Updater.bundleVersion(at: appURL) {
+            return bundled
+        }
+        return "dev"
     }
 
     /// Set in the environment of a ring that was started by `restart`.
