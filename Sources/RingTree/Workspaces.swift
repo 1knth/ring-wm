@@ -189,23 +189,25 @@ public extension Tree {
         }
     }
 
+    internal func unusedScopedWorkspaceName(on output: Con) -> String {
+        var number = 1
+        while true {
+            let candidate = scopedWorkspaceName(number: number, on: output)
+            let assigned = assignedOutput(forScopedName: candidate)
+            if existingWorkspace(named: candidate) == nil, assigned == nil || assigned === output {
+                return candidate
+            }
+            number += 1
+        }
+    }
+
     /// Gives an output a workspace when it has none: the first name the config's bindings use that is free and
     /// not assigned elsewhere, else the lowest free number. i3's `create_workspace_on_output`.
     @discardableResult
     func createWorkspace(on output: Con) -> Con {
         var name: String?
         if settings.workspaceScope == .output {
-            var number = 1
-            while true {
-                let candidate = scopedWorkspaceName(number: number, on: output)
-                let assignmentNumber = Self.hasMonitorPrefix(candidate) ? -1 : number
-                let assigned = assignedOutput(forWorkspace: candidate, number: assignmentNumber)
-                if existingWorkspace(named: candidate) == nil, assigned == nil || assigned === output {
-                    name = candidate
-                    break
-                }
-                number += 1
-            }
+            name = unusedScopedWorkspaceName(on: output)
         } else {
             for candidate in settings.bindingWorkspaceNames {
                 guard existingWorkspace(named: candidate) == nil else { continue }

@@ -635,7 +635,7 @@ func closingAndOpeningTheLidKeepsNumbersOnEachMonitor(external name: String) thr
 }
 
 @Test(arguments: [false, true])
-func windowsFollowTheirNumberToTheMonitorItIsAssignedTo(focusUnplugged: Bool) throws {
+func windowsTakeAFreeNumberWhenTheirsIsAssignedToAnotherMonitor(focusUnplugged: Bool) throws {
     var settings = outputScopedSettings()
     settings.workspaceAssignments = [TreeSettings.WorkspaceAssignment(workspace: "1", outputs: ["LG"])]
     let tree = Tree(settings: settings)
@@ -650,7 +650,58 @@ func windowsFollowTheirNumberToTheMonitorItIsAssignedTo(focusUnplugged: Bool) th
     if !focusUnplugged { tree.focusOutput(laptop) }
 
     tree.removeOutput(middle)
-    #expect(tree.dump() == (focusUnplugged ? "Built-in{>2:H[a]} LG{>1:H[d* l]}" : "Built-in{>2:H[a*]} LG{>1:H[l d]}"))
+    #expect(tree.dump() == (focusUnplugged ? "Built-in{2:H[a] >3:H[d*]} LG{>1:H[l]}" : "Built-in{>2:H[a*] 3:H[d]} LG{>1:H[l]}"))
+    expectSound(tree)
+}
+
+@Test func windowsJoinTheirNumberHereWhenItWasMovedAwayFromItsAssignedMonitor() throws {
+    var settings = outputScopedSettings()
+    settings.workspaceAssignments = [TreeSettings.WorkspaceAssignment(workspace: "1", outputs: ["LG"])]
+    let tree = Tree(settings: settings)
+    let laptop = tree.addOutput(display("Built-in", x: 0, primary: true))
+    let middle = tree.addOutput(display("DELL", x: 1000))
+    let last = tree.addOutput(display("LG", x: 2000))
+    tree.focusOutput(laptop)
+    try open(tree, "a", onNumber: "1")
+    #expect(con(tree, "a").outputCon === last)
+    try tree.moveWorkspace(of: con(tree, "a"), toOutputs: [.name("1")])
+    #expect(con(tree, "a").outputCon === laptop)
+    tree.focusOutput(middle)
+    try open(tree, "d", onNumber: "1")
+    tree.focusOutput(laptop)
+
+    tree.removeOutput(middle)
+    #expect(tree.dump().hasPrefix("Built-in{>1:H[a* d]"))
+    #expect(Set(tree.workspaces.map(\.name)).count == tree.workspaces.count)
+    expectSound(tree)
+}
+
+@Test func focusStaysOnTheWindowInUseWhenAnotherMonitorsNumberIsAssigned() throws {
+    var settings = outputScopedSettings()
+    settings.workspaceAssignments = [TreeSettings.WorkspaceAssignment(workspace: "1", outputs: ["LG"])]
+    let tree = Tree(settings: settings)
+    let laptop = tree.addOutput(display("Built-in", x: 0, primary: true))
+    let middle = tree.addOutput(display("DELL", x: 1000))
+    tree.addOutput(display("LG", x: 2000))
+    let last = tree.addOutput(display("HP", x: 3000))
+    tree.focusOutput(middle)
+    try open(tree, "d", onNumber: "1")
+    tree.focusOutput(last)
+    try open(tree, "h", onNumber: "2")
+    tree.focusOutput(laptop)
+    try open(tree, "a", onNumber: "2")
+    try open(tree, "b", onNumber: "3")
+
+    tree.updateOutput(middle, display("DELL", x: 1000, primary: true))
+    tree.updateOutput(laptop, display("Built-in", x: 0))
+    #expect(tree.focused === con(tree, "b"))
+    try tree.show(.backAndForth)
+    #expect(tree.focused === con(tree, "a"))
+
+    tree.focus(con(tree, "h"))
+    tree.removeOutput(middle)
+    #expect(tree.focused === con(tree, "h"))
+    #expect(Set(tree.workspaces.map(\.name)).count == tree.workspaces.count)
     expectSound(tree)
 }
 

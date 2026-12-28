@@ -145,24 +145,25 @@ public extension Tree {
 
     private func renameWorkspacesForTheirMonitors() {
         guard settings.workspaceScope == .output else { return }
-        let previousName = previousWorkspaceName
+        let oldPreviousName = previousWorkspaceName
         for output in outputs {
             for workspace in output.nodes where assignedOutput(forScopedName: workspace.name) !== output {
                 let unprefixed = Self.monitorPrefixParts(workspace.name).map { String($0.remainder) } ?? workspace.name
-                let name = scopedWorkspaceName(text: unprefixed, on: output)
+                var name = scopedWorkspaceName(text: unprefixed, on: output)
                 guard name != workspace.name else { continue }
-                if workspace.name == previousName { previousWorkspaceName = name }
-                let home = assignedOutput(forScopedName: name) ?? output
-                moveWorkspace(workspace, toOutput: home)
-                if let sameNumber = home.nodes.first(where: { $0.name == name }) {
+                let sameNumber = output.nodes.first { $0.name == name }
+                if sameNumber == nil, assignedOutput(forScopedName: name) != nil {
+                    name = unusedScopedWorkspaceName(on: output)
+                }
+                if workspace.name == oldPreviousName { previousWorkspaceName = name }
+                if let sameNumber {
                     guard isVisible(workspace: workspace) else {
                         moveWindows(ofHidden: workspace, to: sameNumber)
                         continue
                     }
                     moveWindows(ofHidden: sameNumber, to: workspace)
                 }
-                workspace.name = name
-                events.append(.workspace(.rename, current: workspace, old: nil))
+                setName(of: workspace, to: name)
             }
         }
     }
@@ -170,7 +171,7 @@ public extension Tree {
     private func moveWindows(ofHidden hidden: Con, to workspace: Con) {
         if let fullscreen = fullscreenCon(in: hidden, mode: .output) { disableFullscreen(fullscreen) }
         let lastFocused = hidden.descendFocused()
-        var neighbor = workspace.descendFocused()
+        var neighbor = workspace.descendTilingFocused()
         for child in hidden.nodes + hidden.floatingNodes {
             move(child, toCon: neighbor, behindFocused: false, fixCoordinates: false, ignoreFocus: true, fixPercentage: true)
             neighbor = child

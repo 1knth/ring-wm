@@ -138,6 +138,13 @@ private func randomStep(_ tree: Tree, _ step: Int, _ titles: inout Int, _ genera
         try? tree.scratchpadShow(Bool.random(using: &generator) ? nil : anywhere.randomElement(using: &generator))
     case 34:
         if let con = window() { tree.setSticky(con, [.enable, .disable, .toggle].randomElement(using: &generator)!) }
+    case 35 where Bool.random(using: &generator):
+        let primary = tree.outputs.randomElement(using: &generator)!
+        for output in tree.outputs {
+            var info = output.output!
+            info.isPrimary = output === primary
+            tree.updateOutput(output, info)
+        }
     case 35:
         if tree.outputs.count < 3 {
             let count = tree.outputs.count
