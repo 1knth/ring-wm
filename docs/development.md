@@ -105,4 +105,4 @@ Once verified running (`ps -eo pid,lstart,command | grep ring.app` and `tail ~/L
 
 ## Release packaging
 
-`scripts/package-release.sh X.Y` builds a universal (`arm64` + `x86_64`) binary, verifies architectures with `scripts/check-universal.sh`, signs with a `Developer ID Application` certificate (`--options runtime --timestamp`), notarizes via `xcrun notarytool` (`NOTARYTOOL_PROFILE`), staples, and outputs `dist/ring.app.zip`.
+`scripts/package-release.sh X.Y[.Z]` builds a universal (`arm64` + `x86_64`) binary, verifies architectures with `scripts/check-universal.sh`, signs with a `Developer ID Application` certificate (`--options runtime --timestamp`), notarizes via `xcrun notarytool` (`NOTARYTOOL_PROFILE`), staples, and outputs `dist/ring.app.zip`.

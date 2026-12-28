@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds a universal ring.app, signs it with a Developer ID, notarizes and staples it, and zips it into dist/.
-# Usage: scripts/package-release.sh X.Y
+# Usage: scripts/package-release.sh X.Y[.Z]
 #
 # DEVELOPER_ID_APPLICATION picks the identity (default: the first Developer ID Application identity in the
 # keychain). NOTARYTOOL_PROFILE names a keychain profile made with `xcrun notarytool store-credentials`.
