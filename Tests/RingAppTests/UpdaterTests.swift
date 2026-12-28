@@ -369,6 +369,20 @@ private func createDummyBundle(
             downloadURL: downloadURL,
             sha256: nil
         )
+        let staleDir = work.appendingPathComponent(".ring-update-stale")
+        let recentDir = work.appendingPathComponent(".ring-update-recent")
+        let unrelatedDir = work.appendingPathComponent(".other-dir")
+        let symlinkTarget = work.appendingPathComponent("symlink-target")
+        let symlinkDir = work.appendingPathComponent(".ring-update-link")
+        for dir in [staleDir, recentDir, unrelatedDir, symlinkTarget] {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        try fm.createSymbolicLink(at: symlinkDir, withDestinationURL: symlinkTarget)
+        let oldDate = Date().addingTimeInterval(-900)
+        try fm.setAttributes([.modificationDate: oldDate], ofItemAtPath: staleDir.path)
+        try fm.setAttributes([.modificationDate: oldDate], ofItemAtPath: unrelatedDir.path)
+        try fm.setAttributes([.modificationDate: oldDate], ofItemAtPath: symlinkTarget.path)
+
         let staged = try Updater.downloadAndStage(
             release,
             userAgent: "ring/0.3",
@@ -378,8 +392,14 @@ private func createDummyBundle(
         )
         defer { try? fm.removeItem(at: staged.tempDir) }
         #expect(fm.fileExists(atPath: staged.appURL.path))
+        #expect(staged.appURL.lastPathComponent == "ring-staged")
         #expect(staged.tempDir.deletingLastPathComponent().resolvingSymlinksInPath() == work.resolvingSymlinksInPath())
         #expect(staged.tempDir.lastPathComponent.hasPrefix(".ring-update-"))
+        #expect(!fm.fileExists(atPath: staleDir.path))
+        #expect(fm.fileExists(atPath: recentDir.path))
+        #expect(fm.fileExists(atPath: unrelatedDir.path))
+        #expect(fm.fileExists(atPath: symlinkDir.path))
+        #expect(fm.fileExists(atPath: symlinkTarget.path))
         let escapedTarget = fm.temporaryDirectory.appendingPathComponent(String(escapedName.dropFirst(3)))
         #expect(!fm.fileExists(atPath: escapedTarget.path))
     }
@@ -688,6 +708,11 @@ private func createDummyBundle(
         try Updater.validateBundle(at: validApp, expectedVersion: v04)
         try Updater.validateBundle(at: validApp, expectedVersion: v04, expectedTeamID: nil)
 
+        let stagedNoExt = root.appendingPathComponent("ring-staged")
+        try FileManager.default.copyItem(at: validApp, to: stagedNoExt)
+        try Updater.validateBundle(at: stagedNoExt, expectedVersion: v04)
+        try Updater.validateBundle(at: stagedNoExt, expectedVersion: v04, expectedTeamID: nil)
+
         #expect(throws: UpdateError.self) {
             try Updater.validateBundle(at: validApp, expectedVersion: v04, expectedTeamID: "AB12CD34EF")
         }
@@ -799,7 +824,7 @@ private func createDummyBundle(
         )
         let stageGate = DispatchSemaphore(value: 0)
         let stagedTemp = fm.temporaryDirectory.appendingPathComponent("ring-spawn-fail-\(UUID().uuidString)")
-        let stagedApp = stagedTemp.appendingPathComponent("ring.app")
+        let stagedApp = stagedTemp.appendingPathComponent("ring-staged")
         try fm.createDirectory(at: stagedApp, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: stagedTemp) }
 
@@ -857,7 +882,7 @@ private func createDummyBundle(
             sha256: nil
         )
         let stagedTemp = fm.temporaryDirectory.appendingPathComponent("ring-spawn-order-\(UUID().uuidString)")
-        let stagedApp = stagedTemp.appendingPathComponent("ring.app")
+        let stagedApp = stagedTemp.appendingPathComponent("ring-staged")
         try fm.createDirectory(at: stagedApp, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: stagedTemp) }
 
@@ -910,7 +935,7 @@ private func createDummyBundle(
 
     @Test func swapAndRelaunchPassesPathsAsPositionalArgumentsAndRefusesLivePID() throws {
         let target = URL(fileURLWithPath: "/Applications/ring.app")
-        let staged = URL(fileURLWithPath: "/tmp/ring-update/ring.app")
+        let staged = URL(fileURLWithPath: "/tmp/ring-update/ring-staged")
         let temp = URL(fileURLWithPath: "/tmp/ring-update")
         let args = Updater.swapAndRelaunchArguments(oldPID: 1234, targetApp: target, stagedApp: staged, tempDir: temp)
         #expect(args.count == 8)
@@ -928,14 +953,14 @@ private func createDummyBundle(
         #expect(args[3] == "1234")
         #expect(args[4] == target.path)
         #expect(args[5] == staged.path)
-        #expect(args[6] == "/tmp/ring-update/ring-backup.app")
+        #expect(args[6] == "/tmp/ring-update/ring-backup")
         #expect(args[7] == temp.path)
 
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("ring-swap-live-\(UUID().uuidString)")
         let liveTarget = root.appendingPathComponent("ring.app")
         let updateTemp = root.appendingPathComponent("tmp")
-        let liveStaged = updateTemp.appendingPathComponent("ring.app")
+        let liveStaged = updateTemp.appendingPathComponent("ring-staged")
         try fm.createDirectory(at: liveTarget, withIntermediateDirectories: true)
         try fm.createDirectory(at: liveStaged, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: root) }
@@ -961,12 +986,93 @@ private func createDummyBundle(
         #expect(!fm.fileExists(atPath: updateTemp.path))
     }
 
+    @Test func swapRenamesNonAppStagedBundleToTargetApp() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("ring-swap-ok-\(UUID().uuidString)")
+        let targetApp = root.appendingPathComponent("ring.app")
+        let tempDir = root.appendingPathComponent(".ring-update-test")
+        let stagedApp = tempDir.appendingPathComponent("ring-staged")
+        try fm.createDirectory(at: targetApp, withIntermediateDirectories: true)
+        try fm.createDirectory(at: stagedApp, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        try Data("original".utf8).write(to: targetApp.appendingPathComponent("marker.txt"))
+        try Data("updated".utf8).write(to: stagedApp.appendingPathComponent("marker.txt"))
+
+        let deadChild = Process()
+        deadChild.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+        try deadChild.run()
+        deadChild.waitUntilExit()
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = Updater.swapAndRelaunchArguments(
+            oldPID: deadChild.processIdentifier,
+            targetApp: targetApp,
+            stagedApp: stagedApp,
+            tempDir: tempDir,
+            waitIterations: 1,
+            openPath: "/usr/bin/true"
+        )
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+
+        #expect(process.terminationStatus == 0)
+        #expect(try Data(contentsOf: targetApp.appendingPathComponent("marker.txt")) == Data("updated".utf8))
+        #expect(!fm.fileExists(atPath: tempDir.path))
+    }
+
+    @Test func spawnSwapAndRelaunchDoesNotInheritOpenPipeWriteFD() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("ring-swap-cloexec-\(UUID().uuidString)")
+        let targetApp = root.appendingPathComponent("ring.app")
+        let tempDir = root.appendingPathComponent(".ring-update-cloexec")
+        let stagedApp = tempDir.appendingPathComponent("ring-staged")
+        try fm.createDirectory(at: targetApp, withIntermediateDirectories: true)
+        try fm.createDirectory(at: stagedApp, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let pipe = Pipe()
+        defer {
+            try? pipe.fileHandleForReading.close()
+            try? pipe.fileHandleForWriting.close()
+        }
+        let writeFD = pipe.fileHandleForWriting.fileDescriptor
+        let fdFlags = fcntl(writeFD, F_GETFD)
+        #expect(fdFlags >= 0)
+        #expect(fcntl(writeFD, F_SETFD, fdFlags & ~FD_CLOEXEC) == 0)
+
+        let helperPID = try Updater.spawnSwapAndRelaunch(
+            targetApp: targetApp,
+            stagedApp: stagedApp,
+            tempDir: tempDir,
+            waitIterations: 200
+        )
+        defer {
+            _ = kill(-helperPID, SIGKILL)
+            var status: Int32 = 0
+            _ = waitpid(helperPID, &status, 0)
+        }
+
+        #expect(Updater.isHelperAlive(helperPID))
+        try pipe.fileHandleForWriting.close()
+
+        var pfd = pollfd(fd: pipe.fileHandleForReading.fileDescriptor, events: Int16(POLLIN | POLLHUP), revents: 0)
+        let ready = poll(&pfd, 1, 1000)
+        #expect(ready == 1)
+        var byte: UInt8 = 0
+        #expect(read(pipe.fileHandleForReading.fileDescriptor, &byte, 1) == 0)
+        #expect(Updater.isHelperAlive(helperPID))
+    }
+
     @Test func swapRollbackRemovesPartialTargetWithoutNestingBackup() throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("ring-swap-rollback-\(UUID().uuidString)")
         let targetApp = root.appendingPathComponent("ring.app")
         let tempDir = root.appendingPathComponent(".ring-update-test")
-        let stagedApp = tempDir.appendingPathComponent("ring.app")
+        let stagedApp = tempDir.appendingPathComponent("ring-staged")
         let fakeBin = root.appendingPathComponent("bin")
         try fm.createDirectory(at: targetApp, withIntermediateDirectories: true)
         try fm.createDirectory(at: stagedApp, withIntermediateDirectories: true)
@@ -1023,7 +1129,7 @@ private func createDummyBundle(
         #expect(process.terminationStatus == 1)
         #expect(try Data(contentsOf: targetApp.appendingPathComponent("marker.txt")) == Data("original".utf8))
         #expect(!fm.fileExists(atPath: targetApp.appendingPathComponent("partial.txt").path))
-        #expect(!fm.fileExists(atPath: targetApp.appendingPathComponent("ring-backup.app").path))
+        #expect(!fm.fileExists(atPath: targetApp.appendingPathComponent("ring-backup").path))
         #expect(!fm.fileExists(atPath: tempDir.path))
     }
 }

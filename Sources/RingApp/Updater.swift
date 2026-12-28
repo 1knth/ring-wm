@@ -455,7 +455,7 @@ final class Updater {
             FileHandle.standardError.write(Data("ring update: \(error.localizedDescription)\n".utf8))
             return 1
         }
-        let backupApp = staged.tempDir.appendingPathComponent("ring-backup.app")
+        let backupApp = staged.tempDir.appendingPathComponent("ring-backup")
         var keepBackup = false
         defer {
             unregisterFromLaunchServices(staged.appURL)
@@ -785,7 +785,7 @@ final class Updater {
             cleanup
             "$open_bin" -n "$target"
             """
-        let backup = tempDir.appendingPathComponent("ring-backup.app")
+        let backup = tempDir.appendingPathComponent("ring-backup")
         return ["-c", script, "ring-updater", String(oldPID), targetApp.path, stagedApp.path, backup.path, tempDir.path]
     }
 
@@ -839,6 +839,25 @@ final class Updater {
         return nil
     }
 
+    private static func sweepStaleStagingDirectories(in parent: URL) {
+        let fm = FileManager.default
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey]
+        guard let entries = try? fm.contentsOfDirectory(
+            at: parent,
+            includingPropertiesForKeys: Array(keys),
+            options: []
+        ) else { return }
+        let cutoff = Date().addingTimeInterval(-600)
+        for entry in entries where entry.lastPathComponent.hasPrefix(".ring-update-") {
+            guard let values = try? entry.resourceValues(forKeys: keys),
+                  values.isSymbolicLink != true,
+                  values.isDirectory == true,
+                  let modified = values.contentModificationDate,
+                  modified < cutoff else { continue }
+            try? fm.removeItem(at: entry)
+        }
+    }
+
     static func downloadAndStage(
         _ release: RemoteRelease,
         userAgent: String,
@@ -850,8 +869,12 @@ final class Updater {
             throw UpdateError.noSupportedAsset
         }
         let fm = FileManager.default
+        let stagingParent = targetApp?.deletingLastPathComponent()
+        if let stagingParent {
+            sweepStaleStagingDirectories(in: stagingParent)
+        }
         let suffix = UUID().uuidString
-        let sibling = targetApp?.deletingLastPathComponent().appendingPathComponent(".ring-update-\(suffix)")
+        let sibling = stagingParent?.appendingPathComponent(".ring-update-\(suffix)")
         let tempDir: URL
         if let sibling, (try? fm.createDirectory(at: sibling, withIntermediateDirectories: false)) != nil {
             tempDir = sibling
@@ -860,6 +883,7 @@ final class Updater {
             try fm.createDirectory(at: fallback, withIntermediateDirectories: true)
             tempDir = fallback
         }
+        let stagedApp = tempDir.appendingPathComponent("ring-staged")
         do {
             let downloaded = tempDir.appendingPathComponent(downloadFilename)
             try downloadFile(from: release.downloadURL, to: downloaded, userAgent: userAgent, session: session)
@@ -869,9 +893,10 @@ final class Updater {
                     Log.error("update SHA-256 mismatch: expected \(expected), got \(actual)")
                     throw UpdateError.checksumMismatch
                 }
+            } else {
+                Log.warn("update asset \(release.assetName) has no SHA-256 digest; relying on HTTPS and bundle verification")
             }
             onUnpacking()
-            let stagedApp = tempDir.appendingPathComponent("ring.app")
             if downloadFilename == "update.dmg" {
                 try extractFromDMG(downloaded, to: stagedApp, tempDir: tempDir)
             } else {
@@ -882,7 +907,7 @@ final class Updater {
             try? fm.removeItem(at: downloaded)
             return (stagedApp, tempDir)
         } catch {
-            unregisterFromLaunchServices(tempDir.appendingPathComponent("ring.app"))
+            unregisterFromLaunchServices(stagedApp)
             try? fm.removeItem(at: tempDir)
             throw error
         }
@@ -1104,7 +1129,7 @@ final class Updater {
             throw UpdateError.swapFailed(String(cString: strerror(initAttrStatus)))
         }
         defer { posix_spawnattr_destroy(&attr) }
-        let setFlagsStatus = posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETSID))
+        let setFlagsStatus = posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT))
         guard setFlagsStatus == 0 else {
             throw UpdateError.swapFailed(String(cString: strerror(setFlagsStatus)))
         }
