@@ -124,6 +124,10 @@ final class WindowManager {
     var leavingHints: [UInt32: PlacementHint] = [:]
     /// The key of each output's Space roles, by output UUID.
     var spaceKeys: [String: String] = [:]
+    var lastPhysicalDisplayFrames: [CGRect] = []
+    var agentDisplayNeedsReposition = false
+    var isEvacuatingAgentDisplay = false
+    var agentDisplayTeardown: ScheduledWork?
     /// The result of the last commit's layout pass.
     var lastRender: RenderResult?
     /// The container whose window had focus at the last commit, to announce a change of focused window.
@@ -272,6 +276,10 @@ final class WindowManager {
 
         syncOutputs()
         refreshSpaces()
+        if !agents.isEmpty {
+            ensureAgentDisplay()
+            directAgents()
+        }
         if restored == nil {
             if usesSpaces { stages.adoptLeftovers(displaySpaces) }
             stages.dockStartedAt = server.dockPID().flatMap(processStart)
@@ -300,11 +308,9 @@ final class WindowManager {
     func stop() {
         guard isRunning else { return }
         isRunning = false
-        unhideRingHiddenPIDs()
-        unhidingPIDs.removeAll()
-        deferredHidePIDs.removeAll()
-        cornerParked.removeAll()
-        raisedAbove = nil
+        server.onEvent = nil
+        apps.onEvent = nil
+        input.onAction = nil
         startupDeadline?.cancel()
         tabDeadline?.cancel()
         verification?.cancel()
@@ -314,18 +320,25 @@ final class WindowManager {
         tidying?.cancel()
         retry?.cancel()
         missionControlCheck?.cancel()
+        focusRecheck?.cancel()
+        focusRecheck = nil
         for work in trailingReasserts.values { work.cancel() }
         trailingReasserts.removeAll()
         trailingRejected.removeAll()
+        agentDisplayNeedsReposition = false
+        cancelAgentDisplayTeardown()
+        unhideRingHiddenPIDs()
+        evacuateAgentDisplay()
+        unhidingPIDs.removeAll()
+        deferredHidePIDs.removeAll()
+        cornerParked.removeAll()
+        raisedAbove = nil
         windowMinSizes.removeAll()
         for (pid, app) in agents where app.assignedSpace != nil {
             server.assign(pid, toSpace: 0)
             agents[pid]?.assignedSpace = nil
         }
         overlays.show(borders: [], restack: false)
-        server.onEvent = nil
-        apps.onEvent = nil
-        input.onAction = nil
     }
 
     // MARK: Scheduling
@@ -638,6 +651,12 @@ final class WindowManager {
 
     // MARK: Displays and Spaces
 
+    private static func sortedDisplayFrames(_ outputs: [OutputInfo]) -> [CGRect] {
+        outputs.map(\.frame).sorted { lhs, rhs in
+            (lhs.minX, lhs.minY, lhs.width, lhs.height) < (rhs.minX, rhs.minY, rhs.width, rhs.height)
+        }
+    }
+
     /// Brings the tree's outputs in line with the displays that are connected.
     func syncOutputs() {
         let connected = displays()
@@ -646,6 +665,7 @@ final class WindowManager {
         // old one must still be in the tree when its successor arrives. With no display at all (the moment
         // between unplugging one and waking another) the tree is left as it is.
         guard !connected.isEmpty else { return }
+        lastPhysicalDisplayFrames = Self.sortedDisplayFrames(connected)
         for info in connected {
             if let con = tree.outputs.first(where: { $0.output?.uuid == info.uuid }) {
                 if con.output != info { treeUpdateOutput(con, info) }
@@ -657,6 +677,7 @@ final class WindowManager {
             treeRemoveOutput(con)
         }
         keyOutputs()
+        updatePointerFence()
     }
 
     /// Works out which set of Spaces each output has, from the displays as they were last read. An output
@@ -670,12 +691,28 @@ final class WindowManager {
     }
 
     /// The displays changed: outputs, Space roles, and everything that follows from them.
-    func displaysChanged() {
+    func displaysChanged(afterWake: Bool = false) {
         guard isRunning else { return }
+        if afterWake, server.hasAgentDisplayHandle {
+            agentDisplayNeedsReposition = true
+        }
+        let physicalFrames = Self.sortedDisplayFrames(displays())
+        let physicalChanged = !physicalFrames.isEmpty && physicalFrames != lastPhysicalDisplayFrames
+        if physicalChanged {
+            lastPhysicalDisplayFrames = physicalFrames
+        }
+        if server.hasAgentDisplayHandle,
+           physicalChanged || agentDisplayNeedsReposition || server.agentDisplayNeedsReposition {
+            agentDisplayNeedsReposition = false
+            server.repositionAgentDisplay()
+        }
         // A display that came, went or woke may have lost what its Spaces were told.
         forgetStageState()
         syncOutputs()
         refreshSpaces()
+        _ = server.agentDisplay
+        updatePointerFence()
+        directAgents()
         scheduleSync()
         scheduleCommit()
     }

@@ -1,5 +1,6 @@
 import AppKit
 import RingModel
+import RingPrivate
 
 // Displays as the tree wants them: named, in top-left global coordinates. AppKit's bottom-left coordinates end
 // here.
@@ -36,7 +37,8 @@ enum Displays {
         var seen: [String: Int] = [:]
         let autohide = dockAutohides
         return screens.compactMap { screen in
-            guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID else { return nil }
+            guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID,
+                  !rn_is_virtual_display(number) else { return nil }
             let uuid = CGDisplayCreateUUIDFromDisplayID(number).map { CFUUIDCreateString(nil, $0.takeRetainedValue()) as String }
             let base = screen.localizedName
             let count = (seen[base] ?? 0) + 1

@@ -4,6 +4,14 @@ All notable changes to `ring` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- `agent [@<slot>] borrow` command for borrowing an existing window (`[id=<window>]`) into a slot for hidden background automation with single-owner conflict protection, active-user window protection, popup restriction, and `borrowed_pids` reporting in `agent sessions`.
+- `agent [@<slot>|all] done` command for slot-scoped agent teardown (cancelling in-flight launches and pending pointer/recording work, stopping active recordings, dropping synthetic focus, un-borrowing matching windows, and terminating matching launched apps with an asynchronous `SIGTERM` fallback).
+- Lazy off-screen virtual display hosting for hidden agent and borrowed windows with automatic idle teardown once no sessions, recordings, or windows remain on the virtual display.
+
 ## [0.4] - 2026-12-26
 
 ### Added
@@ -64,6 +72,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Initial universal (Apple silicon and Intel) macOS 15+ release of `ring`, an i3-compatible tiling window manager working with System Integrity Protection enabled.
 
+[Unreleased]: https://github.com/1knth/ring-wm/compare/v0.4...HEAD
 [0.4]: https://github.com/1knth/ring-wm/compare/v0.3...v0.4
 [0.3]: https://github.com/1knth/ring-wm/releases/tag/v0.3
 [0.2]: https://github.com/1knth/ring-wm/releases/tag/v0.2

@@ -12,7 +12,7 @@ import Foundation
 extension WindowManager {
     func sync() {
         syncScheduled = false
-        guard isRunning, !isPausedForPermission else { return }
+        guard isRunning, !isPausedForPermission, !isEvacuatingAgentDisplay else { return }
         forgetEndedAgents()
         movedToVerify.removeAll()
         let decorations = usesStages ? overlays.windows.map(\.id) : []
@@ -80,6 +80,7 @@ extension WindowManager {
             commit()
         }
         hideStrayAgentWindows()
+        scheduleAgentDisplayTeardownIfIdle()
     }
 
     @discardableResult

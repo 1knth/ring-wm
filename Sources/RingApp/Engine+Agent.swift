@@ -6,7 +6,7 @@ import Foundation
 
 private typealias TargetWindow = (id: UInt32, pid: Int32)
 
-private final class KeyboardWait {
+final class KeyboardWait {
     private var settled = false
     var poll: ScheduledWork?
     var deadline: ScheduledWork?
@@ -31,12 +31,42 @@ private final class KeyboardWait {
     }
 }
 
+final class PendingAgentLaunch {
+    let slot: String?
+    let requestedAt: TimeInterval
+    let knownPIDs: Set<Int32>
+    var cancelled = false
+    var handoverWork: ScheduledWork?
+    private var completion: ((CommandOutcome) -> Void)?
+
+    init(slot: String?, requestedAt: TimeInterval, knownPIDs: Set<Int32>,
+         completion: @escaping (CommandOutcome) -> Void) {
+        self.slot = slot
+        self.requestedAt = requestedAt
+        self.knownPIDs = knownPIDs
+        self.completion = completion
+    }
+
+    func finish(_ outcome: CommandOutcome) {
+        handoverWork?.cancel()
+        handoverWork = nil
+        let done = completion
+        completion = nil
+        done?(outcome)
+    }
+}
+
+struct AgentClosingOperation {
+    let target: AgentReleaseTarget
+    let pids: Set<Int32>
+    let windows: Set<UInt32>
+}
+
 extension Engine {
     func agent(_ command: AgentCommand, targets: [Con]?) -> CommandOutcome {
         switch command {
         case .launch(let app, let arguments, let slot):
-            launchForAgent(app, arguments, slot: slot)
-            return .ok
+            return launchForAgent(app, arguments, slot: slot)
         case .windows(let filter):
             wm.forgetEndedAgents()
             let pids: [Int32]
@@ -62,6 +92,9 @@ extension Engine {
                 return .failed("agent borrow requires explicit window criteria such as [id=<window>]")
             }
             return withOneWindow(targets, for: command) { window in
+                if isClosing(slot: slot) || isClosing(window: window.id, pid: window.pid) {
+                    return .failed("window \(window.id) is closing via agent done")
+                }
                 if let agent = wm.agents[window.pid] {
                     if agent.slot == slot { return .ok }
                     let owner = agent.slot.map { "@\($0)" } ?? "the default agent session"
@@ -72,11 +105,13 @@ extension Engine {
                     let owner = existing.slot.map { "@\($0)" } ?? "the default slot"
                     return .failed("window \(window.id) is already borrowed by \(owner)")
                 }
+                wm.cancelAgentDisplayTeardown()
                 wm.borrowedWindows[window.id] = BorrowedWindow(pid: window.pid, slot: slot)
+                wm.ensureAgentDisplay()
                 if !wm.usesSpaces, wm.ringHiddenPIDs.remove(window.pid) != nil {
                     wm.beginUnhide(window.pid, at: wm.scheduler.now)
-                    wm.scheduleCommit()
                 }
+                wm.scheduleCommit()
                 return .ok
             }
         case .release(let target):
@@ -85,20 +120,13 @@ extension Engine {
                 guard let agent = wm.agents[record.pid], matchesRelease(target, slot: agent.slot) else { continue }
                 wm.server.post(.active(false), to: record.id, pid: record.pid)
             }
-            let released = wm.borrowedWindows
-                .filter { matchesRelease(target, slot: $0.value.slot) }
-                .sorted { $0.key < $1.key }
-            for (window, _) in released {
-                wm.borrowedWindows[window] = nil
-            }
-            let frontPID = wm.server.frontPID()
-            for (window, borrowed) in released {
-                guard borrowed.pid != frontPID,
-                      wm.agents[borrowed.pid] == nil,
-                      wm.server.facts(window) != nil,
-                      !wm.borrowedWindows.values.contains(where: { $0.pid == borrowed.pid }) else { continue }
-                wm.server.post(.active(false), to: window, pid: borrowed.pid)
-            }
+            let released = unborrowWindows(matching: target)
+            deactivateReleasedBorrowed(released, frontPID: wm.server.frontPID())
+            if !released.isEmpty { wm.scheduleCommit() }
+            wm.scheduleAgentDisplayTeardownIfIdle()
+            return .ok
+        case .done(let target):
+            doneAgent(target)
             return .ok
         case .sessions:
             return CommandOutcome(success: true, error: nil, sessions: wm.agentSessions())
@@ -106,6 +134,26 @@ extension Engine {
             return withOneWindow(targets, for: command) { self.look(look, at: $0) }
         case .act(let action):
             return withOneWindow(targets, for: command) { self.act(action, on: $0) }
+        }
+    }
+
+    private func unborrowWindows(matching target: AgentReleaseTarget) -> [(key: UInt32, value: BorrowedWindow)] {
+        let released = wm.borrowedWindows
+            .filter { matchesRelease(target, slot: $0.value.slot) }
+            .sorted { $0.key < $1.key }
+        for (window, _) in released {
+            wm.borrowedWindows[window] = nil
+        }
+        return released
+    }
+
+    private func deactivateReleasedBorrowed(_ released: [(key: UInt32, value: BorrowedWindow)], frontPID: Int32) {
+        for (window, borrowed) in released {
+            guard borrowed.pid != frontPID,
+                  wm.agents[borrowed.pid] == nil,
+                  wm.server.facts(window) != nil,
+                  !wm.borrowedWindows.values.contains(where: { $0.pid == borrowed.pid }) else { continue }
+            wm.server.post(.active(false), to: window, pid: borrowed.pid)
         }
     }
 
@@ -117,33 +165,273 @@ extension Engine {
         }
     }
 
-    private func launchForAgent(_ app: String, _ arguments: [String], slot: String?) {
-        let done = awaited()
-        launch(app, arguments) { [weak self] pid, problem in
-            guard let self, let pid else { return done(.failed(problem ?? "Could not start \(app)")) }
-            self.finishLaunch(app, pid: pid, slot: slot, done: done)
+    private static let politeTerminateTimeout: TimeInterval = 0.6
+    private static let sigtermTerminateTimeout: TimeInterval = 0.4
+    private static let terminatePollInterval: TimeInterval = 0.05
+
+    private func isClosing(slot: String?) -> Bool {
+        activeClosings.values.contains { matchesRelease($0.target, slot: slot) }
+    }
+
+    private func isClosing(window: UInt32, pid: Int32) -> Bool {
+        activeClosings.values.contains { $0.windows.contains(window) || $0.pids.contains(pid) }
+    }
+
+    private func doneAgent(_ target: AgentReleaseTarget) {
+        let reply = awaited()
+        wm.forgetEndedAgents()
+
+        for (launchID, pending) in pendingLaunches where matchesRelease(target, slot: pending.slot) {
+            pending.cancelled = true
+            if pending.handoverWork != nil {
+                completePendingLaunch(launchID, pending, .failed("agent launch was cancelled by agent done"))
+            }
+        }
+
+        let matchingAgents = wm.agents
+            .filter { matchesRelease(target, slot: $0.value.slot) }
+            .sorted { $0.key < $1.key }
+        let matchingPIDs = Set(matchingAgents.map(\.key))
+        let released = unborrowWindows(matching: target)
+
+        var affectedWindows = Set(released.map(\.key))
+        for record in wm.records.values where matchingPIDs.contains(record.pid) {
+            affectedWindows.insert(record.id)
+        }
+        for pid in matchingPIDs {
+            for id in wm.server.windows(of: pid).keys {
+                affectedWindows.insert(id)
+            }
+        }
+        affectedWindows.formUnion(pointerAnimator.windows(for: matchingPIDs))
+
+        let closingID = UUID()
+        activeClosings[closingID] = AgentClosingOperation(
+            target: target,
+            pids: matchingPIDs,
+            windows: affectedWindows
+        )
+
+        pointerAnimator.cancelAll(for: affectedWindows, pids: matchingPIDs, reason: "cancelled by agent done")
+        let waitsToCancel = activeKeyboardWaits.values.filter {
+            affectedWindows.contains($0.window) || matchingPIDs.contains($0.pid)
+        }
+        for entry in waitsToCancel {
+            entry.wait.finish("cancelled by agent done")
+        }
+
+        let frontPID = wm.server.frontPID()
+        for record in wm.records.values.sorted(by: { $0.id < $1.id })
+            where record.stage == .managed && matchingPIDs.contains(record.pid) {
+            guard record.pid != frontPID, wm.server.facts(record.id) != nil else { continue }
+            wm.server.post(.active(false), to: record.id, pid: record.pid)
+        }
+        deactivateReleasedBorrowed(released, frontPID: frontPID)
+        if !released.isEmpty {
+            wm.scheduleCommit()
+        }
+
+        var removedAnyAgent = false
+        var pidsToTerminate: [(pid: Int32, startedAt: TimeInterval)] = []
+        for (pid, app) in matchingAgents {
+            if wm.processStart(pid) == app.startedAt {
+                wm.agents[pid]?.directsNewWindows = false
+                if wm.usesSpaces {
+                    wm.server.assign(pid, toSpace: 0)
+                    wm.agents[pid]?.assignedSpace = nil
+                }
+                pidsToTerminate.append((pid, app.startedAt))
+            } else {
+                wm.agents[pid] = nil
+                removedAnyAgent = true
+            }
+        }
+
+        let recordingWindows = affectedWindows.sorted().filter { wm.server.isRecording($0) }
+        var recordingErrors: [(window: UInt32, error: String)] = []
+        var stubbornPIDs: [Int32] = []
+
+        let finishDone: () -> Void = { [weak self] in
+            guard let self else { return }
+            self.activeClosings[closingID] = nil
+            if !released.isEmpty || removedAnyAgent {
+                self.wm.scheduleCommit()
+            }
+            self.wm.scheduleAgentDisplayTeardownIfIdle()
+            var errors = recordingErrors
+                .sorted { $0.window < $1.window }
+                .map { "window \($0.window): \($0.error)" }
+            let stubborn = stubbornPIDs.sorted()
+            if stubborn.count == 1 {
+                errors.append("process \(stubborn[0]) did not exit")
+            } else if stubborn.count > 1 {
+                errors.append("processes \(stubborn.map(String.init).joined(separator: ", ")) did not exit")
+            }
+            reply(errors.isEmpty ? .ok : .failed(errors.joined(separator: "; ")))
+        }
+
+        let terminateAll: () -> Void = { [weak self] in
+            guard let self else { return }
+            guard !pidsToTerminate.isEmpty else {
+                finishDone()
+                return
+            }
+            var remaining = pidsToTerminate.count
+            for entry in pidsToTerminate {
+                self.terminateProcess(entry.pid, startedAt: entry.startedAt) { [weak self] exited in
+                    if let self {
+                        if exited {
+                            if self.wm.agents[entry.pid]?.startedAt == entry.startedAt {
+                                self.wm.agents[entry.pid] = nil
+                                removedAnyAgent = true
+                            }
+                        } else {
+                            stubbornPIDs.append(entry.pid)
+                        }
+                    }
+                    remaining -= 1
+                    if remaining == 0 { finishDone() }
+                }
+            }
+        }
+
+        guard !recordingWindows.isEmpty else {
+            terminateAll()
+            return
+        }
+        var remainingStops = recordingWindows.count
+        for window in recordingWindows {
+            wm.server.stopRecording(window) { problem in
+                if let problem {
+                    recordingErrors.append((window, problem))
+                }
+                remainingStops -= 1
+                if remainingStops == 0 { terminateAll() }
+            }
         }
     }
 
-    private func finishLaunch(_ app: String, pid: Int32, slot: String?, done: @escaping (CommandOutcome) -> Void) {
-        guard wm.adoptAgent(pid, slot: slot), let startedAt = wm.agents[pid]?.startedAt else {
-            return done(.failed("\(app) quit as soon as it started"))
+    private func terminateProcess(_ pid: Int32, startedAt: TimeInterval, completion: @escaping (Bool) -> Void) {
+        guard wm.processStart(pid) == startedAt else { return completion(true) }
+        terminate(pid)
+        if wm.processStart(pid) != startedAt { return completion(true) }
+        let politeDeadline = wm.scheduler.now + Self.politeTerminateTimeout
+        waitForExit(pid: pid, startedAt: startedAt, deadline: politeDeadline) { [weak self] exited in
+            guard let self else { return completion(exited) }
+            if exited { return completion(true) }
+            self.signalTerm(pid)
+            if self.wm.processStart(pid) != startedAt { return completion(true) }
+            let termDeadline = self.wm.scheduler.now + Self.sigtermTerminateTimeout
+            self.waitForExit(pid: pid, startedAt: startedAt, deadline: termDeadline, completion: completion)
         }
-        let workspace = WorkspaceTarget.name(WindowManager.agentWorkspace(for: slot))
+    }
+
+    private func waitForExit(pid: Int32, startedAt: TimeInterval, deadline: TimeInterval,
+                             completion: @escaping (Bool) -> Void) {
+        let remaining = deadline - wm.scheduler.now
+        guard remaining > 0 else {
+            return completion(wm.processStart(pid) != startedAt)
+        }
+        wm.scheduler.after(min(Self.terminatePollInterval, remaining)) { [weak self] in
+            guard let self else { return completion(true) }
+            if self.wm.processStart(pid) != startedAt { return completion(true) }
+            self.waitForExit(pid: pid, startedAt: startedAt, deadline: deadline, completion: completion)
+        }
+    }
+
+    private func knownProcessIDs() -> Set<Int32> {
+        var pids = Set(wm.agents.keys)
+        pids.formUnion(wm.records.values.map(\.pid))
+        pids.formUnion(wm.borrowedWindows.values.map(\.pid))
+        let front = wm.server.frontPID()
+        if front > 0 { pids.insert(front) }
+        pids.insert(wm.ownPID)
+        return pids
+    }
+
+    private func isPreExistingProcess(_ pid: Int32, startedAt: TimeInterval, pending: PendingAgentLaunch) -> Bool {
+        pending.knownPIDs.contains(pid) || startedAt < pending.requestedAt - 1.0
+    }
+
+    private func handoverError(app: String, slot: String?) -> String {
+        let borrow = slot.map { "[id=<window>] agent @\($0) borrow" } ?? "[id=<window>] agent borrow"
+        return "\(app) was already running and took over the launch, so any window it opened is the user's. "
+            + "To work in a window of the running \(app), use \(borrow)"
+    }
+
+    private func completePendingLaunch(_ launchID: UUID, _ pending: PendingAgentLaunch, _ outcome: CommandOutcome) {
+        pendingLaunches[launchID] = nil
+        pending.finish(outcome)
+    }
+
+    private func launchForAgent(_ app: String, _ arguments: [String], slot: String?) -> CommandOutcome {
+        if isClosing(slot: slot) {
+            return .failed("agent launch rejected while agent done is in progress")
+        }
+        let launchID = UUID()
+        let pending = PendingAgentLaunch(
+            slot: slot,
+            requestedAt: processClock(),
+            knownPIDs: knownProcessIDs(),
+            completion: awaited()
+        )
+        pendingLaunches[launchID] = pending
+        launch(app, arguments) { [weak self] pid, problem in
+            guard let self else { return }
+            if pending.cancelled {
+                if let pid, let startedAt = self.wm.processStart(pid),
+                   !self.isPreExistingProcess(pid, startedAt: startedAt, pending: pending) {
+                    self.terminateProcess(pid, startedAt: startedAt) { [weak self] _ in
+                        self?.wm.scheduleAgentDisplayTeardownIfIdle()
+                    }
+                }
+                self.completePendingLaunch(launchID, pending, .failed("agent launch was cancelled by agent done"))
+                return
+            }
+            guard let pid else {
+                self.completePendingLaunch(launchID, pending, .failed(problem ?? "Could not start \(app)"))
+                return
+            }
+            self.finishLaunch(app, pid: pid, launchID: launchID, pending: pending)
+        }
+        return .ok
+    }
+
+    private func finishLaunch(_ app: String, pid: Int32, launchID: UUID, pending: PendingAgentLaunch) {
+        guard let startedAt = wm.processStart(pid) else {
+            completePendingLaunch(launchID, pending, .failed("\(app) quit as soon as it started"))
+            return
+        }
+        if isPreExistingProcess(pid, startedAt: startedAt, pending: pending) {
+            completePendingLaunch(launchID, pending, .failed(handoverError(app: app, slot: pending.slot)))
+            return
+        }
+        guard wm.adoptAgent(pid, slot: pending.slot) else {
+            completePendingLaunch(launchID, pending, .failed("\(app) quit as soon as it started"))
+            return
+        }
+        wm.ensureAgentDisplay()
+        wm.directAgents()
+        let workspace = WorkspaceTarget.name(WindowManager.agentWorkspace(for: pending.slot))
         run(CommandList([CommandGroup(criteria: Criteria([.pid(pid)]),
                                       commands: [.moveToWorkspace(workspace, noAutoBackAndForth: true)])]))
         wm.scheduleSync()
         let launched = CommandOutcome(success: true, error: nil, pid: pid)
-        guard hasAnotherCopyRunning(pid) else { return done(launched) }
-        wm.scheduler.after(2) { [weak self] in
-            guard let self else { return done(launched) }
+        guard hasAnotherCopyRunning(pid) else {
+            completePendingLaunch(launchID, pending, launched)
+            return
+        }
+        pending.handoverWork = wm.scheduler.after(2) { [weak self] in
+            guard let self else { return }
             guard self.wm.processStart(pid) == startedAt, self.wm.agents[pid]?.startedAt == startedAt else {
-                if self.wm.agents[pid]?.startedAt == startedAt { self.wm.agents[pid] = nil }
-                let borrow = slot.map { "[id=<window>] agent @\($0) borrow" } ?? "[id=<window>] agent borrow"
-                return done(.failed("\(app) was already running and took over the launch, so any window it opened is the user's. "
-                    + "To work in a window of the running \(app), use \(borrow)"))
+                if self.wm.agents[pid]?.startedAt == startedAt {
+                    self.wm.agents[pid] = nil
+                    self.wm.scheduleAgentDisplayTeardownIfIdle()
+                }
+                self.completePendingLaunch(launchID, pending, .failed(self.handoverError(app: app, slot: pending.slot)))
+                return
             }
-            done(launched)
+            self.completePendingLaunch(launchID, pending, launched)
         }
     }
 
@@ -164,6 +452,9 @@ extension Engine {
     }
 
     private func look(_ look: AgentLook, at window: TargetWindow) -> CommandOutcome {
+        if isClosing(window: window.id, pid: window.pid) {
+            return .failed("window \(window.id) is closing via agent done")
+        }
         func file(_ path: String) -> String? {
             let file = NSString(string: path).expandingTildeInPath
             return file.hasPrefix("/") ? file : nil
@@ -176,7 +467,12 @@ extension Engine {
         func runAfterActiveWork(stopsRecording: Bool = false,
                                 _ work: @escaping (@escaping (String?) -> Void) -> Void) {
             let reply = finish()
-            pointerAnimator.enqueueBarrier(window: window.id, pid: window.pid, stopsRecording: stopsRecording) { done in
+            pointerAnimator.enqueueBarrier(
+                window: window.id,
+                pid: window.pid,
+                stopsRecording: stopsRecording,
+                onCancel: { reply($0) }
+            ) { done in
                 work { problem in
                     reply(problem)
                     done()
@@ -192,8 +488,9 @@ extension Engine {
         case .record(let path, let raw):
             guard let file = file(path) else { return needsFullPath }
             runAfterActiveWork { [wm, weak pointerAnimator] reply in
-                wm.server.record(window.id, to: file, cursor: !raw, onEnded: {
+                wm.server.record(window.id, to: file, cursor: !raw, onEnded: { [weak wm] in
                     pointerAnimator?.cancel(window: window.id)
+                    wm?.scheduleAgentDisplayTeardownIfIdle()
                 }) { problem in
                     if problem == nil { pointerAnimator?.resetCursor(for: window.id) }
                     reply(problem)
@@ -202,13 +499,19 @@ extension Engine {
         case .stopRecording:
             runAfterActiveWork(stopsRecording: true) { [wm, pointerAnimator] reply in
                 pointerAnimator.resetCursor(for: window.id)
-                wm.server.stopRecording(window.id, completion: reply)
+                wm.server.stopRecording(window.id) { [weak wm] problem in
+                    wm?.scheduleAgentDisplayTeardownIfIdle()
+                    reply(problem)
+                }
             }
         }
         return .ok
     }
 
     private func act(_ action: AgentAction, on window: TargetWindow) -> CommandOutcome {
+        if isClosing(window: window.id, pid: window.pid) {
+            return .failed("window \(window.id) is closing via agent done")
+        }
         if !pointerAnimator.hasActiveWork(for: window.pid), let refusal = refusalToAct(window: window.id, pid: window.pid) {
             return .failed(refusal)
         }
@@ -312,7 +615,12 @@ extension Engine {
             ? "a menu is open in \(app)"
             : "\(app) did not give window \(window.id) the keyboard, so nothing was typed"
         guard wm.processStart(window.pid) != nil else { return completion(refusal) }
-        let wait = KeyboardWait(completion: completion)
+        let waitID = UUID()
+        let wait = KeyboardWait { [weak self] error in
+            self?.activeKeyboardWaits[waitID] = nil
+            completion(error)
+        }
+        activeKeyboardWaits[waitID] = (window: window.id, pid: window.pid, wait: wait)
         wait.deadline = wm.scheduler.after(2) {
             wait.finish(refusal)
         }
@@ -391,6 +699,9 @@ extension Engine {
     }
 
     func refusalToAct(window: UInt32, pid: Int32) -> String? {
+        if isClosing(window: window, pid: pid) {
+            return "window \(window) is closing via agent done"
+        }
         wm.forgetEndedAgents()
         if wm.agents[pid] != nil { return nil }
         let app = wm.appIdentity(pid).name
@@ -487,7 +798,7 @@ final class AgentPointerAnimator {
         let window: UInt32
         let kind: QueuedKind
         let start: () -> Void
-        let cancel: (() -> Void)?
+        let cancel: ((String) -> Void)?
     }
 
     private unowned let server: WindowServer
@@ -506,6 +817,58 @@ final class AgentPointerAnimator {
     func resetCursor(for window: UInt32) {
         cursorPositions[window] = nil
         curveSigns[window] = nil
+    }
+
+    func windows(for pids: Set<Int32>) -> Set<UInt32> {
+        var result: Set<UInt32> = []
+        for pid in pids {
+            if let work = active[pid] { result.insert(work.window) }
+            if let queue = queues[pid] {
+                for item in queue { result.insert(item.window) }
+            }
+        }
+        return result
+    }
+
+    func cancelAll(for windows: Set<UInt32>, pids: Set<Int32>, reason: String) {
+        guard !windows.isEmpty || !pids.isEmpty else { return }
+        let affectedPIDs = Set(active.compactMap { pid, work in
+            (pids.contains(pid) || windows.contains(work.window)) ? pid : nil
+        }).union(queues.compactMap { pid, items in
+            (pids.contains(pid) || items.contains(where: { windows.contains($0.window) })) ? pid : nil
+        })
+        var callbacks: [() -> Void] = []
+        var pidsToAdvance: [Int32] = []
+        for window in windows { resetCursor(for: window) }
+        for pid in affectedPIDs.sorted() {
+            if let pending = queues.removeValue(forKey: pid) {
+                var kept: [QueuedAction] = []
+                for item in pending {
+                    if pids.contains(pid) || windows.contains(item.window) {
+                        resetCursor(for: item.window)
+                        if let cancel = item.cancel {
+                            callbacks.append { cancel(reason) }
+                        }
+                    } else {
+                        kept.append(item)
+                    }
+                }
+                if !kept.isEmpty { queues[pid] = kept }
+            }
+            if case .session(let session) = active[pid],
+               pids.contains(pid) || windows.contains(session.window) {
+                resetCursor(for: session.window)
+                if let callback = finishSessionWithoutAdvancing(
+                    session,
+                    outcome: session.didPostInput ? .ok : .failed(reason)
+                ) {
+                    callbacks.append(callback)
+                }
+                pidsToAdvance.append(pid)
+            }
+        }
+        for callback in callbacks { callback() }
+        for pid in pidsToAdvance { startNext(for: pid) }
     }
 
     func cancel(window: UInt32) {
@@ -542,9 +905,10 @@ final class AgentPointerAnimator {
     }
 
     func enqueueBarrier(window: UInt32, pid: Int32, stopsRecording: Bool = false,
+                        onCancel: ((String) -> Void)? = nil,
                         run: @escaping (@escaping () -> Void) -> Void) {
         enqueueTask(window: window, pid: pid, kind: .barrier(stopsRecording: stopsRecording),
-                    stopsRecording: stopsRecording, cancel: nil, run: run)
+                    stopsRecording: stopsRecording, cancel: onCancel, run: run)
     }
 
     func enqueue(window: UInt32, pid: Int32, action: Action, done: @escaping (CommandOutcome) -> Void) {
@@ -553,7 +917,7 @@ final class AgentPointerAnimator {
                 window: window,
                 kind: .pointerAction,
                 start: { [weak self] in self?.begin(window: window, pid: pid, action: action, done: done) },
-                cancel: { done(.failed(Self.recordingEndedError)) }
+                cancel: { done(.failed($0)) }
             ))
             return
         }
@@ -563,11 +927,11 @@ final class AgentPointerAnimator {
     func enqueueInput(window: UInt32, pid: Int32, done: @escaping (CommandOutcome) -> Void,
                       run: @escaping (@escaping () -> Void) -> Void) {
         enqueueTask(window: window, pid: pid, kind: .input, stopsRecording: false,
-                    cancel: { done(.failed(Self.recordingEndedError)) }, run: run)
+                    cancel: { done(.failed($0)) }, run: run)
     }
 
     private func enqueueTask(window: UInt32, pid: Int32, kind: QueuedKind, stopsRecording: Bool,
-                             cancel: (() -> Void)?, run: @escaping (@escaping () -> Void) -> Void) {
+                             cancel: ((String) -> Void)?, run: @escaping (@escaping () -> Void) -> Void) {
         let start: () -> Void = { [weak self] in
             self?.runTask(window: window, pid: pid, stopsRecording: stopsRecording, run: run)
         }
@@ -772,7 +1136,7 @@ final class AgentPointerAnimator {
             case .input where sawRecordingStop:
                 kept.append(item)
             case .pointerAction, .input:
-                if let cancel = item.cancel { cancelled.append(cancel) }
+                if let cancel = item.cancel { cancelled.append { cancel(Self.recordingEndedError) } }
             }
         }
         if !kept.isEmpty { queues[pid] = kept }
@@ -788,8 +1152,8 @@ final class AgentPointerAnimator {
         startNext(for: session.pid)
     }
 
-    private func complete(_ session: Session, _ outcome: CommandOutcome, advance: Bool = true) {
-        guard !session.finished else { return }
+    private func finishSessionWithoutAdvancing(_ session: Session, outcome: CommandOutcome) -> (() -> Void)? {
+        guard !session.finished else { return nil }
         session.finished = true
         session.scheduled?.cancel()
         session.scheduled = nil
@@ -806,7 +1170,12 @@ final class AgentPointerAnimator {
         }
         let callback = session.done
         session.done = nil
-        callback?(outcome)
+        return callback.map { cb in { cb(outcome) } }
+    }
+
+    private func complete(_ session: Session, _ outcome: CommandOutcome, advance: Bool = true) {
+        guard let callback = finishSessionWithoutAdvancing(session, outcome: outcome) else { return }
+        callback()
         if advance { startNext(for: session.pid) }
     }
 

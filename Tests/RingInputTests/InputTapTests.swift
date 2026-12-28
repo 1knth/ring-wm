@@ -760,4 +760,73 @@ private func bind(_ keyCode: CGKeyCode, _ modifiers: Modifiers = mod, _ flags: K
         #expect(!handlerCalled)
         #expect(stopped)
     }
+
+    @Test func clampPointKeepsPhysicalPointsAndClampsVirtualPointsToNearestEdge() {
+        let primary = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        #expect(EventTap.clampPoint(CGPoint(x: 500, y: 400), to: []) == CGPoint(x: 500, y: 400))
+        #expect(EventTap.clampPoint(CGPoint(x: 0, y: 0), to: [primary]) == CGPoint(x: 0, y: 0))
+        #expect(EventTap.clampPoint(CGPoint(x: 720, y: 450), to: [primary]) == CGPoint(x: 720, y: 450))
+        #expect(EventTap.clampPoint(CGPoint(x: 1439.5, y: 899.5), to: [primary]) == CGPoint(x: 1439.5, y: 899.5))
+
+        #expect(EventTap.clampPoint(CGPoint(x: 1440, y: 900), to: [primary]) == CGPoint(x: 1439, y: 899))
+        #expect(EventTap.clampPoint(CGPoint(x: 1900, y: 1200), to: [primary]) == CGPoint(x: 1439, y: 899))
+        #expect(EventTap.clampPoint(CGPoint(x: -50, y: 300), to: [primary]) == CGPoint(x: 0, y: 300))
+
+        let secondary = CGRect(x: 1440, y: 0, width: 1920, height: 1080)
+        let monitors = [primary, secondary]
+        #expect(EventTap.clampPoint(CGPoint(x: 1440, y: 500), to: monitors) == CGPoint(x: 1440, y: 500))
+        #expect(EventTap.clampPoint(CGPoint(x: 3359, y: 1079), to: monitors) == CGPoint(x: 3359, y: 1079))
+        #expect(EventTap.clampPoint(CGPoint(x: 3360, y: 1080), to: monitors) == CGPoint(x: 3359, y: 1079))
+        #expect(EventTap.clampPoint(CGPoint(x: 4000, y: 1500), to: monitors) == CGPoint(x: 3359, y: 1079))
+        #expect(EventTap.clampPoint(CGPoint(x: 500, y: 1000), to: monitors) == CGPoint(x: 500, y: 899))
+        #expect(EventTap.clampPoint(CGPoint(x: 1430, y: 1000), to: monitors) == CGPoint(x: 1440, y: 1000))
+    }
+
+    @Test func pointerFenceClampsAndWarpsOutOfBoundsMovesAndDrags() {
+        let primary = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        var warped: [CGPoint] = []
+        var seenLocations: [CGPoint] = []
+        let active = EventTap(mode: .active, events: InputTap.tappedEvents) { _, event in
+            seenLocations.append(event.location)
+            return false
+        }
+        active.allowedPointerRects = [primary]
+        active.warpCursor = { warped.append($0) }
+
+        let inside = Synth.mouse(.mouseMoved, at: CGPoint(x: 400, y: 300))
+        _ = active.handle(.mouseMoved, inside)
+        #expect(warped.isEmpty)
+        #expect(seenLocations.last == CGPoint(x: 400, y: 300))
+
+        let outsideMove = Synth.mouse(.mouseMoved, at: CGPoint(x: 1500, y: 950))
+        _ = active.handle(.mouseMoved, outsideMove)
+        #expect(warped == [CGPoint(x: 1439, y: 899)])
+        #expect(outsideMove.location == CGPoint(x: 1439, y: 899))
+        #expect(seenLocations.last == CGPoint(x: 1439, y: 899))
+
+        for pointerType in [CGEventType.leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
+                            .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp,
+                            .otherMouseDown, .otherMouseUp] {
+            let event = Synth.mouse(pointerType, at: CGPoint(x: 1800, y: 1100))
+            _ = active.handle(pointerType, event)
+            #expect(event.location == CGPoint(x: 1439, y: 899))
+        }
+        let outsideScroll = Synth.wheel(vertical: -1, at: CGPoint(x: 1800, y: 1100))
+        _ = active.handle(.scrollWheel, outsideScroll)
+        #expect(outsideScroll.location == CGPoint(x: 1439, y: 899))
+        #expect(warped.count == 11)
+
+        let keyDown = Synth.key(Code.l, down: true)
+        _ = active.handle(.keyDown, keyDown)
+        #expect(warped.count == 11)
+
+        let listenOnly = EventTap(mode: .listenOnly, events: [.mouseMoved]) { _, _ in false }
+        listenOnly.allowedPointerRects = [primary]
+        var listenWarped = 0
+        listenOnly.warpCursor = { _ in listenWarped += 1 }
+        let untouched = Synth.mouse(.mouseMoved, at: CGPoint(x: 1800, y: 1100))
+        _ = listenOnly.handle(.mouseMoved, untouched)
+        #expect(listenWarped == 0)
+        #expect(untouched.location == CGPoint(x: 1800, y: 1100))
+    }
 }

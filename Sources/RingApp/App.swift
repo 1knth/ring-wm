@@ -363,6 +363,10 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
             return true
         }
         engine.terminate = { pid in NSRunningApplication(processIdentifier: pid)?.terminate() }
+        engine.signalTerm = { pid in
+            guard pid > 0 else { return }
+            _ = kill(pid, SIGTERM)
+        }
         engine.changeBar = { [unowned self] command in self.changeBar(command) }
         engine.launch = { app, arguments, done in Self.launchInBackground(app, arguments, done) }
         engine.keyCode = { [unowned self] name in self.input.keyCode(named: name) }
@@ -445,7 +449,7 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         watch(NSWorkspace.activeSpaceDidChangeNotification) { [unowned self] _ in
             self.wm.handleSpacesChanged()
         }
-        watch(NSWorkspace.didWakeNotification) { [unowned self] _ in self.wm.displaysChanged() }
+        watch(NSWorkspace.didWakeNotification) { [unowned self] _ in self.wm.displaysChanged(afterWake: true) }
     }
 
     private func unwatchTheSystem() {
@@ -609,19 +613,26 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         statusItem?.refresh()
     }
 
+    private func stopRuntimeBeforeTeardown() {
+        ipc.stop()
+        input.stop()
+        overlays.removeAll()
+        server.onEvent = nil
+        accessibility.onEvent = nil
+        server.stopRecordings()
+    }
+
     /// Lets go of the desktop and leaves everything on it as it is, for the ring that comes next: a restart
     /// or a takeover. The tree goes to disk first.
     private func handOver(change: String) {
         guard beginShutDown(change) else { return }
         save()
+        stopRuntimeBeforeTeardown()
         watchdog?.disarm()
         watchdog = nil
         wm.stop()
-        input.stop()
-        overlays.removeAll()
         accessibility.stop()
         server.stop()
-        ipc.stop()
     }
 
     private func leave(_ done: @escaping () -> Void) {
@@ -641,11 +652,9 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         } else {
             save()
         }
-        input.stop()
-        overlays.removeAll()
-        server.stop()
-        ipc.stop()
+        stopRuntimeBeforeTeardown()
         wm.release(restoreFrames: trusted) { [unowned self] in
+            self.server.stop()
             self.watchdog?.disarm()
             self.watchdog = nil
             self.accessibility.stop()

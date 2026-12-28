@@ -53,9 +53,22 @@ enum AgentCursorUpdate: Equatable {
     case release(CGPoint)
 }
 
+struct AgentDisplayInfo: Equatable {
+    let displayID: UInt32
+    let spaceID: UInt64
+    let frame: CGRect
+}
+
 protocol WindowServer: AnyObject {
     var capabilities: ServerCapabilities { get }
     var onEvent: ((ServerEvent) -> Void)? { get set }
+    var agentDisplay: AgentDisplayInfo? { get }
+    var hasAgentDisplayHandle: Bool { get }
+    var agentDisplayNeedsReposition: Bool { get }
+
+    func ensureAgentDisplay() -> AgentDisplayInfo?
+    func releaseAgentDisplay()
+    func repositionAgentDisplay()
 
     /// Each display's Spaces and the one it shows, in Mission Control's order. Nil when WindowServer did not
     /// answer, which says nothing about the Spaces: what was known before still holds.
@@ -121,8 +134,10 @@ protocol WindowServer: AnyObject {
     func record(_ window: UInt32, to path: String, cursor: Bool, onEnded: @escaping () -> Void, completion: @escaping (String?) -> Void)
     /// Ends a window's recording. Completes with what went wrong, nil when the file is closed and plays.
     func stopRecording(_ window: UInt32, completion: @escaping (String?) -> Void)
+    func stopRecordings()
     func isRecording(_ window: UInt32) -> Bool
     func isRecordingWithCursor(_ window: UInt32) -> Bool
+    var hasActiveRecordings: Bool { get }
     func updateRecordingCursor(_ update: AgentCursorUpdate, for window: UInt32)
 
     /// The topmost window at a point that does not belong to ring.
@@ -287,6 +302,7 @@ protocol Input: AnyObject {
     /// A password field has the keyboard to itself: no key reaches ring's bindings.
     var isSecureInput: Bool { get }
     var isSuspended: Bool { get set }
+    var allowedPointerRects: [CGRect] { get set }
 }
 
 // MARK: Time
@@ -304,6 +320,7 @@ protocol Scheduler: AnyObject {
     /// Runs `work` on the next turn of the main loop.
     func soon(_ work: @escaping () -> Void)
     @discardableResult func after(_ delay: TimeInterval, _ work: @escaping () -> Void) -> ScheduledWork
+    func pump(until done: () -> Bool, timeout: TimeInterval)
 }
 
 final class MainScheduler: Scheduler {
@@ -319,5 +336,14 @@ final class MainScheduler: Scheduler {
             if !scheduled.isCancelled { work() }
         }
         return scheduled
+    }
+
+    func pump(until done: () -> Bool, timeout: TimeInterval) {
+        guard !done() else { return }
+        let deadline = now + max(timeout, 0)
+        while !done(), now < deadline {
+            let remaining = deadline - now
+            RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: min(0.01, remaining)))
+        }
     }
 }

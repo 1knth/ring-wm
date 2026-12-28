@@ -11,19 +11,20 @@ extension WindowManager {
     func commit() {
         commitScheduled = false
         // While Mission Control is up, windows are not where they seem to be; the commit runs when it closes.
-        guard isRunning, !isPausedForPermission, !isMissionControlActive else { return }
+        guard isRunning, !isPausedForPermission, !isMissionControlActive, !isEvacuatingAgentDisplay else { return }
         Trace.mark("queue")
         let result = render(tree)
         lastRender = result
         Trace.mark("render")
         noteKeyWindowHidden(result)
+        let activeAgentDisplay = server.agentDisplay
         let skipParkingPIDs: Set<Int32>
         if usesSpaces {
             deferredHidePIDs.removeAll()
             if !ringHiddenPIDs.isEmpty { unhideRingHiddenPIDs() }
             skipParkingPIDs = []
         } else {
-            let (toHide, deferred) = ringHiddenCandidates(in: result)
+            let (toHide, deferred) = ringHiddenCandidates(in: result, activeAgentDisplay: activeAgentDisplay)
             let now = scheduler.now
             let focusedPID = result.focusedWindow.flatMap { records[$0]?.pid }
             let toUnhide = ringHiddenPIDs.subtracting(toHide).subtracting(deferred).sorted { lhs, rhs in
@@ -37,14 +38,14 @@ extension WindowManager {
             }
             skipParkingPIDs = ringHiddenPIDs.union(toHide).union(deferred)
         }
-        place(result, skipParkingPIDs: skipParkingPIDs)
+        place(result, skipParkingPIDs: skipParkingPIDs, activeAgentDisplay: activeAgentDisplay)
         Trace.mark("place")
         applyFocus(result)
         Trace.mark("focus")
         if !usesSpaces {
-            hideHiddenApps(in: result)
+            hideHiddenApps(in: result, activeAgentDisplay: activeAgentDisplay)
         }
-        draw(result)
+        draw(result, activeAgentDisplay: activeAgentDisplay)
         Trace.mark("draw")
         // Last, because it is what WindowServer takes longest over and nothing on screen waits for it.
         claimCurrentSpaces()
@@ -59,12 +60,13 @@ extension WindowManager {
         if !events.isEmpty { onTreeEvents?(events) }
         Trace.mark("events")
         onCommit?()
+        scheduleAgentDisplayTeardownIfIdle()
         Trace.end()
     }
 
     // MARK: Spaces and frames
 
-    private func place(_ result: RenderResult, skipParkingPIDs: Set<Int32>) {
+    private func place(_ result: RenderResult, skipParkingPIDs: Set<Int32>, activeAgentDisplay: AgentDisplayInfo?) {
         var screens: [String: ScreenArea] = [:]
         for output in result.outputs {
             screens[output.uuid] = ScreenArea(frame: output.frame, visibleFrame: output.visibleFrame)
@@ -85,12 +87,52 @@ extension WindowManager {
         var targets: [WindowTarget] = []
         var spaces: [UInt32: UInt64] = [:]
         var wanted: [UInt32: UInt64] = [:]
+        let hostedIndices: [UInt32: Int]
+        let hostedCascade: AgentDisplayCascade?
+        if let ad = activeAgentDisplay {
+            let hostedPlacements = result.windows.filter { placement in
+                guard let record = records[placement.window], record.stage == .managed,
+                      placement.frame.width >= 1, placement.frame.height >= 1 else { return false }
+                return isHostedOnAgentDisplay(placement, record: record, on: ad)
+            }
+            let cascade = agentDisplayCascade(on: ad, count: hostedPlacements.count)
+            hostedCascade = cascade
+            let sortedIDs = hostedPlacements.sorted { lhs, rhs in
+                let lhsSize = cascade.clampedSize(for: lhs)
+                let rhsSize = cascade.clampedSize(for: rhs)
+                let lhsArea = lhsSize.width * lhsSize.height
+                let rhsArea = rhsSize.width * rhsSize.height
+                if lhsArea != rhsArea { return lhsArea < rhsArea }
+                return lhs.window < rhs.window
+            }.map(\.window)
+            hostedIndices = Dictionary(uniqueKeysWithValues: sortedIDs.enumerated().map { ($1, $0) })
+        } else {
+            hostedIndices = [:]
+            hostedCascade = nil
+        }
         for placement in result.windows {
             guard let record = records[placement.window], record.stage == .managed,
                   placement.frame.width >= 1, placement.frame.height >= 1 else { continue }
-            if !usesSpaces, !placement.isVisible, skipParkingPIDs.contains(record.pid) { continue }
+            let cascadeIndex = hostedIndices[placement.window]
+            let hosted = cascadeIndex != nil
+            if !usesSpaces, !placement.isVisible, !hosted, skipParkingPIDs.contains(record.pid),
+               !isOnAgentDisplay(placement.window, server.facts(placement.window) ?? record.facts, on: activeAgentDisplay) {
+                continue
+            }
             var space: UInt64?
-            if usesSpaces, let key = placement.outputUUID.flatMap({ spaceKeys[$0] }) ?? fallbackKey {
+            var targetFrame = placement.frame
+            var targetVisible = placement.isVisible
+            var targetScreen = placement.outputUUID.flatMap { screens[$0] }
+                ?? front.map { ScreenArea(frame: $0.frame, visibleFrame: $0.visibleFrame) }
+            if let cascadeIndex, let ad = activeAgentDisplay, let hostedCascade {
+                targetFrame = hostedCascade.frame(for: placement, index: cascadeIndex, count: hostedIndices.count)
+                targetScreen = ScreenArea(frame: ad.frame, visibleFrame: hostedCascade.usable)
+                if usesSpaces, ad.spaceID != 0 {
+                    space = ad.spaceID
+                } else {
+                    targetVisible = true
+                }
+            } else if usesSpaces, let key = placement.outputUUID.flatMap({ spaceKeys[$0] }) ?? fallbackKey {
                 space = stages.space(workspace: placement.workspace, display: key,
                                      shownInWorkspace: placement.isShownInWorkspace,
                                      workspaceVisible: placement.workspace.map(visible.contains) ?? false)
@@ -99,12 +141,10 @@ extension WindowManager {
                     space = isOnStage ? stages.home[key] : record.facts.spaceID
                 }
             }
-            let targetScreen = placement.outputUUID.flatMap { screens[$0] }
-                ?? front.map { ScreenArea(frame: $0.frame, visibleFrame: $0.visibleFrame) }
             let currentFrame = actualFrame(of: placement.window) ?? record.facts.frame
             let actualSize = currentFrame.width >= 1 && currentFrame.height >= 1 ? currentFrame.size : nil
-            let minSize = (!placement.isFloating && !placement.isFullscreen) ? windowMinSizes[placement.window] : nil
-            targets.append(WindowTarget(id: placement.window, frame: placement.frame, visible: placement.isVisible,
+            let minSize = (!placement.isFloating && !placement.isFullscreen && !hosted) ? windowMinSizes[placement.window] : nil
+            targets.append(WindowTarget(id: placement.window, frame: targetFrame, visible: targetVisible,
                                         space: space, screen: targetScreen, actualSize: actualSize, minSize: minSize))
             spaces[placement.window] = record.facts.spaceID
             wanted[placement.window] = space
@@ -112,7 +152,8 @@ extension WindowManager {
         wantedSpaces = wanted
         directAgents()
         let orderedScreens = result.outputs.map { ScreenArea(frame: $0.frame, visibleFrame: $0.visibleFrame) }
-        let plan = Placement.plan(targets: targets, spaces: spaces, screens: orderedScreens)
+        let avoiding = activeAgentDisplay.map { [$0.frame] } ?? []
+        let plan = Placement.plan(targets: targets, spaces: spaces, screens: orderedScreens, avoiding: avoiding)
         cornerParked = plan.parked
 
         // Spaces first: a window that goes off screen leaves at once, and one that comes on screen already has
@@ -144,8 +185,8 @@ extension WindowManager {
         }
     }
 
-    private func hideHiddenApps(in result: RenderResult) {
-        let (toHide, deferred) = ringHiddenCandidates(in: result)
+    private func hideHiddenApps(in result: RenderResult, activeAgentDisplay: AgentDisplayInfo?) {
+        let (toHide, deferred) = ringHiddenCandidates(in: result, activeAgentDisplay: activeAgentDisplay)
         deferredHidePIDs = deferred
         var failed = false
         for pid in toHide.subtracting(ringHiddenPIDs).sorted() {
@@ -157,11 +198,12 @@ extension WindowManager {
             }
         }
         if failed {
-            place(result, skipParkingPIDs: ringHiddenPIDs.union(deferred))
+            place(result, skipParkingPIDs: ringHiddenPIDs.union(deferred), activeAgentDisplay: activeAgentDisplay)
         }
     }
 
-    private func ringHiddenCandidates(in result: RenderResult) -> (hide: Set<Int32>, deferred: Set<Int32>) {
+    private func ringHiddenCandidates(in result: RenderResult,
+                                      activeAgentDisplay: AgentDisplayInfo?) -> (hide: Set<Int32>, deferred: Set<Int32>) {
         guard !isStartingUp else { return ([], []) }
         var placementsByPID: [Int32: [WindowPlacement]] = [:]
         for placement in result.windows {
@@ -193,7 +235,11 @@ extension WindowManager {
                     return false
                 }
                 switch record.stage {
-                case .managed: return placedIDs.contains(record.id)
+                case .managed:
+                    if isOnAgentDisplay(record.id, server.facts(record.id) ?? record.facts, on: activeAgentDisplay) {
+                        return false
+                    }
+                    return placedIDs.contains(record.id)
                 case .describing, .held, .suspended(.nativeFullscreen): return false
                 case .dormant, .ignored, .suspended: return true
                 }
@@ -236,6 +282,10 @@ extension WindowManager {
                 }
                 let isCurrent = self.ledger.requested(id).map { FrameLedger.same($0, frame) } ?? false
                 self.ledger.wrote(id, requested: frame, actual: settled)
+                let activeAgentDisplay = self.usesSpaces ? nil : self.server.agentDisplay
+                let wasOnAgentDisplay = self.records[id].map {
+                    self.isOnAgentDisplay(id, $0.facts, on: activeAgentDisplay)
+                } ?? false
                 if isCurrent {
                     self.records[id]?.facts.frame = settled
                 }
@@ -243,6 +293,9 @@ extension WindowManager {
                    let current = self.records[id], current.stage == .managed,
                    !current.isDragged, !current.facts.isChangingFullscreen,
                    self.modifierDrag?.window != id {
+                    if wasOnAgentDisplay, !self.isOnAgentDisplay(id, current.facts, on: activeAgentDisplay) {
+                        self.scheduleCommit()
+                    }
                     if isCurrent, self.held?.contains(id) != true, !self.cornerParked.contains(id),
                        liveFacts?.isVisible == true, liveFacts?.isMinimized == false,
                        liveFacts?.isAppHidden == false,
@@ -293,9 +346,10 @@ extension WindowManager {
                 return
             }
         }
+        scheduleAgentDisplayTeardownIfIdle()
     }
 
-    private func draw(_ result: RenderResult) {
+    private func draw(_ result: RenderResult, activeAgentDisplay: AgentDisplayInfo?) {
         let hasBorders = !result.borders.isEmpty || (usesStages && !result.stagedBorders.isEmpty)
         overlays.pinsToSpaces = usesStages
         var borders: [BorderDrawing] = []
@@ -316,7 +370,10 @@ extension WindowManager {
                 var staged: [UInt32: Bool] = [:]
                 staged.reserveCapacity(result.windows.count)
                 for placement in result.windows {
-                    staged[placement.window] = placement.workspace.map { stages.stage[$0] != nil } ?? false
+                    let hosted = records[placement.window].map {
+                        isHostedOnAgentDisplay(placement, record: $0, on: activeAgentDisplay)
+                    } ?? false
+                    staged[placement.window] = !hosted && (placement.workspace.map { stages.stage[$0] != nil } ?? false)
                 }
                 borders += Drawings.stagedBorders(result, theme: theme, radius: radius).filter { staged[$0.window] == true }
             }
@@ -454,9 +511,14 @@ extension WindowManager {
     func frameChanged(_ id: UInt32) {
         guard isRunning, !isPausedForPermission, let record = records[id], let facts = server.facts(id) else { return }
         let frame = facts.frame
+        let activeAgentDisplay = usesSpaces ? nil : server.agentDisplay
+        let wasOnAgentDisplay = isOnAgentDisplay(id, record.facts, on: activeAgentDisplay)
         record.facts.frame = frame
         guard record.stage == .managed, !facts.isChangingFullscreen, !isMissionControlActive,
               modifierDrag?.window != id else { return }
+        if wasOnAgentDisplay, !isOnAgentDisplay(id, record.facts, on: activeAgentDisplay) {
+            scheduleCommit()
+        }
         if facts.isVisible, !facts.isMinimized, !facts.isAppHidden, !cornerParked.contains(id),
            relaxMinSize(for: id, observed: frame.size) {
             scheduleCommit()
@@ -537,7 +599,7 @@ extension WindowManager {
     }
 
     private func canAdoptFloating(_ con: Con, window id: UInt32) -> Bool {
-        con.isInsideFloating && !cornerParked.contains(id)
+        con.isInsideFloating && !cornerParked.contains(id) && !isHostedOnAgentDisplay(id, on: server.agentDisplay)
             && (usesSpaces || lastRender?.placement(of: id)?.isVisible == true)
     }
 

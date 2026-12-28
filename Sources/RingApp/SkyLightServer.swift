@@ -14,6 +14,10 @@ final class SkyLightServer: WindowServer {
     private var cachedFinderPID: Int32 = 0
     private var cachedWindowManagerPID: Int32 = 0
     private var windowManagerWindows: Set<UInt32> = []
+    private var virtualDisplayHandle: RNVirtualDisplayHandle?
+    private var virtualDisplayUUID: String?
+    private var cachedAgentDisplay: AgentDisplayInfo?
+    private(set) var agentDisplayNeedsReposition = false
 
     private static let wantedEventKinds: [RNEventKind] = [
         .windowClose, .windowMove, .windowResize, .windowLevel,
@@ -46,10 +50,30 @@ final class SkyLightServer: WindowServer {
     func stop() {
         rn_events_stop()
         windowManagerWindows.removeAll()
-        let ending = recordings.values.compactMap(\.recorder)
+        stopRecordings()
+        releaseAgentDisplay()
+        virtualDisplayUUID = nil
+    }
+
+    func stopRecordings() {
+        let slots = Array(recordings.values)
         recordings.removeAll()
-        for recorder in ending { recorder.stopForShutdown() }
-        for recorder in ending { _ = recorder.closed.wait(timeout: .now() + 2) }
+        var ending: [AgentRecorder] = []
+        for slot in slots {
+            slot.isStopping = true
+            if let recorder = slot.recorder {
+                ending.append(recorder)
+                recorder.stopForShutdown()
+            } else {
+                slot.completeStart("recording stopped")
+            }
+        }
+        let deadline = DispatchTime.now() + 2
+        for recorder in ending { _ = recorder.closed.wait(timeout: deadline) }
+    }
+
+    deinit {
+        releaseAgentDisplay()
     }
 
     private func handle(_ event: RNEvent) {
@@ -91,19 +115,153 @@ final class SkyLightServer: WindowServer {
 
     // MARK: Displays and Spaces
 
+    var hasAgentDisplayHandle: Bool { virtualDisplayHandle != nil }
+
+    var agentDisplay: AgentDisplayInfo? {
+        guard let handle = virtualDisplayHandle else { return nil }
+        let displayID = rn_virtual_display_id(handle)
+        guard displayID != 0 else { return nil }
+        if let cached = cachedAgentDisplay, cached.displayID == displayID,
+           (!capabilities.moveToSpace || cached.spaceID != 0) {
+            let bounds = rn_virtual_display_bounds(displayID)
+            guard !bounds.isNull, !bounds.isEmpty else { return nil }
+            if bounds != cached.frame {
+                let updated = AgentDisplayInfo(displayID: displayID, spaceID: cached.spaceID, frame: bounds)
+                cachedAgentDisplay = updated
+                return updated
+            }
+            return cached
+        }
+        return refreshAgentDisplayInfo(displayID: displayID)
+    }
+
+    func ensureAgentDisplay() -> AgentDisplayInfo? {
+        if virtualDisplayHandle != nil { return agentDisplay }
+        guard NSScreen.screensHaveSeparateSpaces else { return nil }
+        guard let handle = rn_virtual_display_create(1920, 1080, true) else { return nil }
+        let displayID = rn_virtual_display_id(handle)
+        guard displayID != 0 else {
+            rn_virtual_display_destroy(handle)
+            return nil
+        }
+        virtualDisplayUUID = nil
+        virtualDisplayHandle = handle
+        var positioned = rn_virtual_display_reposition(handle)
+        var info = refreshAgentDisplayInfo(displayID: displayID)
+        var attempts = 0
+        while (info == nil || (capabilities.moveToSpace && info?.spaceID == 0)), attempts < 50 {
+            usleep(5000)
+            attempts += 1
+            if !positioned {
+                positioned = rn_virtual_display_reposition(handle)
+            }
+            info = refreshAgentDisplayInfo(displayID: displayID)
+        }
+        if !positioned {
+            positioned = rn_virtual_display_reposition(handle)
+            if positioned {
+                info = refreshAgentDisplayInfo(displayID: displayID)
+            }
+        }
+        agentDisplayNeedsReposition = !positioned
+        return info
+    }
+
+    func releaseAgentDisplay() {
+        agentDisplayNeedsReposition = false
+        guard let handle = virtualDisplayHandle else {
+            cachedAgentDisplay = nil
+            return
+        }
+        rn_virtual_display_destroy(handle)
+        virtualDisplayHandle = nil
+        cachedAgentDisplay = nil
+    }
+
+    func repositionAgentDisplay() {
+        agentDisplayNeedsReposition = false
+        guard let handle = virtualDisplayHandle else { return }
+        _ = rn_virtual_display_reposition(handle)
+        let displayID = rn_virtual_display_id(handle)
+        if displayID != 0 {
+            _ = refreshAgentDisplayInfo(displayID: displayID)
+        }
+    }
+
+    private func matchesVirtualUUID(_ uuid: String) -> Bool {
+        guard let virtualDisplayUUID, !uuid.isEmpty else { return false }
+        return uuid.caseInsensitiveCompare(virtualDisplayUUID) == .orderedSame
+    }
+
+    @discardableResult
+    private func refreshAgentDisplayInfo(displayID: UInt32) -> AgentDisplayInfo? {
+        if virtualDisplayUUID == nil, displayID != 0,
+           let uuid = CGDisplayCreateUUIDFromDisplayID(displayID).map({
+               CFUUIDCreateString(nil, $0.takeRetainedValue()) as String
+           }), !uuid.isEmpty {
+            virtualDisplayUUID = uuid
+        }
+        let frame = rn_virtual_display_bounds(displayID)
+        guard !frame.isNull, !frame.isEmpty else { return nil }
+        var spaceID: UInt64 = 0
+        var list = RNDisplayList()
+        if rn_copy_displays(&list) == .success {
+            defer { rn_display_list_free(&list) }
+            for display in UnsafeBufferPointer(start: list.displays, count: list.count) {
+                let displayUUID = String(cString: display.uuid)
+                guard display.displayID == displayID || matchesVirtualUUID(displayUUID) else { continue }
+                if virtualDisplayUUID == nil, !displayUUID.isEmpty {
+                    virtualDisplayUUID = displayUUID
+                }
+                if display.currentSpaceID != 0 {
+                    spaceID = display.currentSpaceID
+                } else {
+                    let spaces = UnsafeBufferPointer(start: display.spaces, count: display.spaceCount)
+                    spaceID = spaces.first(where: { $0.type == .user })?.spaceID ?? 0
+                }
+                break
+            }
+        }
+        let info = AgentDisplayInfo(displayID: displayID, spaceID: spaceID, frame: frame)
+        cachedAgentDisplay = info
+        return info
+    }
+
     func displaySpaces() -> [DisplaySpaces]? {
         var list = RNDisplayList()
         guard rn_copy_displays(&list) == .success else { return nil }
         defer { rn_display_list_free(&list) }
-        let displays = UnsafeBufferPointer(start: list.displays, count: list.count).map { display -> DisplaySpaces in
+        let activeVirtualID = virtualDisplayHandle.map { rn_virtual_display_id($0) }
+        var displays: [DisplaySpaces] = []
+        var allFullscreen: Set<UInt64> = []
+        for display in UnsafeBufferPointer(start: list.displays, count: list.count) {
             let spaces = UnsafeBufferPointer(start: display.spaces, count: display.spaceCount).map { space -> SpaceEntry in
                 let kind: SpaceKind = space.type == .user ? .user : space.type == .fullscreen ? .fullscreen : .system
                 return SpaceEntry(id: space.spaceID, kind: kind, uuid: String(cString: space.uuid))
             }
-            return DisplaySpaces(display: String(cString: display.identifier), uuid: String(cString: display.uuid),
-                                 shown: display.currentSpaceID, spaces: spaces)
+            for space in spaces where space.kind == .fullscreen { allFullscreen.insert(space.id) }
+            let displayUUID = String(cString: display.uuid)
+            let matchesVirtualID = display.displayID != 0 && (activeVirtualID == display.displayID || rn_is_virtual_display(display.displayID))
+            if matchesVirtualID || matchesVirtualUUID(displayUUID) {
+                let resolvedID = display.displayID != 0 ? display.displayID : (activeVirtualID ?? 0)
+                if virtualDisplayUUID == nil, !displayUUID.isEmpty, activeVirtualID == resolvedID {
+                    virtualDisplayUUID = displayUUID
+                }
+                if let activeVirtualID, activeVirtualID != 0, activeVirtualID == resolvedID {
+                    let sid = display.currentSpaceID != 0
+                        ? display.currentSpaceID
+                        : (spaces.first(where: { $0.kind == .user })?.id ?? 0)
+                    let bounds = rn_virtual_display_bounds(resolvedID)
+                    if !bounds.isNull, !bounds.isEmpty {
+                        cachedAgentDisplay = AgentDisplayInfo(displayID: resolvedID, spaceID: sid, frame: bounds)
+                    }
+                }
+                continue
+            }
+            displays.append(DisplaySpaces(display: String(cString: display.identifier), uuid: displayUUID,
+                                          shown: display.currentSpaceID, spaces: spaces))
         }
-        fullscreenSpaces = Set(displays.flatMap(\.spaces).filter { $0.kind == .fullscreen }.map(\.id))
+        fullscreenSpaces = allFullscreen
         return displays
     }
 
@@ -437,6 +595,7 @@ final class SkyLightServer: WindowServer {
             configuration.width = Int(target.frame.width * scale)
             configuration.height = Int(target.frame.height * scale)
             configuration.showsCursor = false
+            configuration.ignoreGlobalClipSingleWindow = true
             SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration) { image, error in
                 guard let image else { return done(error?.localizedDescription ?? "window \(window) could not be captured") }
                 let url = URL(fileURLWithPath: path) as CFURL
@@ -454,60 +613,90 @@ final class SkyLightServer: WindowServer {
     func record(_ window: UInt32, to path: String, cursor: Bool, onEnded: @escaping () -> Void, completion: @escaping (String?) -> Void) {
         if let refusal = refusalToRecord() { return completion(refusal) }
         guard recordings[window] == nil else { return completion("window \(window) is already being recorded") }
-        let slot = RecordingSlot(showsCursor: cursor)
+        let slot = RecordingSlot(showsCursor: cursor, startCompletion: completion)
         recordings[window] = slot
         SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: false) { [weak self, weak slot] content, error in
             DispatchQueue.main.async { [weak self, weak slot] in
-                guard let self, let slot, self.recordings[window] === slot else { return completion("recording stopped") }
+                guard let self, let slot, self.recordings[window] === slot, !slot.isStopping else {
+                    slot?.completeStart("recording stopped")
+                    return
+                }
                 guard let target = content?.windows.first(where: { $0.windowID == window }) else {
                     self.recordings[window] = nil
-                    return completion(error?.localizedDescription ?? "ScreenCaptureKit does not list window \(window)")
+                    slot.completeStart(error?.localizedDescription ?? "ScreenCaptureKit does not list window \(window)")
+                    return
                 }
                 let filter = SCContentFilter(desktopIndependentWindow: target)
-                let recorder: AgentRecorder
-                do {
-                    recorder = try AgentRecorder(filter: filter, outputURL: URL(fileURLWithPath: path), cursor: cursor) { [weak self, weak slot] problem in
-                        guard let self, let slot, self.recordings[window] === slot else { return }
-                        self.recordings[window] = nil
-                        if let problem { Log.debug("recording of window \(window) ended: \(problem)") }
-                        onEnded()
-                    }
-                } catch {
-                    self.recordings[window] = nil
-                    return completion(error.localizedDescription)
-                }
-                slot.recorder = recorder
-                recorder.start { [weak self, weak slot] problem in
-                    if let problem {
-                        if let self, let slot, self.recordings[window] === slot {
-                            self.recordings[window] = nil
-                        }
-                        return completion(problem)
-                    }
-                    slot?.isRunning = true
-                    completion(nil)
+                self.startRecording(window, slot: slot, onEnded: onEnded) { ended, started in
+                    let recorder = try AgentRecorder(filter: filter, outputURL: URL(fileURLWithPath: path), cursor: cursor, onEnded: ended)
+                    slot.recorder = recorder
+                    recorder.start(completion: started)
                 }
             }
         }
     }
 
+    func startRecording(
+        _ window: UInt32,
+        slot: RecordingSlot,
+        onEnded: @escaping () -> Void,
+        begin: (@escaping (String?) -> Void, @escaping (String?) -> Void) throws -> Void
+    ) {
+        recordings[window] = slot
+        do {
+            try begin(
+                { [weak self, weak slot] problem in
+                    guard let self, let slot, self.recordings[window] === slot else { return }
+                    self.recordings[window] = nil
+                    if let problem { Log.debug("recording of window \(window) ended: \(problem)") }
+                    onEnded()
+                },
+                { [weak self, slot] problem in
+                    if let problem {
+                        if let self, self.recordings[window] === slot {
+                            self.recordings[window] = nil
+                        }
+                        slot.completeStart(problem)
+                        return
+                    }
+                    if !slot.isStopping {
+                        slot.isRunning = true
+                    }
+                    slot.completeStart(nil)
+                }
+            )
+        } catch {
+            if recordings[window] === slot {
+                recordings[window] = nil
+            }
+            slot.completeStart(error.localizedDescription)
+        }
+    }
+
     func stopRecording(_ window: UInt32, completion: @escaping (String?) -> Void) {
-        guard let slot = recordings[window], slot.isRunning, !slot.isStopping, let recorder = slot.recorder else {
+        guard let slot = recordings[window] else {
             return completion("window \(window) is not being recorded")
         }
         slot.isStopping = true
-        recorder.stop(completion: completion)
+        if let recorder = slot.recorder {
+            recorder.stop(completion: completion)
+            return
+        }
+        recordings[window] = nil
+        slot.completeStart("recording stopped")
+        completion(nil)
     }
 
     func isRecording(_ window: UInt32) -> Bool {
-        guard let slot = recordings[window] else { return false }
-        return slot.isRunning && !slot.isStopping
+        recordings[window] != nil
     }
 
     func isRecordingWithCursor(_ window: UInt32) -> Bool {
         guard let slot = recordings[window] else { return false }
         return slot.isRunning && !slot.isStopping && slot.showsCursor
     }
+
+    var hasActiveRecordings: Bool { !recordings.isEmpty }
 
     func updateRecordingCursor(_ update: AgentCursorUpdate, for window: UInt32) {
         recordings[window]?.recorder?.updateCursor(update)
@@ -518,13 +707,21 @@ final class SkyLightServer: WindowServer {
     var isLeftMouseDown: Bool { CGEventSource.buttonState(.combinedSessionState, button: .left) }
 }
 
-private final class RecordingSlot {
+final class RecordingSlot {
     let showsCursor: Bool
     var recorder: AgentRecorder?
     var isRunning = false
     var isStopping = false
+    private var startCompletion: ((String?) -> Void)?
 
-    init(showsCursor: Bool) {
+    init(showsCursor: Bool, startCompletion: @escaping (String?) -> Void) {
         self.showsCursor = showsCursor
+        self.startCompletion = startCompletion
+    }
+
+    func completeStart(_ problem: String?) {
+        let callback = startCompletion
+        startCompletion = nil
+        callback?(problem)
     }
 }

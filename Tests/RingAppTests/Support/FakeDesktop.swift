@@ -134,9 +134,37 @@ final class FakeDesktop {
     fileprivate(set) var captured: [(window: UInt32, path: String, native: Bool)] = []
     fileprivate(set) var capturedTimes: [TimeInterval] = []
     fileprivate(set) var recordingStoppedTimes: [(window: UInt32, time: TimeInterval)] = []
+    fileprivate final class PendingRecordingStart {
+        let path: String
+        let cursor: Bool
+        let onEnded: () -> Void
+        var startCompletion: ((String?) -> Void)?
+        var cancelled = false
+        var stopCompletions: [(String?) -> Void] = []
+        var startWork: ScheduledWork?
+
+        init(path: String, cursor: Bool, onEnded: @escaping () -> Void, startCompletion: @escaping (String?) -> Void) {
+            self.path = path
+            self.cursor = cursor
+            self.onEnded = onEnded
+            self.startCompletion = startCompletion
+        }
+    }
+
     /// The windows being recorded, and the files.
     fileprivate(set) var recording: [UInt32: String] = [:]
+    fileprivate(set) var startingRecordings: [UInt32: String] = [:]
+    fileprivate var pendingRecordingStarts: [UInt32: PendingRecordingStart] = [:]
+    fileprivate(set) var stoppingRecordings: Set<UInt32> = []
+    fileprivate var stoppingRecordingCompletions: [UInt32: [(String?) -> Void]] = [:]
     fileprivate(set) var recordingCursor: Set<UInt32> = []
+    var recordingStartDelay: TimeInterval = 0.1
+    var recordingStopDelay: TimeInterval = 0.1
+    var recordingStopErrors: [UInt32: String] = [:]
+    fileprivate(set) var terminatedPIDs: [Int32] = []
+    var refusesTerminatePIDs: Set<Int32> = []
+    fileprivate(set) var signaledTermPIDs: [Int32] = []
+    var refusesSigtermPIDs: Set<Int32> = []
     fileprivate(set) var cursorUpdates: [(time: TimeInterval, window: UInt32, update: AgentCursorUpdate)] = []
     fileprivate var recordingEnded: [UInt32: () -> Void] = [:]
     var shouldPost: (UInt32, AgentInput) -> Bool = { _, _ in true }
@@ -151,6 +179,118 @@ final class FakeDesktop {
     var hideDelay: TimeInterval = 0
     var unhideDelay: TimeInterval = 0
     var focusDelay: TimeInterval = 0
+    var supportsAgentDisplay = false
+    var agentDisplayReady = true
+    var agentDisplayNeedsReposition = false
+    private(set) var hasVirtualDisplayHandle = false
+    private(set) var agentDisplay: AgentDisplayInfo?
+    private(set) var agentDisplayCreateCount = 0
+    private(set) var agentDisplayReleaseCount = 0
+    private(set) var agentDisplayRepositionCount = 0
+    var agentDisplaySize = CGSize(width: 1920, height: 1080)
+    private var pendingAgentDisplaySpace: UInt64 = 0
+
+    private func agentDisplayOrigin() -> CGPoint {
+        var chosen: CGRect?
+        for display in displays where !display.frame.isEmpty {
+            if let current = chosen {
+                if display.frame.maxX > current.maxX
+                    || (display.frame.maxX == current.maxX && display.frame.maxY > current.maxY) {
+                    chosen = display.frame
+                }
+            } else {
+                chosen = display.frame
+            }
+        }
+        return chosen.map { CGPoint(x: $0.maxX, y: $0.maxY) } ?? .zero
+    }
+
+    fileprivate func ensureAgentDisplay() -> AgentDisplayInfo? {
+        if hasVirtualDisplayHandle {
+            if agentDisplay == nil, agentDisplayReady, pendingAgentDisplaySpace != 0 {
+                agentDisplay = AgentDisplayInfo(displayID: 999, spaceID: pendingAgentDisplaySpace,
+                                                frame: CGRect(origin: agentDisplayOrigin(), size: agentDisplaySize))
+            }
+            return agentDisplay
+        }
+        guard supportsAgentDisplay else { return nil }
+        hasVirtualDisplayHandle = true
+        nextSpace += 1
+        pendingAgentDisplaySpace = nextSpace
+        agentDisplayCreateCount += 1
+        record("create agent display \(pendingAgentDisplaySpace)")
+        guard agentDisplayReady else { return nil }
+        let info = AgentDisplayInfo(displayID: 999, spaceID: pendingAgentDisplaySpace,
+                                    frame: CGRect(origin: agentDisplayOrigin(), size: agentDisplaySize))
+        agentDisplay = info
+        return info
+    }
+
+    func finishAgentDisplayInitialization() {
+        agentDisplayReady = true
+        guard hasVirtualDisplayHandle, agentDisplay == nil, pendingAgentDisplaySpace != 0 else { return }
+        agentDisplay = AgentDisplayInfo(displayID: 999, spaceID: pendingAgentDisplaySpace,
+                                        frame: CGRect(origin: agentDisplayOrigin(), size: agentDisplaySize))
+    }
+
+    fileprivate func releaseAgentDisplay() {
+        agentDisplayNeedsReposition = false
+        guard hasVirtualDisplayHandle || agentDisplay != nil else { return }
+        hasVirtualDisplayHandle = false
+        agentDisplay = nil
+        pendingAgentDisplaySpace = 0
+        agentDisplayReleaseCount += 1
+        record("release agent display")
+    }
+
+    fileprivate func repositionAgentDisplay() {
+        agentDisplayNeedsReposition = false
+        guard hasVirtualDisplayHandle else { return }
+        if let existing = agentDisplay {
+            agentDisplay = AgentDisplayInfo(displayID: existing.displayID, spaceID: existing.spaceID,
+                                            frame: CGRect(origin: agentDisplayOrigin(), size: existing.frame.size))
+        }
+        agentDisplayRepositionCount += 1
+        record("reposition agent display")
+    }
+
+    fileprivate func stopRecordings() {
+        let pendingStarts = pendingRecordingStarts
+        pendingRecordingStarts.removeAll()
+        startingRecordings.removeAll()
+        for (_, pending) in pendingStarts {
+            pending.cancelled = true
+            pending.startWork?.cancel()
+            pending.startWork = nil
+            pending.onEnded()
+            let startReply = pending.startCompletion
+            pending.startCompletion = nil
+            startReply?("recording stopped")
+            let stops = pending.stopCompletions
+            pending.stopCompletions.removeAll()
+            for stop in stops { stop(nil) }
+        }
+        let stopping = stoppingRecordingCompletions
+        stoppingRecordingCompletions.removeAll()
+        stoppingRecordings.removeAll()
+        for (_, completions) in stopping {
+            for completion in completions { completion(nil) }
+        }
+        let active = recording.keys.sorted()
+        guard !active.isEmpty else { return }
+        record("stop recordings \(active.map(String.init).joined(separator: ","))")
+        for window in active {
+            recording.removeValue(forKey: window)
+            recordingCursor.remove(window)
+            recordingStoppedTimes.append((window, scheduler.now))
+            let onEnded = recordingEnded.removeValue(forKey: window)
+            onEnded?()
+        }
+    }
+
+    func setDisplays(_ next: [Display]) {
+        displays = next
+    }
 
     func clearLog() { log.removeAll() }
     func endRecordingUnexpectedly(_ window: UInt32) {
@@ -324,6 +464,20 @@ final class FakeDesktop {
         switchTo(pid)
     }
 
+    func terminate(_ pid: Int32) {
+        terminatedPIDs.append(pid)
+        record("terminate \(pid)")
+        guard !refusesTerminatePIDs.contains(pid) else { return }
+        quit(pid)
+    }
+
+    func signalTerm(_ pid: Int32) {
+        signaledTermPIDs.append(pid)
+        record("sigterm \(pid)")
+        guard !refusesSigtermPIDs.contains(pid) else { return }
+        quit(pid)
+    }
+
     func quit(_ pid: Int32) {
         for id in windows.values.filter({ $0.pid == pid }).map(\.id) { remove(id) }
         apps[pid] = nil
@@ -413,7 +567,8 @@ final class FakeDesktop {
 
     fileprivate func accessibilityFinds(_ id: UInt32) -> Bool {
         guard let window = windows[id] else { return false }
-        guard window.askedAboutByAccessibility || displays.contains(where: { $0.shown == window.space }) else { return false }
+        let onAgentDisplay = agentDisplay.map { $0.spaceID == window.space } ?? false
+        guard window.askedAboutByAccessibility || onAgentDisplay || displays.contains(where: { $0.shown == window.space }) else { return false }
         windows[id]?.askedAboutByAccessibility = true
         return true
     }
@@ -676,7 +831,7 @@ final class FakeDesktop {
 
     fileprivate func moveWindows(_ ids: [UInt32], to space: UInt64) -> Bool {
         guard capabilities.moveToSpace else { return false }
-        guard displayIndex(ofSpace: space) != nil else {
+        guard displayIndex(ofSpace: space) != nil || agentDisplay?.spaceID == space else {
             violation("move to a Space that does not exist: \(space)")
             return true
         }
@@ -865,6 +1020,13 @@ final class FakeWindowServer: WindowServer {
     init(desktop: FakeDesktop) { self.desktop = desktop }
 
     var capabilities: ServerCapabilities { desktop.capabilities }
+    var agentDisplay: AgentDisplayInfo? { desktop.agentDisplay }
+    var hasAgentDisplayHandle: Bool { desktop.hasVirtualDisplayHandle }
+    var agentDisplayNeedsReposition: Bool { desktop.agentDisplayNeedsReposition }
+
+    func ensureAgentDisplay() -> AgentDisplayInfo? { desktop.ensureAgentDisplay() }
+    func releaseAgentDisplay() { desktop.releaseAgentDisplay() }
+    func repositionAgentDisplay() { desktop.repositionAgentDisplay() }
 
     func displaySpaces() -> [DisplaySpaces]? {
         guard !desktop.spacesUnreadable else { return nil }
@@ -872,7 +1034,9 @@ final class FakeWindowServer: WindowServer {
             .map { DisplaySpaces(display: $0.key, shown: $0.shown, spaces: $0.spaces) }
     }
 
-    func spaceExists(_ space: UInt64) -> Bool { desktop.displayIndex(ofSpace: space) != nil }
+    func spaceExists(_ space: UInt64) -> Bool {
+        desktop.displayIndex(ofSpace: space) != nil || desktop.agentDisplay?.spaceID == space
+    }
 
     func windows(known: Set<UInt32>) -> [UInt32: ServerFacts]? {
         guard !desktop.windowsUnreadable else { return nil }
@@ -933,33 +1097,98 @@ final class FakeWindowServer: WindowServer {
 
     func record(_ window: UInt32, to path: String, cursor: Bool, onEnded: @escaping () -> Void, completion: @escaping (String?) -> Void) {
         guard desktop.mayCapture else { return completion("ring may not record the screen") }
-        guard desktop.recording[window] == nil else { return completion("window \(window) is already being recorded") }
-        desktop.recording[window] = path
-        if cursor { desktop.recordingCursor.insert(window) }
-        desktop.recordingEnded[window] = onEnded
-        desktop.scheduler.after(0.1) { completion(nil) }
+        guard desktop.recording[window] == nil,
+              desktop.pendingRecordingStarts[window] == nil,
+              !desktop.stoppingRecordings.contains(window) else {
+            return completion("window \(window) is already being recorded")
+        }
+        let pending = FakeDesktop.PendingRecordingStart(
+            path: path,
+            cursor: cursor,
+            onEnded: onEnded,
+            startCompletion: completion
+        )
+        desktop.startingRecordings[window] = path
+        desktop.pendingRecordingStarts[window] = pending
+        pending.startWork = desktop.scheduler.after(desktop.recordingStartDelay) { [weak desktop, weak pending] in
+            guard let desktop, let pending, desktop.pendingRecordingStarts[window] === pending else { return }
+            desktop.pendingRecordingStarts[window] = nil
+            desktop.startingRecordings[window] = nil
+            guard !pending.cancelled else { return }
+            desktop.recording[window] = pending.path
+            if pending.cursor { desktop.recordingCursor.insert(window) }
+            desktop.recordingEnded[window] = pending.onEnded
+            let startReply = pending.startCompletion
+            pending.startCompletion = nil
+            startReply?(nil)
+        }
     }
 
     func stopRecording(_ window: UInt32, completion: @escaping (String?) -> Void) {
+        if let pending = desktop.pendingRecordingStarts[window] {
+            pending.stopCompletions.append(completion)
+            guard !pending.cancelled else { return }
+            pending.cancelled = true
+            pending.startWork?.cancel()
+            pending.startWork = nil
+            desktop.stoppingRecordings.insert(window)
+            desktop.recordingStoppedTimes.append((window, desktop.scheduler.now))
+            desktop.scheduler.after(desktop.recordingStopDelay) { [weak desktop, weak pending] in
+                guard let desktop, let pending, desktop.pendingRecordingStarts[window] === pending else { return }
+                desktop.pendingRecordingStarts[window] = nil
+                desktop.startingRecordings[window] = nil
+                desktop.stoppingRecordings.remove(window)
+                let error = desktop.recordingStopErrors.removeValue(forKey: window)
+                pending.onEnded()
+                let startReply = pending.startCompletion
+                pending.startCompletion = nil
+                startReply?("recording stopped")
+                let stops = pending.stopCompletions
+                pending.stopCompletions.removeAll()
+                for reply in stops { reply(error) }
+            }
+            return
+        }
+        if desktop.stoppingRecordings.contains(window) {
+            desktop.stoppingRecordingCompletions[window, default: []].append(completion)
+            return
+        }
         guard desktop.recording.removeValue(forKey: window) != nil else {
             return completion("window \(window) is not being recorded")
         }
         desktop.recordingCursor.remove(window)
         desktop.recordingStoppedTimes.append((window, desktop.scheduler.now))
+        desktop.stoppingRecordings.insert(window)
+        desktop.stoppingRecordingCompletions[window, default: []].append(completion)
         let onEnded = desktop.recordingEnded.removeValue(forKey: window)
-        // Closing the file takes a moment, as the real one does.
-        desktop.scheduler.after(0.1) {
+        desktop.scheduler.after(desktop.recordingStopDelay) { [weak desktop] in
+            guard let desktop else { return }
+            desktop.stoppingRecordings.remove(window)
+            let completions = desktop.stoppingRecordingCompletions.removeValue(forKey: window) ?? []
+            let error = desktop.recordingStopErrors.removeValue(forKey: window)
             onEnded?()
-            completion(nil)
+            for reply in completions { reply(error) }
         }
+    }
+
+    func stopRecordings() {
+        desktop.stopRecordings()
     }
 
     func isRecording(_ window: UInt32) -> Bool {
         desktop.recording[window] != nil
+            || desktop.startingRecordings[window] != nil
+            || desktop.stoppingRecordings.contains(window)
     }
 
     func isRecordingWithCursor(_ window: UInt32) -> Bool {
         desktop.recordingCursor.contains(window)
+    }
+
+    var hasActiveRecordings: Bool {
+        !desktop.recording.isEmpty
+            || !desktop.startingRecordings.isEmpty
+            || !desktop.stoppingRecordings.isEmpty
     }
 
     func updateRecordingCursor(_ update: AgentCursorUpdate, for window: UInt32) {
@@ -1109,6 +1338,7 @@ final class FakeInput: Input {
     var userActedRecently = false
     var isSecureInput = false
     var isSuspended = false
+    var allowedPointerRects: [CGRect] = []
     /// When a mouse button last went down, on the scheduler's clock.
     var lastMouseDown: TimeInterval?
 

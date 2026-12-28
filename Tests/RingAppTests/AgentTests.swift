@@ -1870,3 +1870,1153 @@ private let noSpaceCapabilities = ServerCapabilities(
     #expect(h.desktop.apps[zen]?.hidden == true)
     h.expectSound()
 }
+
+@Test func agentDisplayIsCreatedLazilyOnLaunchAndBorrowOnly() throws {
+    let h = Harness(config: plain)
+    h.desktop.supportsAgentDisplay = true
+    let terminal = h.desktop.launch("Ghostty")
+    let t = h.desktop.open(terminal, "t")
+    h.start()
+
+    #expect(h.desktop.agentDisplay == nil)
+    #expect(h.desktop.agentDisplayCreateCount == 0)
+    #expect(h.input.allowedPointerRects.isEmpty)
+
+    #expect(h.run("workspace 2; workspace 1"))
+    #expect(!h.run("agent launch Nowhere"))
+    #expect(!h.run("agent borrow"))
+    #expect(h.desktop.agentDisplay == nil)
+    #expect(h.desktop.agentDisplayCreateCount == 0)
+    #expect(h.input.allowedPointerRects.isEmpty)
+
+    let pid = Int32(try #require(h.reply(to: "agent launch Calculator")[0]["pid"] as? Int))
+    let ad = try #require(h.desktop.agentDisplay)
+    #expect(h.desktop.agentDisplayCreateCount == 1)
+    #expect(h.desktop.assigned[pid] == ad.spaceID)
+    #expect(h.input.allowedPointerRects == [h.desktop.displays[0].frame])
+
+    _ = h.reply(to: "agent @b launch Notes")
+    #expect(h.desktop.agentDisplayCreateCount == 1)
+    #expect(h.run("[id=\(t)] agent borrow"))
+    #expect(h.desktop.agentDisplayCreateCount == 1)
+    h.expectSound()
+
+    let borrowHarness = Harness(config: plain)
+    borrowHarness.desktop.supportsAgentDisplay = true
+    let zen = borrowHarness.desktop.launch("Zen")
+    let z = borrowHarness.desktop.open(zen, "tab")
+    borrowHarness.start()
+    #expect(borrowHarness.desktop.agentDisplay == nil)
+    #expect(borrowHarness.run("[id=\(z)] agent borrow"))
+    #expect(borrowHarness.desktop.agentDisplay != nil)
+    #expect(borrowHarness.desktop.agentDisplayCreateCount == 1)
+    #expect(borrowHarness.input.allowedPointerRects == [borrowHarness.desktop.displays[0].frame])
+    borrowHarness.expectSound()
+}
+
+@Test func agentLaunchRoutesToVirtualDisplayAndReturnsWhenWorkspaceShown() throws {
+    let h = Harness(config: plain)
+    h.desktop.supportsAgentDisplay = true
+    let terminal = h.desktop.launch("Ghostty")
+    let t = h.desktop.open(terminal, "t")
+    h.start()
+
+    let pid = Int32(try #require(h.reply(to: "agent launch Calculator")[0]["pid"] as? Int))
+    let ad = try #require(h.desktop.agentDisplay)
+    #expect(h.desktop.assigned[pid] == ad.spaceID)
+
+    let w = h.desktop.open(pid, "calc", inBackground: true)
+    #expect(h.desktop.space(of: w) == ad.spaceID)
+    h.wait(0.5)
+
+    #expect(h.con(w).workspace?.name == "agent")
+    #expect(h.desktop.space(of: w) == ad.spaceID)
+    #expect(ad.frame.contains(h.desktop.frame(of: w)))
+    #expect(!h.wm.cornerParked.contains(w))
+    #expect(listed(h, w) == ("agent", false))
+    let hiddenSessions = try #require(h.reply(to: "agent sessions")[0]["sessions"] as? [[String: Any]])
+    #expect(hiddenSessions.first?["visible"] as? Bool == false)
+    expectUndisturbed(h, t)
+
+    #expect(h.run("workspace agent"))
+    h.wait(0.5)
+    #expect(h.desktop.space(of: w) != ad.spaceID)
+    #expect(h.desktop.displays[0].frame.contains(h.desktop.frame(of: w)))
+    #expect(h.desktop.assigned[pid] == h.desktop.space(of: w))
+    #expect(listed(h, w) == ("agent", true))
+    let shownSessions = try #require(h.reply(to: "agent sessions")[0]["sessions"] as? [[String: Any]])
+    #expect(shownSessions.first?["visible"] as? Bool == true)
+
+    #expect(h.run("workspace 1"))
+    h.wait(0.5)
+    #expect(h.desktop.space(of: w) == ad.spaceID)
+    #expect(ad.frame.contains(h.desktop.frame(of: w)))
+    #expect(h.desktop.assigned[pid] == ad.spaceID)
+    #expect(listed(h, w) == ("agent", false))
+    expectUndisturbed(h, t)
+    h.expectSound()
+}
+
+@Test func agentLaunchUsesVirtualDisplayFrameWithoutSpaces() throws {
+    let h = Harness(config: plain)
+    h.desktop.capabilities = noSpaceCapabilities
+    h.desktop.supportsAgentDisplay = true
+    let terminal = h.desktop.launch("Ghostty")
+    let t = h.desktop.open(terminal, "t")
+    h.start()
+
+    let pid = Int32(try #require(h.reply(to: "agent launch Calculator")[0]["pid"] as? Int))
+    let ad = try #require(h.desktop.agentDisplay)
+    let w = h.desktop.open(pid, "calc", inBackground: true)
+    h.wait(0.5)
+
+    #expect(h.con(w).workspace?.name == "agent")
+    #expect(ad.frame.contains(h.desktop.frame(of: w)))
+    #expect(!h.wm.cornerParked.contains(w))
+    #expect(h.desktop.apps[pid]?.hidden == false)
+    #expect(listed(h, w) == ("agent", false))
+    let hiddenSessions = try #require(h.reply(to: "agent sessions")[0]["sessions"] as? [[String: Any]])
+    #expect(hiddenSessions.first?["visible"] as? Bool == false)
+    #expect(h.tree.focused === h.con(t))
+    #expect(h.desktop.keyWindow == t)
+
+    #expect(h.run("workspace agent"))
+    h.wait(0.5)
+    #expect(h.desktop.displays[0].frame.contains(h.desktop.frame(of: w)))
+    #expect(listed(h, w) == ("agent", true))
+
+    #expect(h.run("workspace 1"))
+    h.wait(0.5)
+    #expect(ad.frame.contains(h.desktop.frame(of: w)))
+    #expect(!h.wm.cornerParked.contains(w))
+    #expect(listed(h, w) == ("agent", false))
+    h.expectSound()
+}
+
+@Test func borrowingHiddenUserWindowMovesToVirtualDisplayAndRestoresOnVisitAndRelease() throws {
+    let h = Harness(config: plain)
+    h.desktop.supportsAgentDisplay = true
+    let zen = h.desktop.launch("Zen")
+    let borrowed = h.desktop.open(zen, "docs")
+    let t = h.desktop.open(h.desktop.launch("Ghostty"), "t")
+    h.start()
+
+    #expect(h.run("[id=\(borrowed)] move container to workspace 2"))
+    h.wait(0.5)
+    let normalHiddenSpace = h.desktop.space(of: borrowed)
+    #expect(normalHiddenSpace == h.backstage())
+
+    #expect(h.run("[id=\(borrowed)] agent borrow"))
+    h.wait(0.5)
+    let ad = try #require(h.desktop.agentDisplay)
+    #expect(h.desktop.space(of: borrowed) == ad.spaceID)
+    #expect(ad.frame.contains(h.desktop.frame(of: borrowed)))
+    #expect(listed(h, borrowed) == ("2", false))
+    let hiddenSessions = try #require(h.reply(to: "agent sessions")[0]["sessions"] as? [[String: Any]])
+    #expect(hiddenSessions.first?["visible"] as? Bool == false)
+    expectUndisturbed(h, t)
+
+    #expect(h.run("workspace 2"))
+    h.wait(0.5)
+    #expect(h.desktop.space(of: borrowed) != ad.spaceID)
+    #expect(h.desktop.displays[0].frame.contains(h.desktop.frame(of: borrowed)))
+    #expect(listed(h, borrowed) == ("2", true))
+
+    #expect(h.run("workspace 1"))
+    h.wait(0.5)
+    #expect(h.desktop.space(of: borrowed) == ad.spaceID)
+    #expect(ad.frame.contains(h.desktop.frame(of: borrowed)))
+    #expect(listed(h, borrowed) == ("2", false))
+
+    #expect(h.run("agent release"))
+    h.wait(0.5)
+    #expect(h.desktop.space(of: borrowed) == h.backstage())
+    #expect(h.desktop.displays[0].frame.contains(h.desktop.frame(of: borrowed)))
+    expectUndisturbed(h, t)
+    h.expectSound()
+}
+
+@Test func borrowingHiddenUserWindowWithoutSpacesMovesToVirtualDisplayAndReleasesCleanly() throws {
+    let h = Harness(config: plain)
+    h.desktop.capabilities = noSpaceCapabilities
+    h.desktop.supportsAgentDisplay = true
+    let zen = h.desktop.launch("Zen")
+    let borrowed = h.desktop.open(zen, "docs")
+    h.start()
+
+    h.show("2")
+    let t = h.desktop.open(h.desktop.launch("Ghostty"), "t")
+    h.wait(1)
+    #expect(h.wm.ringHiddenPIDs.contains(zen))
+    #expect(h.desktop.apps[zen]?.hidden == true)
+
+    #expect(h.run("[id=\(borrowed)] agent @demo borrow"))
+    h.wait(0.5)
+    let ad = try #require(h.desktop.agentDisplay)
+    #expect(!h.wm.ringHiddenPIDs.contains(zen))
+    #expect(h.desktop.apps[zen]?.hidden == false)
+    #expect(!h.wm.cornerParked.contains(borrowed))
+    #expect(ad.frame.contains(h.desktop.frame(of: borrowed)))
+    #expect(listed(h, borrowed) == ("1", false))
+    #expect(h.tree.focused === h.con(t))
+
+    h.show("1")
+    h.wait(0.5)
+    #expect(h.desktop.displays[0].frame.contains(h.desktop.frame(of: borrowed)))
+    #expect(listed(h, borrowed) == ("1", true))
+
+    h.show("2")
+    h.wait(0.5)
+    #expect(ad.frame.contains(h.desktop.frame(of: borrowed)))
+    #expect(!h.wm.cornerParked.contains(borrowed))
+
+    h.desktop.clearLog()
+    #expect(h.run("agent @demo release"))
+    h.wait(0.5)
+    #expect(!ad.frame.intersects(h.desktop.frame(of: borrowed)))
+    #expect(h.desktop.displays[0].frame.intersects(h.desktop.frame(of: borrowed)))
+    #expect(h.wm.ringHiddenPIDs.contains(zen))
+    #expect(h.desktop.apps[zen]?.hidden == true)
+    let frameIndex = try #require(h.desktop.log.firstIndex(where: { $0.hasPrefix("frame \(borrowed) ") }))
+    let hideIndex = try #require(h.desktop.log.firstIndex(of: "hide app \(zen)"))
+    #expect(frameIndex < hideIndex)
+    h.expectSound()
+}
+
+@Test func stopEvacuatesWindowsOffVirtualDisplayBeforeReleasingIt() throws {
+    let h = Harness(config: plain)
+    h.desktop.supportsAgentDisplay = true
+    let _ = h.desktop.open(h.desktop.launch("Ghostty"), "t")
+    h.start()
+
+    let pid = Int32(try #require(h.reply(to: "agent launch Calculator")[0]["pid"] as? Int))
+    let ad = try #require(h.desktop.agentDisplay)
+    let w = h.desktop.open(pid, "calc", inBackground: true)
+    h.wait(0.5)
+    #expect(h.desktop.space(of: w) == ad.spaceID)
+    #expect(ad.frame.contains(h.desktop.frame(of: w)))
+
+    h.desktop.clearLog()
+    h.wm.stop()
+    h.settle()
+
+    let moveIndex = try #require(h.desktop.log.firstIndex(where: { $0.hasPrefix("move \(w) > ") }))
+    let releaseIndex = try #require(h.desktop.log.firstIndex(of: "release agent display"))
+    #expect(moveIndex < releaseIndex)
+    #expect(h.desktop.agentDisplay == nil)
+    #expect(h.desktop.agentDisplayReleaseCount == 1)
+    #expect(h.desktop.space(of: w) == h.home())
+    #expect(h.desktop.displays[0].frame.contains(h.desktop.frame(of: w)))
+    #expect(h.input.allowedPointerRects.isEmpty)
+}
+
+@Test func displaysChangedRepositionsVirtualDisplayAndUpdatesPointerFence() throws {
+    let h = Harness(config: plain)
+    h.desktop.supportsAgentDisplay = true
+    let _ = h.desktop.open(h.desktop.launch("Ghostty"), "t")
+    h.start()
+
+    let pid = Int32(try #require(h.reply(to: "agent launch Calculator")[0]["pid"] as? Int))
+    let w = h.desktop.open(pid, "calc", inBackground: true)
+    h.wait(0.5)
+    #expect(h.desktop.agentDisplay?.frame.origin == CGPoint(x: 1440, y: 900))
+    #expect(h.input.allowedPointerRects == [CGRect(x: 0, y: 0, width: 1440, height: 900)])
+
+    let second = FakeDesktop.Display(key: "B", frame: CGRect(x: 1440, y: 0, width: 1920, height: 1080),
+                                     spaces: [.init(id: 2)], shown: 2)
+    h.desktop.setDisplays([h.desktop.displays[0], second])
+    h.wm.displaysChanged()
+    h.wait(0.5)
+
+    #expect(h.desktop.agentDisplayRepositionCount == 1)
+    #expect(h.desktop.agentDisplay?.frame.origin == CGPoint(x: 3360, y: 1080))
+    #expect(h.input.allowedPointerRects == [
+        CGRect(x: 0, y: 0, width: 1440, height: 900),
+        CGRect(x: 1440, y: 0, width: 1920, height: 1080),
+    ])
+    #expect(h.desktop.agentDisplay!.frame.contains(h.desktop.frame(of: w)))
+
+    h.wm.displaysChanged()
+    h.wait(0.5)
+    #expect(h.desktop.agentDisplayRepositionCount == 1)
+
+    let shorterRight = FakeDesktop.Display(key: "B", frame: CGRect(x: 1440, y: 0, width: 1920, height: 900),
+                                           spaces: [.init(id: 2)], shown: 2)
+    let tallerLeft = FakeDesktop.Display(key: "A", frame: CGRect(x: 0, y: 0, width: 1440, height: 1080),
+                                         spaces: h.desktop.displays[0].spaces, shown: h.desktop.displays[0].shown)
+    h.desktop.setDisplays([tallerLeft, shorterRight])
+    h.wm.displaysChanged()
+    h.wait(0.5)
+    #expect(h.desktop.agentDisplayRepositionCount == 2)
+    #expect(h.desktop.agentDisplay?.frame.origin == CGPoint(x: 3360, y: 900))
+    h.expectSound()
+}
+
+@Test func hostedWindowsCascadeBelowMenuBarWithoutFullOcclusionAndKeep1920Width() throws {
+    let wideDisplay = FakeDesktop.Display(key: "A", frame: CGRect(x: 0, y: 0, width: 1920, height: 1080),
+                                          spaces: [.init(id: 1)], shown: 1)
+    let h = Harness(config: plain, displays: [wideDisplay])
+    h.desktop.supportsAgentDisplay = true
+    let _ = h.desktop.open(h.desktop.launch("Ghostty"), "t")
+    h.start()
+
+    let pidA = Int32(try #require(h.reply(to: "agent @a launch Calculator")[0]["pid"] as? Int))
+    let wA = h.desktop.open(pidA, "a", inBackground: true)
+    h.wait(0.5)
+
+    let ad = try #require(h.desktop.agentDisplay)
+    let singleFrame = h.desktop.frame(of: wA)
+    #expect(singleFrame.origin == CGPoint(x: ad.frame.minX, y: ad.frame.minY + 32))
+    #expect(singleFrame.width == 1920)
+    #expect(singleFrame.height == ad.frame.height - 32)
+
+    let pidB = Int32(try #require(h.reply(to: "agent @b launch Notes")[0]["pid"] as? Int))
+    let wB = h.desktop.open(pidB, "b", inBackground: true)
+    h.wait(0.5)
+
+    let frameA = h.desktop.frame(of: wA)
+    let frameB = h.desktop.frame(of: wB)
+    let usable = CGRect(x: ad.frame.minX, y: ad.frame.minY + 32,
+                        width: ad.frame.width, height: ad.frame.height - 32)
+    #expect(usable.contains(frameA))
+    #expect(usable.contains(frameB))
+    #expect(frameA.origin == CGPoint(x: usable.minX, y: usable.minY))
+    #expect(frameB.origin == CGPoint(x: usable.minX + 24, y: usable.minY + 24))
+    #expect(frameB.minX - frameA.minX == 24)
+    #expect(frameB.minY - frameA.minY == 24)
+    #expect(frameB.maxX - frameA.maxX == 24)
+    #expect(frameB.maxY - frameA.maxY == 24)
+    #expect(!frameB.contains(frameA))
+    #expect(!frameA.contains(frameB))
+    h.expectSound()
+}
+
+@Test func cornerParkedUserWindowAvoidsActiveVirtualDisplay() throws {
+    let h = Harness(config: plain)
+    h.desktop.capabilities = noSpaceCapabilities
+    h.desktop.supportsAgentDisplay = true
+    let editor = h.desktop.launch("Editor")
+    let visibleEditor = h.desktop.open(editor, "main")
+    let hiddenEditor = h.desktop.open(editor, "aux")
+    h.start()
+
+    #expect(h.run("[id=\(hiddenEditor)] move container to workspace 2"))
+    h.wait(0.5)
+    #expect(h.wm.cornerParked.contains(hiddenEditor))
+    #expect(h.desktop.frame(of: hiddenEditor).origin == CGPoint(x: 1439, y: 899))
+
+    let pid = Int32(try #require(h.reply(to: "agent launch Calculator")[0]["pid"] as? Int))
+    let _ = h.desktop.open(pid, "calc", inBackground: true)
+    h.wait(0.5)
+
+    let ad = try #require(h.desktop.agentDisplay)
+    let parkedFrame = h.desktop.frame(of: hiddenEditor)
+    #expect(h.wm.cornerParked.contains(hiddenEditor))
+    #expect(!parkedFrame.intersects(ad.frame))
+    #expect(parkedFrame.origin.x < 0)
+    #expect(h.desktop.displays[0].frame.contains(h.desktop.frame(of: visibleEditor)))
+    h.expectSound()
+}
+
+@Test func evacuationStopsRecordingsAndWaitsForAxWritesBeforeReleasingVirtualDisplay() throws {
+    let h = Harness(config: plain)
+    h.desktop.supportsAgentDisplay = true
+    let _ = h.desktop.open(h.desktop.launch("Ghostty"), "t")
+    h.start()
+
+    let pid = Int32(try #require(h.reply(to: "agent launch Calculator")[0]["pid"] as? Int))
+    let w = h.desktop.open(pid, "calc", inBackground: true)
+    h.wait(0.5)
+    #expect(h.run("[id=\(w)] agent record /tmp/evac.mov"))
+    h.wait(0.2)
+    #expect(h.desktop.recording[w] == "/tmp/evac.mov")
+
+    h.desktop.accessibility.answerDelay = 0.2
+    h.desktop.clearLog()
+    let beforeStop = h.scheduler.now
+    h.wm.stop()
+
+    let stopRecIndex = try #require(h.desktop.log.firstIndex(of: "stop recordings \(w)"))
+    let moveIndex = try #require(h.desktop.log.firstIndex(where: { $0.hasPrefix("move \(w) > ") }))
+    let frameIndex = try #require(h.desktop.log.firstIndex(where: { $0.hasPrefix("frame \(w) ") }))
+    let releaseIndex = try #require(h.desktop.log.firstIndex(of: "release agent display"))
+    #expect(stopRecIndex < releaseIndex)
+    #expect(moveIndex < releaseIndex)
+    #expect(frameIndex < releaseIndex)
+    #expect(h.scheduler.now - beforeStop >= 0.2)
+    #expect(h.scheduler.now - beforeStop < 0.5)
+    #expect(h.desktop.recording.isEmpty)
+    #expect(h.desktop.agentDisplay == nil)
+
+    let hung = Harness(config: plain)
+    hung.desktop.supportsAgentDisplay = true
+    let _ = hung.desktop.open(hung.desktop.launch("Ghostty"), "t")
+    hung.start()
+    let hungPID = Int32(try #require(hung.reply(to: "agent launch Calculator")[0]["pid"] as? Int))
+    let _ = hung.desktop.open(hungPID, "calc", inBackground: true)
+    hung.wait(0.5)
+    hung.desktop.setHung(hungPID, true)
+    let beforeHungStop = hung.scheduler.now
+    hung.wm.stop()
+    #expect(hung.scheduler.now - beforeHungStop >= 0.5)
+    #expect(hung.desktop.agentDisplay == nil)
+    #expect(hung.desktop.agentDisplayReleaseCount == 1)
+}
+
+@Test func delayedVirtualDisplayNeverLeaksDuplicateAndMovesWindowsOnDisplaysChanged() throws {
+    let h = Harness(config: plain)
+    h.desktop.supportsAgentDisplay = true
+    h.desktop.agentDisplayReady = false
+    let _ = h.desktop.open(h.desktop.launch("Ghostty"), "t")
+    h.start()
+
+    let pid1 = Int32(try #require(h.reply(to: "agent @a launch Calculator")[0]["pid"] as? Int))
+    let w1 = h.desktop.open(pid1, "calc", inBackground: true)
+    h.wait(0.5)
+    #expect(h.desktop.agentDisplay == nil)
+    #expect(h.desktop.agentDisplayCreateCount == 1)
+    #expect(h.input.allowedPointerRects == [h.desktop.displays[0].frame])
+
+    let pid2 = Int32(try #require(h.reply(to: "agent @b launch Notes")[0]["pid"] as? Int))
+    let w2 = h.desktop.open(pid2, "notes", inBackground: true)
+    h.wait(0.5)
+    #expect(h.desktop.agentDisplay == nil)
+    #expect(h.desktop.agentDisplayCreateCount == 1)
+
+    h.desktop.finishAgentDisplayInitialization()
+    h.wm.displaysChanged()
+    h.wait(0.5)
+
+    let ad = try #require(h.desktop.agentDisplay)
+    #expect(h.desktop.agentDisplayCreateCount == 1)
+    #expect(h.desktop.agentDisplayRepositionCount == 0)
+    #expect(h.input.allowedPointerRects == [h.desktop.displays[0].frame])
+    #expect(h.desktop.space(of: w1) == ad.spaceID)
+    #expect(h.desktop.space(of: w2) == ad.spaceID)
+    #expect(ad.frame.contains(h.desktop.frame(of: w1)))
+    #expect(ad.frame.contains(h.desktop.frame(of: w2)))
+    h.expectSound()
+}
+
+@Test func virtualDisplayGracefullyFallsBackWhenUnavailable() throws {
+    let h = Harness(config: plain)
+    h.desktop.supportsAgentDisplay = false
+    let _ = h.desktop.open(h.desktop.launch("Ghostty"), "t")
+    h.start()
+
+    let pid = Int32(try #require(h.reply(to: "agent launch Calculator")[0]["pid"] as? Int))
+    let w = h.desktop.open(pid, "calc", inBackground: true)
+    h.wait(0.5)
+    #expect(h.desktop.agentDisplay == nil)
+    #expect(h.desktop.space(of: w) == h.backstage())
+    #expect(h.input.allowedPointerRects.isEmpty)
+    h.expectSound()
+
+    let noSpaces = Harness(config: plain)
+    noSpaces.desktop.capabilities = noSpaceCapabilities
+    noSpaces.desktop.supportsAgentDisplay = false
+    let _ = noSpaces.desktop.open(noSpaces.desktop.launch("Ghostty"), "t")
+    noSpaces.start()
+    let pid2 = Int32(try #require(noSpaces.reply(to: "agent launch Calculator")[0]["pid"] as? Int))
+    let w2 = noSpaces.desktop.open(pid2, "calc", inBackground: true)
+    noSpaces.wait(0.5)
+    #expect(noSpaces.desktop.agentDisplay == nil)
+    #expect(noSpaces.wm.cornerParked.contains(w2))
+    #expect(noSpaces.input.allowedPointerRects.isEmpty)
+    noSpaces.expectSound()
+}
+
+@Test func hostedCascadeSortsByAscendingClampedAreaAndScalesStepForLargeCounts() throws {
+    let display = FakeDesktop.Display(key: "A", frame: CGRect(x: 0, y: 0, width: 1440, height: 875),
+                                      spaces: [.init(id: 1)], shown: 1)
+    let h = Harness(config: plain, displays: [display])
+    h.desktop.supportsAgentDisplay = true
+    let browserPID = h.desktop.launch("Zen")
+    let browser = h.desktop.open(browserPID, "browser", frame: CGRect(x: 0, y: 0, width: 1440, height: 875))
+    let _ = h.desktop.open(h.desktop.launch("Ghostty"), "t")
+    h.start()
+
+    #expect(h.run("[id=\(browser)] move container to workspace 2"))
+    #expect(h.run("[id=\(browser)] agent @web borrow"))
+    h.wait(0.5)
+
+    let smallPID = Int32(try #require(h.reply(to: "agent @calc launch Calculator")[0]["pid"] as? Int))
+    let small = h.desktop.open(smallPID, "calc", frame: CGRect(x: 100, y: 100, width: 232, height: 322), inBackground: true) {
+        $0.resizable = false
+    }
+    h.wait(0.5)
+
+    #expect(browser < small)
+    let ad = try #require(h.desktop.agentDisplay)
+    let browserFrame = h.desktop.frame(of: browser)
+    let smallFrame = h.desktop.frame(of: small)
+    let usable = h.wm.agentDisplayUsableFrame(on: ad)
+    #expect(usable.contains(browserFrame))
+    #expect(usable.contains(smallFrame))
+    #expect(smallFrame.origin == usable.origin)
+    #expect(browserFrame.origin == CGPoint(x: usable.minX + 24, y: usable.minY + 24))
+    #expect(browserFrame.size == CGSize(width: 1440, height: 875))
+    #expect(smallFrame.size == CGSize(width: 232, height: 322))
+    #expect(!browserFrame.contains(smallFrame))
+    #expect(!smallFrame.contains(browserFrame))
+
+    let placement = try #require(h.wm.lastRender?.placement(of: small))
+    let count = 40
+    let frames = (0..<count).map { h.wm.agentDisplayFrame(for: placement, on: ad, index: $0, count: count) }
+    #expect(frames.allSatisfy { usable.contains($0) })
+    #expect(frames[1].minX - frames[0].minX < 24)
+    #expect(frames[1].minX - frames[0].minX >= 4)
+    #expect(frames.last!.minX > frames[count - 2].minX)
+    h.expectSound()
+}
+
+@Test func wakeAndInitialRepositionFailureRepositionOnceWithoutLooping() throws {
+    let h = Harness(config: plain)
+    h.desktop.supportsAgentDisplay = true
+    h.desktop.agentDisplayNeedsReposition = true
+    let _ = h.desktop.open(h.desktop.launch("Ghostty"), "t")
+    h.start()
+
+    let pid = Int32(try #require(h.reply(to: "agent launch Calculator")[0]["pid"] as? Int))
+    let _ = h.desktop.open(pid, "calc", inBackground: true)
+    h.wait(0.5)
+    #expect(h.desktop.agentDisplayRepositionCount == 0)
+
+    h.wm.displaysChanged()
+    h.wait(0.5)
+    #expect(h.desktop.agentDisplayRepositionCount == 1)
+    #expect(!h.desktop.agentDisplayNeedsReposition)
+
+    h.wm.displaysChanged()
+    h.wait(0.5)
+    #expect(h.desktop.agentDisplayRepositionCount == 1)
+
+    h.wm.displaysChanged(afterWake: true)
+    h.wait(0.5)
+    #expect(h.desktop.agentDisplayRepositionCount == 2)
+
+    h.wm.displaysChanged()
+    h.wait(0.5)
+    #expect(h.desktop.agentDisplayRepositionCount == 2)
+    h.expectSound()
+}
+
+@Test func stopUnhidesBeforeEvacuationAndSkipsAxWritesWhenUntrusted() throws {
+    let h = Harness(config: plain)
+    h.desktop.capabilities = noSpaceCapabilities
+    h.desktop.supportsAgentDisplay = true
+    let editor = h.desktop.launch("Editor")
+    let _ = h.desktop.open(editor, "doc")
+    h.start()
+
+    h.show("2")
+    let _ = h.desktop.open(h.desktop.launch("Ghostty"), "t")
+    h.wait(0.5)
+    #expect(h.wm.ringHiddenPIDs.contains(editor))
+
+    let pid = Int32(try #require(h.reply(to: "agent launch Calculator")[0]["pid"] as? Int))
+    let w = h.desktop.open(pid, "calc", inBackground: true)
+    h.wait(0.5)
+
+    h.desktop.clearLog()
+    h.wm.stop()
+    let unhideIndex = try #require(h.desktop.log.firstIndex(of: "unhide app \(editor)"))
+    let frameIndex = try #require(h.desktop.log.firstIndex(where: { $0.hasPrefix("frame \(w) ") }))
+    let releaseIndex = try #require(h.desktop.log.firstIndex(of: "release agent display"))
+    #expect(unhideIndex < frameIndex)
+    #expect(frameIndex < releaseIndex)
+
+    let untrusted = Harness(config: plain)
+    untrusted.desktop.supportsAgentDisplay = true
+    let _ = untrusted.desktop.open(untrusted.desktop.launch("Ghostty"), "t")
+    untrusted.start()
+    let untrustedPID = Int32(try #require(untrusted.reply(to: "agent launch Calculator")[0]["pid"] as? Int))
+    let uw = untrusted.desktop.open(untrustedPID, "calc", inBackground: true)
+    untrusted.wait(0.5)
+    untrusted.desktop.setHung(untrustedPID, true)
+    untrusted.desktop.accessibility.isTrusted = false
+    untrusted.desktop.clearLog()
+    let beforeStop = untrusted.scheduler.now
+    untrusted.wm.stop()
+    #expect(untrusted.scheduler.now == beforeStop)
+    #expect(!untrusted.desktop.log.contains(where: { $0.hasPrefix("frame \(uw) ") }))
+    #expect(untrusted.desktop.space(of: uw) == untrusted.home())
+    #expect(untrusted.desktop.agentDisplay == nil)
+}
+
+@Test func agentSlotDoneTerminatesOnlySlotLaunchedPIDsUnborrowsSlotAndStopsSlotRecording() throws {
+    let h = Harness(config: plain)
+    let zen = h.desktop.launch("Zen")
+    let zA = h.desktop.open(zen, "zen-a")
+    let zB = h.desktop.open(zen, "zen-b")
+    let terminal = h.desktop.launch("Ghostty")
+    let t = h.desktop.open(terminal, "t")
+    h.start()
+    h.desktop.click(t)
+    h.wait(0.5)
+
+    let pidA = Int32(try #require(h.reply(to: "agent @a launch Calculator")[0]["pid"] as? Int))
+    let wA = h.desktop.open(pidA, "calc-a", inBackground: true)
+    let pidB = Int32(try #require(h.reply(to: "agent @b launch Notes")[0]["pid"] as? Int))
+    let wB = h.desktop.open(pidB, "notes-b", inBackground: true)
+    h.wait(0.5)
+
+    #expect(h.run("[id=\(zA)] agent @a borrow"))
+    #expect(h.run("[id=\(zB)] agent @b borrow"))
+    #expect(h.run("[id=\(wA)] agent record /tmp/a.mov"))
+    #expect(h.run("[id=\(zA)] agent record /tmp/za.mov"))
+    #expect(h.run("[id=\(wB)] agent record /tmp/b.mov"))
+    #expect(h.run("[id=\(zB)] agent record /tmp/zb.mov"))
+
+    var clickReplyA: [[String: Any]]?
+    h.engine.run("[id=\(wA)] agent click 240 180") { clickReplyA = $0 }
+    h.settle()
+    h.wait(0.05)
+    #expect(clickReplyA == nil)
+
+    let postedBeforeDone = h.desktop.posted.count
+    #expect(h.run("agent @a done"))
+    h.wait(0.2)
+
+    #expect(clickReplyA?.first?["success"] as? Bool == false)
+    #expect(h.desktop.terminatedPIDs == [pidA])
+    #expect(h.desktop.apps[pidA] == nil)
+    #expect(h.desktop.apps[pidB] != nil)
+    #expect(h.desktop.apps[zen] != nil)
+    #expect(h.wm.agents.keys.sorted() == [pidB])
+    #expect(h.wm.borrowedWindows[zA] == nil)
+    #expect(h.wm.borrowedWindows[zB] == BorrowedWindow(pid: zen, slot: "b"))
+    #expect(h.desktop.recording[wA] == nil)
+    #expect(h.desktop.recording[zA] == nil)
+    #expect(h.desktop.recording[wB] == "/tmp/b.mov")
+    #expect(h.desktop.recording[zB] == "/tmp/zb.mov")
+    #expect(!h.desktop.posted.dropFirst(postedBeforeDone).contains { $0.window == zA && $0.input == .active(false) })
+    #expect(!h.run("[id=\(zA)] agent type nope"))
+    #expect(h.run("[id=\(wB)] agent type still-b"))
+    #expect(h.run("[id=\(zB)] agent type still-zb"))
+    #expect(h.run("agent @a done"))
+    #expect(h.tree.focusedWorkspace?.name == "1")
+    #expect(h.tree.focused === h.con(t))
+    #expect(h.desktop.keyWindow == t)
+    h.expectSound()
+}
+
+@Test func agentDoneAndAllDoneTargetDefaultAndAllSlotsIdempotently() throws {
+    let h = Harness(config: plain)
+    let zen = h.desktop.launch("Zen")
+    let zDefault = h.desktop.open(zen, "zen-default")
+    let editor = h.desktop.launch("Editor")
+    let zB = h.desktop.open(editor, "ed-b")
+    let terminal = h.desktop.launch("Ghostty")
+    let t = h.desktop.open(terminal, "t")
+    h.start()
+    h.desktop.click(t)
+    h.wait(0.5)
+
+    let pidDefault = Int32(try #require(h.reply(to: "agent launch Calculator")[0]["pid"] as? Int))
+    let _ = h.desktop.open(pidDefault, "calc", inBackground: true)
+    let pidB = Int32(try #require(h.reply(to: "agent @b launch Notes")[0]["pid"] as? Int))
+    let _ = h.desktop.open(pidB, "notes", inBackground: true)
+    h.wait(0.5)
+
+    #expect(h.run("[id=\(zDefault)] agent borrow"))
+    #expect(h.run("[id=\(zB)] agent @b borrow"))
+    #expect(h.run("[id=\(t)] agent @front borrow"))
+
+    let beforeDefault = h.desktop.posted.count
+    #expect(h.run("agent done"))
+    h.wait(0.2)
+    #expect(h.desktop.terminatedPIDs == [pidDefault])
+    #expect(h.desktop.apps[pidDefault] == nil)
+    #expect(h.desktop.apps[zen] != nil)
+    #expect(h.desktop.apps[pidB] != nil)
+    #expect(h.wm.borrowedWindows[zDefault] == nil)
+    #expect(h.wm.borrowedWindows[zB]?.slot == "b")
+    #expect(h.desktop.posted.dropFirst(beforeDefault).contains { $0.window == zDefault && $0.input == .active(false) })
+
+    let beforeAll = h.desktop.posted.count
+    #expect(h.run("agent all done"))
+    h.wait(0.2)
+    #expect(h.desktop.terminatedPIDs == [pidDefault, pidB])
+    #expect(h.desktop.apps[pidB] == nil)
+    #expect(h.desktop.apps[editor] != nil)
+    #expect(h.desktop.apps[terminal] != nil)
+    #expect(h.wm.agents.isEmpty)
+    #expect(h.wm.borrowedWindows.isEmpty)
+    #expect(h.desktop.posted.dropFirst(beforeAll).contains { $0.window == zB && $0.input == .active(false) })
+    #expect(!h.desktop.posted.dropFirst(beforeAll).contains { $0.window == t && $0.input == .active(false) })
+
+    #expect(h.run("agent done"))
+    #expect(h.run("agent @missing done"))
+    #expect(h.run("agent all done"))
+    #expect(h.tree.focusedWorkspace?.name == "1")
+    #expect(h.tree.focused === h.con(t))
+    #expect(h.desktop.keyWindow == t)
+    h.expectSound()
+}
+
+@Test func virtualDisplayAutoTeardownWaitsGracePeriodAndCancelsOnNewSessionWithoutFlapping() throws {
+    let h = Harness(config: plain)
+    h.desktop.supportsAgentDisplay = true
+    let zen = h.desktop.launch("Zen")
+    let z = h.desktop.open(zen, "tab")
+    let terminal = h.desktop.launch("Ghostty")
+    let t = h.desktop.open(terminal, "t")
+    h.start()
+    h.desktop.click(t)
+    h.wait(0.5)
+
+    let pidA = Int32(try #require(h.reply(to: "agent @a launch Calculator")[0]["pid"] as? Int))
+    let _ = h.desktop.open(pidA, "calc", inBackground: true)
+    h.wait(0.5)
+    #expect(h.desktop.agentDisplayCreateCount == 1)
+    #expect(h.input.allowedPointerRects == [h.desktop.displays[0].frame])
+
+    #expect(h.run("agent @a done"))
+    h.wait(1.0)
+    #expect(h.desktop.agentDisplay != nil)
+    #expect(h.desktop.agentDisplayReleaseCount == 0)
+
+    let pidB = Int32(try #require(h.reply(to: "agent @b launch Notes")[0]["pid"] as? Int))
+    let _ = h.desktop.open(pidB, "notes", inBackground: true)
+    h.wait(2.0)
+    #expect(h.desktop.agentDisplay != nil)
+    #expect(h.desktop.agentDisplayCreateCount == 1)
+    #expect(h.desktop.agentDisplayReleaseCount == 0)
+    #expect(h.input.allowedPointerRects == [h.desktop.displays[0].frame])
+
+    #expect(h.run("agent @b done"))
+    h.wait(1.0)
+    #expect(h.desktop.agentDisplay != nil)
+    #expect(h.desktop.agentDisplayReleaseCount == 0)
+    h.wait(0.6)
+    #expect(h.desktop.agentDisplay == nil)
+    #expect(h.desktop.agentDisplayReleaseCount == 1)
+    #expect(h.input.allowedPointerRects.isEmpty)
+
+    #expect(h.run("[id=\(z)] move container to workspace 2"))
+    #expect(h.run("[id=\(z)] agent borrow"))
+    h.wait(0.5)
+    #expect(h.desktop.agentDisplay != nil)
+    #expect(h.desktop.agentDisplayCreateCount == 2)
+    #expect(h.run("agent release"))
+    h.wait(1.0)
+    #expect(h.desktop.agentDisplay != nil)
+    h.wait(0.6)
+    #expect(h.desktop.agentDisplay == nil)
+    #expect(h.desktop.agentDisplayReleaseCount == 2)
+    #expect(h.input.allowedPointerRects.isEmpty)
+    h.expectSound()
+}
+
+@Test func virtualDisplayAutoTeardownTriggersWhenLaunchedAgentQuitsOnItsOwn() throws {
+    let h = Harness(config: plain)
+    h.desktop.supportsAgentDisplay = true
+    let _ = h.desktop.open(h.desktop.launch("Ghostty"), "t")
+    h.start()
+
+    let pid = Int32(try #require(h.reply(to: "agent launch Calculator")[0]["pid"] as? Int))
+    let _ = h.desktop.open(pid, "calc", inBackground: true)
+    h.wait(0.5)
+    #expect(h.desktop.agentDisplay != nil)
+    #expect(h.input.allowedPointerRects == [h.desktop.displays[0].frame])
+
+    h.desktop.quit(pid)
+    h.wait(0.5)
+    #expect(h.wm.agents.isEmpty)
+    #expect(h.desktop.agentDisplay != nil)
+    #expect(h.desktop.agentDisplayReleaseCount == 0)
+
+    h.wait(1.2)
+    #expect(h.desktop.agentDisplay == nil)
+    #expect(h.desktop.agentDisplayReleaseCount == 1)
+    #expect(h.input.allowedPointerRects.isEmpty)
+    h.expectSound()
+}
+
+@Test func virtualDisplayAutoTeardownDefersUntilReleasedWindowClearsVirtualDisplay() throws {
+    let h = Harness(config: plain)
+    h.desktop.capabilities = noSpaceCapabilities
+    h.desktop.supportsAgentDisplay = true
+    let zen = h.desktop.launch("Zen")
+    let borrowed = h.desktop.open(zen, "docs")
+    h.start()
+
+    h.show("2")
+    let _ = h.desktop.open(h.desktop.launch("Ghostty"), "t")
+    h.wait(1.0)
+
+    #expect(h.run("[id=\(borrowed)] agent @demo borrow"))
+    h.wait(0.5)
+    let ad = try #require(h.desktop.agentDisplay)
+    #expect(ad.frame.contains(h.desktop.frame(of: borrowed)))
+
+    h.desktop.accessibility.answerDelay = 2.0
+    #expect(h.run("agent @demo release"))
+    h.wait(1.6)
+    #expect(h.desktop.agentDisplay != nil)
+    #expect(h.desktop.agentDisplayReleaseCount == 0)
+
+    h.wait(2.0)
+    #expect(h.desktop.agentDisplay == nil)
+    #expect(h.desktop.agentDisplayReleaseCount == 1)
+    #expect(h.input.allowedPointerRects.isEmpty)
+    #expect(!ad.frame.intersects(h.desktop.frame(of: borrowed)))
+    h.expectSound()
+}
+
+@Test func virtualDisplayAutoTeardownDefersWhileStubbornAppOrRecordingRemains() throws {
+    let h = Harness(config: plain)
+    h.desktop.supportsAgentDisplay = true
+    let t = h.desktop.open(h.desktop.launch("Ghostty"), "t")
+    h.start()
+
+    let pid = Int32(try #require(h.reply(to: "agent launch Calculator")[0]["pid"] as? Int))
+    let w = h.desktop.open(pid, "calc", inBackground: true)
+    h.wait(0.5)
+    let ad = try #require(h.desktop.agentDisplay)
+    #expect(h.desktop.space(of: w) == ad.spaceID)
+
+    h.desktop.refusesTerminatePIDs.insert(pid)
+    h.desktop.refusesSigtermPIDs.insert(pid)
+    var doneReply: [[String: Any]]?
+    h.engine.run("agent done") { doneReply = $0 }
+    h.wait(1.2)
+    #expect(doneReply?[0]["success"] as? Bool == false)
+    #expect((doneReply?[0]["error"] as? String)?.contains("\(pid)") == true)
+    #expect(h.desktop.terminatedPIDs == [pid])
+    #expect(h.desktop.signaledTermPIDs == [pid])
+    #expect(h.wm.agents[pid] != nil)
+    #expect(h.desktop.assigned[pid] == nil)
+    h.wait(2.0)
+    #expect(h.desktop.agentDisplay != nil)
+    #expect(h.desktop.agentDisplayReleaseCount == 0)
+
+    h.desktop.quit(pid)
+    h.wait(2.0)
+    #expect(h.wm.agents.isEmpty)
+    #expect(h.desktop.agentDisplay == nil)
+    #expect(h.desktop.agentDisplayReleaseCount == 1)
+    #expect(h.input.allowedPointerRects.isEmpty)
+
+    let pid2 = Int32(try #require(h.reply(to: "agent launch Notes")[0]["pid"] as? Int))
+    let _ = h.desktop.open(pid2, "notes", inBackground: true)
+    h.wait(0.5)
+    #expect(h.run("[id=\(t)] agent record /tmp/user.mov"))
+    #expect(h.run("agent done"))
+    h.wait(1.6)
+    #expect(h.desktop.agentDisplay != nil)
+    #expect(h.desktop.agentDisplayReleaseCount == 1)
+
+    #expect(h.run("[id=\(t)] agent record stop"))
+    h.wait(1.7)
+    #expect(h.desktop.agentDisplay == nil)
+    #expect(h.desktop.agentDisplayReleaseCount == 2)
+    #expect(h.input.allowedPointerRects.isEmpty)
+    h.expectSound()
+}
+
+@Test func doneCancelsStartingRecordingWaitsForStopCompletionAndPropagatesErrors() throws {
+    let h = Harness(config: plain)
+    h.desktop.supportsAgentDisplay = true
+    let _ = h.desktop.open(h.desktop.launch("Ghostty"), "t")
+    h.start()
+
+    let pid = Int32(try #require(h.reply(to: "agent @a launch Calculator")[0]["pid"] as? Int))
+    let w = h.desktop.open(pid, "calc", inBackground: true)
+    h.wait(0.5)
+
+    h.desktop.recordingStartDelay = 0.5
+    h.desktop.recordingStopDelay = 0.3
+    var recordReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent record /tmp/starting.mov") { recordReply = $0 }
+    h.wait(0.1)
+    #expect(recordReply == nil)
+    #expect(h.desktop.startingRecordings[w] == "/tmp/starting.mov")
+    #expect(h.desktop.server.isRecording(w))
+    #expect(h.desktop.server.hasActiveRecordings)
+
+    var doneReply: [[String: Any]]?
+    h.engine.run("agent @a done") { doneReply = $0 }
+    h.settle()
+    #expect(doneReply == nil)
+
+    let rejectedWhileClosing = h.reply(to: "[id=\(w)] agent click 10 10")
+    #expect(rejectedWhileClosing[0]["success"] as? Bool == false)
+    #expect((rejectedWhileClosing[0]["error"] as? String)?.contains("closing") == true)
+    let rejectedLaunch = h.reply(to: "agent @a launch Notes")
+    #expect(rejectedLaunch[0]["success"] as? Bool == false)
+    #expect((rejectedLaunch[0]["error"] as? String)?.contains("agent done") == true)
+
+    h.wait(0.15)
+    #expect(doneReply == nil)
+
+    h.wait(0.2)
+    #expect(doneReply?[0]["success"] as? Bool == true)
+    #expect(recordReply?[0]["success"] as? Bool == false)
+    #expect(h.desktop.recording.isEmpty)
+    #expect(h.desktop.startingRecordings.isEmpty)
+    #expect(!h.desktop.server.hasActiveRecordings)
+    #expect(h.desktop.apps[pid] == nil)
+
+    h.wait(1.6)
+    #expect(h.desktop.agentDisplay == nil)
+
+    let pid2 = Int32(try #require(h.reply(to: "agent @b launch Notes")[0]["pid"] as? Int))
+    let w2 = h.desktop.open(pid2, "notes", inBackground: true)
+    h.wait(0.5)
+    h.desktop.recordingStartDelay = 0.5
+    h.desktop.recordingStopDelay = 0.25
+    h.desktop.recordingStopErrors[w2] = "disk full"
+
+    var recordReply2: [[String: Any]]?
+    h.engine.run("[id=\(w2)] agent record /tmp/fail.mov") { recordReply2 = $0 }
+    h.wait(0.1)
+
+    var doneReply2: [[String: Any]]?
+    h.engine.run("agent @b done") { doneReply2 = $0 }
+    h.wait(0.1)
+    #expect(doneReply2 == nil)
+    h.wait(0.2)
+    #expect(doneReply2?[0]["success"] as? Bool == false)
+    #expect((doneReply2?[0]["error"] as? String)?.contains("disk full") == true)
+    #expect(recordReply2?[0]["success"] as? Bool == false)
+    #expect(h.desktop.recording.isEmpty)
+    #expect(h.desktop.startingRecordings.isEmpty)
+    #expect(h.desktop.apps[pid2] == nil)
+    h.expectSound()
+}
+
+@Test func doneDropsQueuedRecordingBarrierBehindActiveCommand() throws {
+    let h = Harness(config: plain)
+    let _ = h.desktop.open(h.desktop.launch("Ghostty"), "t")
+    h.start()
+
+    let pid = Int32(try #require(h.reply(to: "agent @a launch Calculator")[0]["pid"] as? Int))
+    let w = h.desktop.open(pid, "calc", inBackground: true)
+    h.wait(0.5)
+
+    var chainReply: [[String: Any]]?
+    h.engine.run("[id=\(w)] agent shot /tmp/first.png; [id=\(w)] agent record /tmp/queued.mov") {
+        chainReply = $0
+    }
+    h.wait(0.02)
+    #expect(chainReply == nil)
+    #expect(h.desktop.recording.isEmpty)
+    #expect(h.desktop.startingRecordings.isEmpty)
+
+    #expect(h.run("agent @a done"))
+    h.wait(0.5)
+    #expect(chainReply?[1]["success"] as? Bool == false)
+    #expect((chainReply?[1]["error"] as? String)?.contains("agent done") == true)
+    #expect(h.desktop.recording.isEmpty)
+    #expect(h.desktop.startingRecordings.isEmpty)
+    #expect(!h.desktop.server.hasActiveRecordings)
+    h.expectSound()
+}
+
+@Test func doneCancelsQueuedClicksOnSecondWindowOfSameAppAtomicallyWithoutTouchingOtherSlot() throws {
+    let h = Harness(config: plain)
+    let zen = h.desktop.launch("Zen")
+    let wA = h.desktop.open(zen, "win-a")
+    let wB = h.desktop.open(zen, "win-b")
+    let wC = h.desktop.open(zen, "win-c")
+    let t = h.desktop.open(h.desktop.launch("Ghostty"), "t")
+    h.start()
+    h.desktop.click(t)
+    h.wait(0.5)
+
+    #expect(h.run("[id=\(wA)] agent @a borrow"))
+    #expect(h.run("[id=\(wB)] agent @a borrow"))
+    #expect(h.run("[id=\(wC)] agent @b borrow"))
+    #expect(h.run("[id=\(wA)] agent record /tmp/wa.mov"))
+
+    var replyA: [[String: Any]]?
+    var replyB: [[String: Any]]?
+    var replyC: [[String: Any]]?
+    h.engine.run("[id=\(wA)] agent click 200 160") { replyA = $0 }
+    h.engine.run("[id=\(wB)] agent click 120 80") { replyB = $0 }
+    h.engine.run("[id=\(wC)] agent click 50 50") { replyC = $0 }
+    h.wait(0.05)
+    #expect(replyA == nil)
+    #expect(replyB == nil)
+    #expect(replyC == nil)
+
+    let beforeDone = h.desktop.posted.count
+    #expect(h.run("agent @a done"))
+    h.wait(0.4)
+
+    let postedAfterDone = Array(h.desktop.posted.dropFirst(beforeDone))
+    #expect(replyA?[0]["success"] as? Bool == false)
+    #expect(replyB?[0]["success"] as? Bool == false)
+    #expect(replyC?[0]["success"] as? Bool == true)
+    #expect(!postedAfterDone.contains { $0.window == wB })
+    #expect(postedAfterDone.contains { $0.window == wC && $0.input == .click(CGPoint(x: 50, y: 50), right: false, count: 1) })
+    h.expectSound()
+}
+
+@Test func doneCancelsInFlightAgentLaunchAndHandoverWithoutTerminatingPreExistingApp() throws {
+    let h = Harness(config: plain)
+    let zen = h.desktop.launch("Zen")
+    let _ = h.desktop.open(zen, "user-zen")
+    let _ = h.desktop.open(h.desktop.launch("Ghostty"), "t")
+    h.start()
+
+    var pendingFinish: ((Int32?, String?) -> Void)?
+    h.engine.launch = { _, _, done in pendingFinish = done }
+
+    var launchReply: [[String: Any]]?
+    h.engine.run("agent @a launch Calculator") { launchReply = $0 }
+    h.settle()
+    #expect(launchReply == nil)
+
+    #expect(h.run("agent @a done"))
+    let latePID = h.desktop.launch("Calculator")
+    pendingFinish?(latePID, nil)
+    h.wait(0.2)
+
+    #expect(launchReply?[0]["success"] as? Bool == false)
+    #expect(launchReply?[0]["error"] as? String == "agent launch was cancelled by agent done")
+    #expect(h.wm.agents[latePID] == nil)
+    #expect(h.desktop.terminatedPIDs.contains(latePID))
+    #expect(h.desktop.apps[latePID] == nil)
+
+    pendingFinish = nil
+    var preExistingCancelReply: [[String: Any]]?
+    h.engine.run("agent @a launch Zen") { preExistingCancelReply = $0 }
+    h.settle()
+    #expect(h.run("agent @a done"))
+    pendingFinish?(zen, nil)
+    h.wait(0.2)
+
+    #expect(preExistingCancelReply?[0]["success"] as? Bool == false)
+    #expect(preExistingCancelReply?[0]["error"] as? String == "agent launch was cancelled by agent done")
+    #expect(h.wm.agents[zen] == nil)
+    #expect(!h.desktop.terminatedPIDs.contains(zen))
+    #expect(h.desktop.apps[zen] != nil)
+
+    h.engine.launch = { _, _, done in done(zen, nil) }
+    let directExistingReply = h.reply(to: "agent @a launch Zen")
+    #expect(directExistingReply[0]["success"] as? Bool == false)
+    #expect((directExistingReply[0]["error"] as? String)?.contains("already running") == true)
+    #expect(h.wm.agents[zen] == nil)
+    #expect(h.desktop.apps[zen] != nil)
+
+    var handoverPID: Int32 = 0
+    h.engine.launch = { [unowned h] _, _, done in
+        handoverPID = h.desktop.launch("Zen")
+        done(handoverPID, nil)
+    }
+    var handoverLaunchReply: [[String: Any]]?
+    h.engine.run("agent @b launch Zen") { handoverLaunchReply = $0 }
+    h.wait(0.5)
+    #expect(handoverLaunchReply == nil)
+    #expect(h.wm.agents[handoverPID]?.slot == "b")
+
+    #expect(h.run("agent @b done"))
+    h.wait(2.5)
+    #expect(handoverLaunchReply?[0]["success"] as? Bool == false)
+    #expect(handoverLaunchReply?[0]["error"] as? String == "agent launch was cancelled by agent done")
+    #expect(h.wm.agents[handoverPID] == nil)
+    #expect(h.desktop.apps[handoverPID] == nil)
+    h.expectSound()
+}
+
+@Test func doneEscalatesToSigtermForStubbornLaunchedAppWhileKillClientStaysPolite() throws {
+    let h = Harness(config: plain)
+    let editor = h.desktop.launch("Editor")
+    let editorWindow = h.desktop.open(editor, "doc")
+    let _ = h.desktop.open(h.desktop.launch("Ghostty"), "t")
+    h.start()
+
+    h.desktop.refusesTerminatePIDs.insert(editor)
+    #expect(h.run("[id=\(editorWindow)] kill client"))
+    h.wait(1.2)
+    #expect(h.desktop.terminatedPIDs == [editor])
+    #expect(h.desktop.signaledTermPIDs.isEmpty)
+    #expect(h.desktop.apps[editor] != nil)
+
+    let pidSigterm = Int32(try #require(h.reply(to: "agent @a launch Calculator")[0]["pid"] as? Int))
+    let _ = h.desktop.open(pidSigterm, "calc", inBackground: true)
+    h.wait(0.5)
+    h.desktop.refusesTerminatePIDs.insert(pidSigterm)
+
+    var replySigterm: [[String: Any]]?
+    h.engine.run("agent @a done") { replySigterm = $0 }
+    h.wait(0.4)
+    #expect(replySigterm == nil)
+    #expect(h.desktop.terminatedPIDs.contains(pidSigterm))
+    #expect(!h.desktop.signaledTermPIDs.contains(pidSigterm))
+
+    h.wait(0.4)
+    #expect(replySigterm?[0]["success"] as? Bool == true)
+    #expect(h.desktop.signaledTermPIDs == [pidSigterm])
+    #expect(h.desktop.apps[pidSigterm] == nil)
+    #expect(h.wm.agents[pidSigterm] == nil)
+
+    let pidStubborn = Int32(try #require(h.reply(to: "agent @b launch Notes")[0]["pid"] as? Int))
+    let _ = h.desktop.open(pidStubborn, "notes", inBackground: true)
+    h.wait(0.5)
+    h.desktop.refusesTerminatePIDs.insert(pidStubborn)
+    h.desktop.refusesSigtermPIDs.insert(pidStubborn)
+
+    var replyStubborn: [[String: Any]]?
+    h.engine.run("agent @b done") { replyStubborn = $0 }
+    h.wait(0.8)
+    #expect(replyStubborn == nil)
+    h.wait(0.4)
+    #expect(replyStubborn?[0]["success"] as? Bool == false)
+    #expect((replyStubborn?[0]["error"] as? String)?.contains("\(pidStubborn)") == true)
+    #expect(h.wm.agents[pidStubborn] != nil)
+    #expect(h.desktop.apps[pidStubborn] != nil)
+    h.expectSound()
+}
+
+@Test func closedButKeptWindowInSpacesModeDoesNotHoldVirtualDisplayAndHeartbeatTearsDownLate() throws {
+    let h = Harness(config: plain)
+    h.desktop.supportsAgentDisplay = true
+    let zen = h.desktop.launch("Zen")
+    let ghost = h.desktop.open(zen, "ghost")
+    let _ = h.desktop.open(h.desktop.launch("Ghostty"), "t")
+    h.start()
+
+    let pid = Int32(try #require(h.reply(to: "agent launch Calculator")[0]["pid"] as? Int))
+    let _ = h.desktop.open(pid, "calc", inBackground: true)
+    h.wait(0.5)
+    let ad = try #require(h.desktop.agentDisplay)
+
+    h.desktop.setWindowSpace(ghost, ad.spaceID)
+    h.desktop.orderOut(ghost)
+    h.wait(0.5)
+    #expect(h.wm.records[ghost]?.stage == .dormant)
+    #expect(h.desktop.space(of: ghost) == ad.spaceID)
+
+    #expect(h.run("agent done"))
+    h.wait(1.7)
+    #expect(h.desktop.agentDisplay == nil)
+    #expect(h.desktop.agentDisplayReleaseCount == 1)
+
+    let pid2 = Int32(try #require(h.reply(to: "agent launch Notes")[0]["pid"] as? Int))
+    let _ = h.desktop.open(pid2, "notes", inBackground: true)
+    h.wait(0.5)
+    let ad2 = try #require(h.desktop.agentDisplay)
+    let popup = h.desktop.open(zen, "popup", frame: CGRect(x: ad2.frame.minX + 40, y: ad2.frame.minY + 40, width: 200, height: 120), inBackground: true) {
+        $0.level = 101
+        $0.isDocument = false
+        $0.canBecomeKey = false
+        $0.space = ad2.spaceID
+    }
+    h.wait(0.5)
+    #expect(h.run("agent done"))
+
+    h.wait(12.0)
+    #expect(h.desktop.agentDisplay != nil)
+    #expect(h.desktop.agentDisplayReleaseCount == 1)
+
+    h.desktop.setWindowOrderedIn(popup, false)
+    h.wait(7.0)
+    #expect(h.desktop.agentDisplay == nil)
+    #expect(h.desktop.agentDisplayReleaseCount == 2)
+    #expect(h.input.allowedPointerRects.isEmpty)
+    h.expectSound()
+}
