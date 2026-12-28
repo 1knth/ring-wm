@@ -138,6 +138,8 @@ In addition to standard i3 directives (`bindsym`, `bindcode`, `mode`, `gaps`, `d
 ```conf
 # Scope numbered workspaces per monitor (`output`) or share them globally (`global`, i3 default).
 # In `output` scope, Monitor 1 uses `1`..`10`, Monitor 2 uses `2:1`..`2:10`, Monitor 3 uses `3:1`..`3:10`, etc.
+# When a monitor is unplugged, its windows join the same-numbered workspace on Monitor 1 (`2:3` joins `3`)
+# and stay there when it is plugged back in.
 # Output commands (`focus output`, `move container to output`, `move workspace to output`) also accept
 # 1-based monitor indices ordered primary first, then left-to-right, then top-to-bottom.
 workspace_scope output

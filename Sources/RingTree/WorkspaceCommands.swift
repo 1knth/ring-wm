@@ -397,8 +397,22 @@ public extension Tree {
         if let taken = existingWorkspace(named: new), taken !== workspace {
             throw TreeError("New workspace \"\(new)\" already exists")
         }
-        workspace.name = new
-        workspace.num = effectiveWorkspaceNumber(ofName: new)
+        setName(of: workspace, to: new)
+
+        let previouslyFocused = focused
+        let assignmentNumber = (settings.workspaceScope == .output && Self.hasMonitorPrefix(workspace.name)) ? -1 : workspace.num
+        if let assigned = assignedOutput(forWorkspace: workspace.name, number: assignmentNumber), assigned !== workspace.parent {
+            moveWorkspace(workspace, toOutput: assigned)
+        }
+        if focused !== previouslyFocused, previouslyFocused.parent != nil, previouslyFocused.kind != .root {
+            focus(previouslyFocused.kind == .workspace ? previouslyFocused.descendFocused() : previouslyFocused)
+        }
+        if previousWorkspaceName == oldName { previousWorkspaceName = new }
+    }
+
+    internal func setName(of workspace: Con, to name: String) {
+        workspace.name = name
+        workspace.num = effectiveWorkspaceNumber(ofName: name)
 
         // Back to its sorted place among the output's workspaces. What the output shows does not change: the
         // focus order is left alone.
@@ -413,16 +427,6 @@ public extension Tree {
             }
         }
         events.append(.workspace(.rename, current: workspace, old: nil))
-
-        let previouslyFocused = focused
-        let assignmentNumber = (settings.workspaceScope == .output && Self.hasMonitorPrefix(workspace.name)) ? -1 : workspace.num
-        if let assigned = assignedOutput(forWorkspace: workspace.name, number: assignmentNumber), assigned !== workspace.parent {
-            moveWorkspace(workspace, toOutput: assigned)
-        }
-        if focused !== previouslyFocused, previouslyFocused.parent != nil, previouslyFocused.kind != .root {
-            focus(previouslyFocused.kind == .workspace ? previouslyFocused.descendFocused() : previouslyFocused)
-        }
-        if previousWorkspaceName == oldName { previousWorkspaceName = new }
     }
 
     // MARK: Outputs

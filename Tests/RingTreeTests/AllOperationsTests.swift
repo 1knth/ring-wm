@@ -16,7 +16,7 @@ private func randomStep(_ tree: Tree, _ step: Int, _ titles: inout Int, _ genera
     let containers = tree.allCons.filter { ($0.kind == .con || $0.kind == .workspace) && $0.workspace?.isInternal == false }
     func window() -> Con? { windows.randomElement(using: &generator) }
     func direction() -> Direction { Direction.allCases.randomElement(using: &generator)! }
-    func name() -> String { ["1", "2", "3", "4", "5: mail", "web"].randomElement(using: &generator)! }
+    func name() -> String { ["1", "2", "3", "4", "5: mail", "2:3", "web"].randomElement(using: &generator)! }
     func outputSelector() -> OutputSelector {
         [.direction(direction()), .next, .prev, .primary, .nonprimary, .current].randomElement(using: &generator)!
     }
@@ -138,6 +138,13 @@ private func randomStep(_ tree: Tree, _ step: Int, _ titles: inout Int, _ genera
         try? tree.scratchpadShow(Bool.random(using: &generator) ? nil : anywhere.randomElement(using: &generator))
     case 34:
         if let con = window() { tree.setSticky(con, [.enable, .disable, .toggle].randomElement(using: &generator)!) }
+    case 35 where Bool.random(using: &generator):
+        let primary = tree.outputs.randomElement(using: &generator)!
+        for output in tree.outputs {
+            var info = output.output!
+            info.isPrimary = output === primary
+            tree.updateOutput(output, info)
+        }
     case 35:
         if tree.outputs.count < 3 {
             let count = tree.outputs.count
@@ -175,6 +182,8 @@ func everyOperationKeepsTheTreeSound(seed: Int) {
     settings.workspaceAutoBackAndForth = seed % 2 == 0
     settings.focusWrapping = [.yes, .no, .force, .workspace][seed % 4]
     settings.workspaceLayout = [.default, .tabbed, .stacked, .accordion][seed % 4]
+    settings.workspaceScope = seed % 3 == 0 ? .global : .output
+    if seed % 5 == 0 { settings.workspaceAssignments = [TreeSettings.WorkspaceAssignment(workspace: "2", outputs: ["O"])] }
     let tree = oneOutput(settings)
     parkedWindows = []
     var titles = 0
@@ -187,7 +196,8 @@ func everyOperationKeepsTheTreeSound(seed: Int) {
             return
         }
         trace.append(tree.dump())
-        let problems = tree.validate()
+        let names = tree.workspaces.map(\.name)
+        let problems = tree.validate() + (Set(names).count == names.count ? [] : ["two workspaces share a name: \(names)"])
         if !problems.isEmpty {
             Issue.record("seed \(seed) step \(step) operation \(lastOperation): \(problems.joined(separator: "; "))\nafter:  \(trace.last!.prefix(600))\nbefore: \(trace.dropLast().last?.prefix(600) ?? "")")
             return

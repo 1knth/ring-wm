@@ -86,9 +86,17 @@ public extension Tree {
         return byNumber
     }
 
+    internal func assignedOutput(forScopedName name: String) -> Con? {
+        assignedOutput(forWorkspace: name, number: Self.hasMonitorPrefix(name) ? -1 : Self.workspaceNumber(ofName: name))
+    }
+
     @discardableResult
     func workspace(named name: String, on output: Con? = nil) -> Con? {
         if let existing = existingWorkspace(named: name) { return existing }
+        if settings.workspaceScope == .output, let parts = Self.monitorPrefixParts(name),
+           ownerOutput(forPrefixedName: name) == nil, assignedOutput(forScopedName: name) == nil {
+            return workspace(named: String(parts.remainder))
+        }
         guard !Self.isInternalWorkspaceName(name) else { return nil }
         let number = effectiveWorkspaceNumber(ofName: name)
         let prefixed = settings.workspaceScope == .output && Self.hasMonitorPrefix(name)
@@ -181,23 +189,25 @@ public extension Tree {
         }
     }
 
+    internal func unusedScopedWorkspaceName(on output: Con) -> String {
+        var number = 1
+        while true {
+            let candidate = scopedWorkspaceName(number: number, on: output)
+            let assigned = assignedOutput(forScopedName: candidate)
+            if existingWorkspace(named: candidate) == nil, assigned == nil || assigned === output {
+                return candidate
+            }
+            number += 1
+        }
+    }
+
     /// Gives an output a workspace when it has none: the first name the config's bindings use that is free and
     /// not assigned elsewhere, else the lowest free number. i3's `create_workspace_on_output`.
     @discardableResult
     func createWorkspace(on output: Con) -> Con {
         var name: String?
         if settings.workspaceScope == .output {
-            var number = 1
-            while true {
-                let candidate = scopedWorkspaceName(number: number, on: output)
-                let assignmentNumber = Self.hasMonitorPrefix(candidate) ? -1 : number
-                let assigned = assignedOutput(forWorkspace: candidate, number: assignmentNumber)
-                if existingWorkspace(named: candidate) == nil, assigned == nil || assigned === output {
-                    name = candidate
-                    break
-                }
-                number += 1
-            }
+            name = unusedScopedWorkspaceName(on: output)
         } else {
             for candidate in settings.bindingWorkspaceNames {
                 guard existingWorkspace(named: candidate) == nil else { continue }

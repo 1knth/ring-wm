@@ -4,6 +4,12 @@ All notable changes to `ring` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.5.1] - 2026-12-28
+
+### Fixed
+
+- Windows no longer get stuck on unreachable workspaces such as `2:1` after a monitor is unplugged or the lid is closed with `workspace_scope = "output"`: they join the same-numbered workspace on the monitor that is left (`2:1` joins `1`), where the usual number shortcuts reach them. Plugging a monitor back in no longer moves them again.
+
 ## [0.5] - 2026-12-28
 
 ### Added

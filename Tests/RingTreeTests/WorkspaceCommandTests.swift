@@ -490,33 +490,255 @@ private func outputScopedSettings() -> TreeSettings {
     expectSound(tree)
 }
 
-@Test func unpluggingAndRepluggingRestoresMonitorPrefixedWorkspaces() throws {
+private func laptopAndExternal(_ external: String = "DELL") -> (tree: Tree, laptop: Con, external: Con) {
     let tree = Tree(settings: outputScopedSettings())
-    let m1 = tree.addOutput(display("Built-in", x: 0, primary: true))
-    let m2 = tree.addOutput(display("DELL", x: 1000))
-    open(tree, "a")
-    tree.focusOutput(m2)
-    open(tree, "b1")
-    try tree.show(.number("2"))
-    open(tree, "b2")
-    tree.focusOutput(m1)
-    #expect(tree.dump() == "Built-in{>1:H[a*]} DELL{2:1:H[b1] >2:2:H[b2]}")
+    let laptop = tree.addOutput(display("Built-in", x: 0, primary: true))
+    return (tree, laptop, tree.addOutput(display(external, x: 1000)))
+}
 
-    tree.removeOutput(m2)
-    #expect(tree.outputs.count == 1)
-    #expect(m1.nodes.map(\.name) == ["1", "2:1", "2:2"])
-    #expect(tree.focusedWorkspace?.name == "1")
+private func open(_ tree: Tree, _ titles: String..., onNumber number: String) throws {
+    try tree.show(.number(number))
+    for title in titles { open(tree, title) }
+}
 
-    try tree.show(.name("2:1"))
-    #expect(tree.focusedWorkspace?.name == "2:1")
+@Test func unpluggedMonitorsWindowsJoinTheSameNumberOnTheMonitorLeft() throws {
+    let (tree, laptop, external) = laptopAndExternal()
+    try open(tree, "rex", onNumber: "1")
+    try open(tree, "messages", onNumber: "2")
+    try open(tree, "storm", onNumber: "3")
+    tree.focusOutput(external)
+    try open(tree, "zen", onNumber: "2")
+    try open(tree, "notes", onNumber: "5")
+    try open(tree, "t3", "topo", onNumber: "1")
+    tree.focusOutput(laptop)
     try tree.show(.number("1"))
-    #expect(tree.focusedWorkspace?.name == "1")
+    _ = workspaceEvents(tree)
 
+    tree.removeOutput(external)
+    #expect(tree.dump() == "Built-in{>1:H[rex* t3 topo] 2:H[messages zen] 3:H[storm] 5:H[notes]}")
+    #expect(workspaceEvents(tree).filter { $0.hasPrefix("empty") || $0.hasPrefix("rename") } == ["empty:2:1", "empty:2:2", "rename:5"])
+    expectSound(tree)
+
+    for number in ["2", "3", "5", "1"] {
+        try tree.show(.number(number))
+        #expect(tree.focusedWorkspace?.name == number)
+    }
+
+    tree.addOutput(display("DELL", x: 1000))
+    #expect(tree.dump() == "Built-in{>1:H[rex* t3 topo] 2:H[messages zen] 3:H[storm] 5:H[notes]} DELL{>2:1:H[]}")
+    expectSound(tree)
+}
+
+@Test func unpluggingTheFocusedMonitorKeepsItsWindowFocusedAndOnScreen() throws {
+    let (tree, _, external) = laptopAndExternal()
+    try open(tree, "rex", onNumber: "1")
+    tree.focusOutput(external)
+    try open(tree, "t3", "topo", onNumber: "1")
+    tree.focus(con(tree, "t3"))
+
+    tree.removeOutput(external)
+    #expect(tree.dump() == "Built-in{>1:H[t3* rex topo]}")
+    expectSound(tree)
+}
+
+@Test func unpluggingWhileOnAnEmptyWorkspaceFocusesAWindowOfTheSameNumber() throws {
+    let (tree, laptop, external) = laptopAndExternal()
+    try open(tree, "rex", "shell", onNumber: "1")
+    tree.focus(con(tree, "rex"))
+    tree.focusOutput(external)
+    #expect(tree.focused.kind == .workspace)
+
+    tree.removeOutput(external)
+    #expect(tree.dump() == "Built-in{>1:H[rex* shell]}")
+    #expect(laptop.nodes.count == 1)
+    expectSound(tree)
+}
+
+@Test func joiningKeepsFloatingWindowsAndTheFullscreenWindowOnScreen() throws {
+    let (tree, laptop, external) = laptopAndExternal()
+    try open(tree, "rex", onNumber: "1")
+    tree.toggleFullscreen(con(tree, "rex"), mode: .output)
+    tree.focusOutput(external)
+    try open(tree, "video", onNumber: "1")
+    open(tree, "calculator", floating: true)
+    tree.toggleFullscreen(con(tree, "video"), mode: .output)
+    tree.focusOutput(laptop)
+
+    tree.removeOutput(external)
+    #expect(tree.dump() == "Built-in{>1:H[rex!* video | calculator]}")
+    expectSound(tree)
+}
+
+@Test(arguments: ["DELL", "ASUS"])
+func closingAndOpeningTheLidKeepsNumbersOnEachMonitor(external name: String) throws {
+    let (tree, laptop, external) = laptopAndExternal(name)
+    try open(tree, "rex", onNumber: "1")
+    try open(tree, "storm", onNumber: "3")
+    tree.focusOutput(external)
+    try open(tree, "zen", onNumber: "2")
+    try open(tree, "t3", onNumber: "1")
+
+    tree.updateOutput(external, display(name, primary: true))
+    tree.removeOutput(laptop)
+    #expect(tree.dump() == "\(name){>1:H[t3* rex] 2:H[zen] 3:H[storm]}")
+    expectSound(tree)
+    try tree.show(.number("3"))
+    #expect(tree.focused === con(tree, "storm"))
+
+    let opened = tree.addOutput(display("Built-in", primary: true))
+    tree.updateOutput(external, display(name, x: 1000))
+    #expect(external.nodes.map(\.name) == ["2:1", "2:2", "2:3"])
+    #expect(opened.nodes.map(\.name) == ["1"])
+    #expect(tree.focused === con(tree, "storm"))
+    try tree.show(.backAndForth)
+    #expect(tree.focused === con(tree, "t3"))
+    expectSound(tree)
+}
+
+@Test func unpluggingTheMiddleMonitorRenumbersTheOneAfterIt() throws {
+    let (tree, laptop, middle) = laptopAndExternal()
+    let last = tree.addOutput(display("LG", x: 2000))
+    for (output, title) in [(laptop, "a"), (middle, "b"), (last, "c")] {
+        tree.focusOutput(output)
+        open(tree, title)
+    }
+
+    tree.removeOutput(middle)
+    #expect(tree.dump() == "Built-in{>1:H[a b]} LG{>2:1:H[c*]}")
+    try tree.show(.number("1"))
+    #expect(tree.focused === con(tree, "c"))
+    expectSound(tree)
+
+    tree.addOutput(display("DELL", x: 1000))
+    #expect(tree.dump() == "Built-in{>1:H[a b]} LG{>3:1:H[c*]} DELL{>2:1:H[]}")
+    expectSound(tree)
+}
+
+@Test func namesOfAMissingMonitorMeanTheSameNumberOnMonitorOne() throws {
+    let (tree, _, external) = laptopAndExternal()
+    try open(tree, "rex", onNumber: "1")
+    tree.focusOutput(external)
+    try open(tree, "t3", onNumber: "1")
+    try open(tree, "zen", onNumber: "4")
+    let t3 = try #require(tree.park(con(tree, "t3")))
+    let zen = try #require(tree.park(con(tree, "zen")))
+
+    tree.removeOutput(external)
+    for parked in [t3, zen] {
+        #expect(tree.unpark(parked, window: WindowInfo(id: parked.con.id == t3.con.id ? 1 : 2, pid: 1, appName: "", bundleID: "", title: "back"),
+                            geometry: .zero, focus: false) != nil)
+    }
+    #expect(tree.workspaces.map(\.name) == ["1", "4"])
+    try tree.show(.name("2:4"))
+    #expect(tree.focusedWorkspace?.name == "4")
+    expectSound(tree)
+}
+
+@Test(arguments: [false, true])
+func windowsTakeAFreeNumberWhenTheirsIsAssignedToAnotherMonitor(focusUnplugged: Bool) throws {
+    var settings = outputScopedSettings()
+    settings.workspaceAssignments = [TreeSettings.WorkspaceAssignment(workspace: "1", outputs: ["LG"])]
+    let tree = Tree(settings: settings)
+    let laptop = tree.addOutput(display("Built-in", x: 0, primary: true))
+    let middle = tree.addOutput(display("DELL", x: 1000))
+    tree.addOutput(display("LG", x: 2000))
+    tree.focusOutput(laptop)
+    try open(tree, "a", onNumber: "2")
+    try open(tree, "l", onNumber: "1")
+    tree.focusOutput(middle)
+    try open(tree, "d", onNumber: "1")
+    if !focusUnplugged { tree.focusOutput(laptop) }
+
+    tree.removeOutput(middle)
+    #expect(tree.dump() == (focusUnplugged ? "Built-in{2:H[a] >3:H[d*]} LG{>1:H[l]}" : "Built-in{>2:H[a*] 3:H[d]} LG{>1:H[l]}"))
+    expectSound(tree)
+}
+
+@Test func windowsKeepTheirNumberWhenItIsAssignedToTheMonitorLeft() throws {
+    var settings = outputScopedSettings()
+    settings.workspaceAssignments = [TreeSettings.WorkspaceAssignment(workspace: "3", outputs: ["Built-in"])]
+    let tree = Tree(settings: settings)
+    let laptop = tree.addOutput(display("Built-in", x: 0, primary: true))
+    let external = tree.addOutput(display("DELL", x: 1000))
+    tree.focusOutput(laptop)
+    try open(tree, "a", onNumber: "2")
+    tree.focusOutput(external)
+    try open(tree, "d", onNumber: "3")
+    tree.focusOutput(laptop)
+
+    tree.removeOutput(external)
+    #expect(tree.dump() == "Built-in{>2:H[a*] 3:H[d]}")
+    expectSound(tree)
+}
+
+@Test func windowsJoinTheirNumberHereWhenItWasMovedAwayFromItsAssignedMonitor() throws {
+    var settings = outputScopedSettings()
+    settings.workspaceAssignments = [TreeSettings.WorkspaceAssignment(workspace: "1", outputs: ["LG"])]
+    let tree = Tree(settings: settings)
+    let laptop = tree.addOutput(display("Built-in", x: 0, primary: true))
+    let middle = tree.addOutput(display("DELL", x: 1000))
+    let last = tree.addOutput(display("LG", x: 2000))
+    tree.focusOutput(laptop)
+    try open(tree, "a", onNumber: "1")
+    #expect(con(tree, "a").outputCon === last)
+    try tree.moveWorkspace(of: con(tree, "a"), toOutputs: [.name("1")])
+    #expect(con(tree, "a").outputCon === laptop)
+    tree.focusOutput(middle)
+    try open(tree, "d", onNumber: "1")
+    tree.focusOutput(laptop)
+
+    tree.removeOutput(middle)
+    #expect(tree.dump().hasPrefix("Built-in{>1:H[a* d]"))
+    #expect(Set(tree.workspaces.map(\.name)).count == tree.workspaces.count)
+    expectSound(tree)
+}
+
+@Test func focusStaysOnTheWindowInUseWhenAnotherMonitorsNumberIsAssigned() throws {
+    var settings = outputScopedSettings()
+    settings.workspaceAssignments = [TreeSettings.WorkspaceAssignment(workspace: "1", outputs: ["LG"])]
+    let tree = Tree(settings: settings)
+    let laptop = tree.addOutput(display("Built-in", x: 0, primary: true))
+    let middle = tree.addOutput(display("DELL", x: 1000))
+    tree.addOutput(display("LG", x: 2000))
+    let last = tree.addOutput(display("HP", x: 3000))
+    tree.focusOutput(middle)
+    try open(tree, "d", onNumber: "1")
+    tree.focusOutput(last)
+    try open(tree, "h", onNumber: "2")
+    tree.focusOutput(laptop)
+    try open(tree, "a", onNumber: "2")
+    try open(tree, "b", onNumber: "3")
+
+    tree.updateOutput(middle, display("DELL", x: 1000, primary: true))
+    tree.updateOutput(laptop, display("Built-in", x: 0))
+    #expect(tree.focused === con(tree, "b"))
+    try tree.show(.backAndForth)
+    #expect(tree.focused === con(tree, "a"))
+
+    tree.focus(con(tree, "h"))
+    tree.removeOutput(middle)
+    #expect(tree.focused === con(tree, "h"))
+    #expect(Set(tree.workspaces.map(\.name)).count == tree.workspaces.count)
+    expectSound(tree)
+}
+
+@Test func assignedWorkspacesKeepTheirNamesWhenMonitorsChange() throws {
+    var settings = outputScopedSettings()
+    settings.workspaceAssignments = [TreeSettings.WorkspaceAssignment(workspace: "3", outputs: ["DELL"])]
+    let tree = Tree(settings: settings)
+    tree.addOutput(display("Built-in", x: 0, primary: true))
+    let external = tree.addOutput(display("DELL", x: 1000))
+    try open(tree, "a", onNumber: "1")
+    try open(tree, "b", onNumber: "3")
+    #expect(external.nodes.map(\.name) == ["3"])
+
+    let last = tree.addOutput(display("LG", x: 2000))
+    #expect(external.nodes.map(\.name) == ["3"])
+    tree.removeOutput(last)
+    tree.removeOutput(external)
+    #expect(tree.workspaces.map(\.name) == ["1", "3"])
     let replugged = tree.addOutput(display("DELL", x: 1000))
-    #expect(replugged.nodes.map(\.name) == ["2:1", "2:2"])
-    #expect(m1.nodes.map(\.name) == ["1"])
-    #expect(tree.focusedWorkspace?.name == "1")
-    #expect(tree.focusedOutput === m1)
+    #expect(replugged.nodes.map(\.name) == ["3"])
     expectSound(tree)
 }
 

@@ -61,16 +61,7 @@ public extension Tree {
             guard let workspace = existingWorkspace(named: assignment.workspace), workspace.parent !== output else { continue }
             moveWorkspace(workspace, toOutput: output)
         }
-        if settings.workspaceScope == .output, let index = monitorIndex(of: output), index >= 2 {
-            let adopted = workspaces.filter { workspace in
-                workspace.parent !== output
-                    && Self.monitorPrefixIndex(workspace.name) == index
-                    && assignedOutput(forWorkspace: workspace.name, number: -1) !== workspace.parent
-            }
-            for workspace in adopted {
-                moveWorkspace(workspace, toOutput: output)
-            }
-        }
+        renameWorkspacesForTheirMonitors()
         if output.nodes.isEmpty {
             // The first assigned workspace that does not exist yet, else the next free one.
             let assigned = settings.workspaceAssignments.first { assignment in
@@ -92,9 +83,9 @@ public extension Tree {
         return output
     }
 
-    /// A display was disconnected. Its workspaces go to the primary output (or the first), with their windows;
-    /// empty ones are dropped. If it had focus, focus goes along with its focused workspace. The only output
-    /// there is cannot be removed. i3's `randr_disable_output`.
+    /// A display was disconnected. Its windows go to the primary output (or the first); empty workspaces are
+    /// dropped. If it had focus, focus goes along with its focused workspace. The only output there is cannot
+    /// be removed. i3's `randr_disable_output`.
     func removeOutput(_ output: Con) {
         guard output.kind == .output, !output.isInternal else { return }
         let target = outputs.first { $0 !== output && $0.output?.isPrimary == true } ?? outputs.first { $0 !== output }
@@ -130,12 +121,14 @@ public extension Tree {
         } else if wasFocused, let visible = visibleWorkspace(of: target) {
             activate(visible.descendFocused())
         }
+        renameWorkspacesForTheirMonitors()
         events.append(.output)
     }
 
     /// A display changed its resolution, place or role. Floating windows keep their relative position.
     func updateOutput(_ output: Con, _ info: OutputInfo) {
         let old = output.output
+        let oldOrder = orderedOutputs.map(\.id)
         output.output = info
         output.name = info.name
         output.rect = info.frame
@@ -146,7 +139,44 @@ public extension Tree {
                 }
             }
         }
+        if orderedOutputs.map(\.id) != oldOrder { renameWorkspacesForTheirMonitors() }
         events.append(.output)
+    }
+
+    private func renameWorkspacesForTheirMonitors() {
+        guard settings.workspaceScope == .output else { return }
+        let oldPreviousName = previousWorkspaceName
+        for output in outputs {
+            for workspace in output.nodes where assignedOutput(forScopedName: workspace.name) !== output {
+                let unprefixed = Self.monitorPrefixParts(workspace.name).map { String($0.remainder) } ?? workspace.name
+                var name = scopedWorkspaceName(text: unprefixed, on: output)
+                guard name != workspace.name else { continue }
+                let sameNumber = output.nodes.first { $0.name == name }
+                if sameNumber == nil, let assigned = assignedOutput(forScopedName: name), assigned !== output {
+                    name = unusedScopedWorkspaceName(on: output)
+                }
+                if workspace.name == oldPreviousName { previousWorkspaceName = name }
+                if let sameNumber {
+                    guard isVisible(workspace: workspace) else {
+                        moveWindows(ofHidden: workspace, to: sameNumber)
+                        continue
+                    }
+                    moveWindows(ofHidden: sameNumber, to: workspace)
+                }
+                setName(of: workspace, to: name)
+            }
+        }
+    }
+
+    private func moveWindows(ofHidden hidden: Con, to workspace: Con) {
+        if let fullscreen = fullscreenCon(in: hidden, mode: .output) { disableFullscreen(fullscreen) }
+        let lastFocused = hidden.descendFocused()
+        var neighbor = workspace.descendTilingFocused()
+        for child in hidden.nodes + hidden.floatingNodes {
+            move(child, toCon: neighbor, behindFocused: false, fixCoordinates: false, ignoreFocus: true, fixPercentage: true)
+            neighbor = child
+        }
+        if focused === workspace { activate(lastFocused) }
     }
 
     /// Moves a workspace to another output. The output it leaves gets a new workspace if this was its only

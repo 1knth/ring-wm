@@ -238,7 +238,7 @@ $M '[app_id="com.apple.Terminal"] focus'
 $M '[id=1234] move container to workspace 2'
 ```
 
-Per-monitor workspaces (`workspace_scope = "output"`): Monitor 1 uses `1`..`10`, Monitor 2 uses `2:1`..`2:10`, Monitor 3 uses `3:1`..`3:10`, and so on. Monitors are indexed 1-based (primary first, then left-to-right, top-to-bottom):
+Per-monitor workspaces (`workspace_scope = "output"`): Monitor 1 uses `1`..`10`, Monitor 2 uses `2:1`..`2:10`, Monitor 3 uses `3:1`..`3:10`, and so on. Monitors are indexed 1-based (primary first, then left-to-right, top-to-bottom). When a monitor is unplugged, its windows join the same-numbered workspace on Monitor 1 (`2:3` joins `3`) and stay there when it is plugged back in:
 
 ```sh
 $M 'focus output 2'
