@@ -16,7 +16,7 @@ private func randomStep(_ tree: Tree, _ step: Int, _ titles: inout Int, _ genera
     let containers = tree.allCons.filter { ($0.kind == .con || $0.kind == .workspace) && $0.workspace?.isInternal == false }
     func window() -> Con? { windows.randomElement(using: &generator) }
     func direction() -> Direction { Direction.allCases.randomElement(using: &generator)! }
-    func name() -> String { ["1", "2", "3", "4", "5: mail", "web"].randomElement(using: &generator)! }
+    func name() -> String { ["1", "2", "3", "4", "5: mail", "2:3", "web"].randomElement(using: &generator)! }
     func outputSelector() -> OutputSelector {
         [.direction(direction()), .next, .prev, .primary, .nonprimary, .current].randomElement(using: &generator)!
     }
@@ -175,6 +175,7 @@ func everyOperationKeepsTheTreeSound(seed: Int) {
     settings.workspaceAutoBackAndForth = seed % 2 == 0
     settings.focusWrapping = [.yes, .no, .force, .workspace][seed % 4]
     settings.workspaceLayout = [.default, .tabbed, .stacked, .accordion][seed % 4]
+    settings.workspaceScope = seed % 3 == 0 ? .global : .output
     let tree = oneOutput(settings)
     parkedWindows = []
     var titles = 0
@@ -187,7 +188,8 @@ func everyOperationKeepsTheTreeSound(seed: Int) {
             return
         }
         trace.append(tree.dump())
-        let problems = tree.validate()
+        let names = tree.workspaces.map(\.name)
+        let problems = tree.validate() + (Set(names).count == names.count ? [] : ["two workspaces share a name: \(names)"])
         if !problems.isEmpty {
             Issue.record("seed \(seed) step \(step) operation \(lastOperation): \(problems.joined(separator: "; "))\nafter:  \(trace.last!.prefix(600))\nbefore: \(trace.dropLast().last?.prefix(600) ?? "")")
             return

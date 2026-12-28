@@ -1590,6 +1590,47 @@ func draggingATiledWindowAcrossMonitorsDropsItEvenWhenResized(extraConfig: Strin
     h.expectSound()
 }
 
+@Test(arguments: ["space", "stage"])
+func everyWindowIsReachableByNumberAfterAnExternalDisplayIsUnplugged(hideMethod: String) {
+    let laptop = FakeDesktop.Display(key: "Built-in", frame: rect(0, 0, 1470, 956), spaces: [SpaceEntry(id: 1)], shown: 1)
+    let external = FakeDesktop.Display(key: "DELL", frame: rect(1470, 0, 2560, 1440), spaces: [SpaceEntry(id: 2)], shown: 2)
+    let h = Harness(config: plain + """
+        hide_method \(hideMethod)
+        workspace_scope output
+        bindsym Mod1+1 workspace number 1
+        bindsym Mod1+2 workspace number 2
+        bindsym Mod1+Shift+2 move container to workspace number 2
+        """, displays: [laptop, external])
+    let rex = h.desktop.open(h.desktop.launch("Rex"), "rex")
+    let t3 = h.desktop.open(h.desktop.launch("T3 Code"), "t3", display: 1)
+    let zen = h.desktop.open(h.desktop.launch("Zen"), "zen", display: 1)
+    let notesApp = h.desktop.launch("Notes")
+    let notes = h.desktop.open(notesApp, "notes", display: 1)
+    h.start()
+    h.run("[title=\"zen\"] move container to workspace number 2")
+    h.run("[title=\"notes\"] move container to workspace number 2")
+    h.desktop.hide(notesApp)
+    h.wait(1)
+    #expect(h.dump.contains("DELL{") && h.dump.contains("2:2:"))
+
+    var laptopAlone = laptop
+    laptopAlone.spaces = laptop.spaces + external.spaces
+    h.desktop.setDisplays([laptopAlone])
+    h.wm.displaysChanged()
+    h.wait(3)
+    h.desktop.unhide(notesApp)
+    h.wait(3)
+
+    #expect(h.tree.workspaces.map(\.name) == ["1", "2"])
+    h.press("Mod1+1")
+    h.wait(1)
+    #expect(Set(h.desktop.onScreen()) == [rex, t3])
+    h.press("Mod1+2")
+    h.wait(1)
+    #expect(Set(h.desktop.onScreen()) == [zen, notes])
+    h.expectSound()
+}
+
 // MARK: Mission Control
 
 @Test func nothingIsArrangedWhileMissionControlIsUp() {

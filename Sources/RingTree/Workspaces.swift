@@ -86,9 +86,17 @@ public extension Tree {
         return byNumber
     }
 
+    internal func assignedOutput(forScopedName name: String) -> Con? {
+        assignedOutput(forWorkspace: name, number: Self.hasMonitorPrefix(name) ? -1 : Self.workspaceNumber(ofName: name))
+    }
+
     @discardableResult
     func workspace(named name: String, on output: Con? = nil) -> Con? {
         if let existing = existingWorkspace(named: name) { return existing }
+        if settings.workspaceScope == .output, let parts = Self.monitorPrefixParts(name),
+           ownerOutput(forPrefixedName: name) == nil, assignedOutput(forScopedName: name) == nil {
+            return workspace(named: String(parts.remainder))
+        }
         guard !Self.isInternalWorkspaceName(name) else { return nil }
         let number = effectiveWorkspaceNumber(ofName: name)
         let prefixed = settings.workspaceScope == .output && Self.hasMonitorPrefix(name)
