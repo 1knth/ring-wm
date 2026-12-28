@@ -16,6 +16,7 @@ typedef struct {
     bool hasUUID;
     bool isActive;
     bool isMain;
+    bool hasMode;
     int32_t ioDisplayModeID;
     uint32_t width;
     uint32_t height;

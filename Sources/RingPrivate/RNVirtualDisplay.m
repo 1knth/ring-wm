@@ -1,9 +1,11 @@
 #import "RNInternal.h"
 
 #import <math.h>
+#import <os/lock.h>
+#import <os/log.h>
+#import <stdatomic.h>
 #import <stdlib.h>
 #import <string.h>
-#import <unistd.h>
 
 @protocol RNVirtualDisplayDescriptor <NSObject>
 @property (nonatomic, strong) dispatch_queue_t queue;
@@ -44,6 +46,29 @@ typedef struct {
     size_t count;
 } RNPhysicalDisplaySnapshot;
 
+typedef struct {
+    uint64_t generation;
+    CGDirectDisplayID vdid;
+    bool expectOnline;
+    RNPhysicalDisplaySnapshot expected;
+    bool active;
+} RNDisplayRestoreGuard;
+
+static atomic_bool g_fade_config_unsupported = false;
+static os_unfair_lock g_guard_lock = OS_UNFAIR_LOCK_INIT;
+static RNDisplayRestoreGuard *g_active_guard = NULL;
+static uint64_t g_guard_generation = 0;
+
+static dispatch_queue_t rn_virtual_display_queue(void)
+{
+    static dispatch_queue_t queue = NULL;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        queue = dispatch_queue_create("com.ring.virtual-display", DISPATCH_QUEUE_SERIAL);
+    });
+    return queue;
+}
+
 bool rn_is_virtual_display(uint32_t displayID)
 {
     if (displayID == 0) return false;
@@ -55,6 +80,18 @@ CGRect rn_virtual_display_bounds(uint32_t displayID)
 {
     if (displayID == 0) return CGRectNull;
     return CGDisplayBounds(displayID);
+}
+
+static int32_t normalize_rotation(int32_t rotation)
+{
+    int32_t mod = rotation % 360;
+    return mod < 0 ? mod + 360 : mod;
+}
+
+static int32_t rounded_hz_from_millihz(int64_t refreshMilliHz)
+{
+    if (refreshMilliHz <= 0) return 0;
+    return (int32_t)((refreshMilliHz + 500) / 1000);
 }
 
 static void fnv1a_update(uint32_t *hash, const void *bytes, size_t len)
@@ -82,59 +119,80 @@ static int compare_display_states(const void *lhs, const void *rhs)
     return 0;
 }
 
+static bool state_is_mirror_slave(const RNPhysicalDisplayState *d)
+{
+    return d->mirrorOfDisplayID != 0 || d->hasMirrorOfUUID;
+}
+
 uint32_t rn_virtual_display_serial_for_displays(const RNPhysicalDisplayState *displays, size_t count)
 {
     uint32_t hash = 2166136261u;
     static const char tag[] = "ring-vd-v2";
     fnv1a_update(&hash, tag, sizeof(tag) - 1);
-    uint64_t count64 = (uint64_t)count;
-    fnv1a_update(&hash, &count64, sizeof(count64));
+
+    RNPhysicalDisplayState stackBuf[16];
+    RNPhysicalDisplayState *included = NULL;
+    bool heapAllocated = false;
+    size_t includedCount = 0;
 
     if (displays && count > 0) {
-        RNPhysicalDisplayState *sorted = calloc(count, sizeof(RNPhysicalDisplayState));
-        if (sorted) {
-            memcpy(sorted, displays, count * sizeof(RNPhysicalDisplayState));
-            qsort(sorted, count, sizeof(RNPhysicalDisplayState), compare_display_states);
+        if (count <= 16) {
+            included = stackBuf;
+        } else {
+            included = calloc(count, sizeof(RNPhysicalDisplayState));
+            heapAllocated = (included != NULL);
+        }
+        if (included) {
             for (size_t i = 0; i < count; i++) {
-                const RNPhysicalDisplayState *d = &sorted[i];
-                uint8_t hasUUID = d->hasUUID ? 1 : 0;
-                uint8_t isActive = d->isActive ? 1 : 0;
-                uint8_t isMain = d->isMain ? 1 : 0;
-                uint8_t isMirrorSlave = (d->mirrorOfDisplayID != 0 || d->hasMirrorOfUUID) ? 1 : 0;
-                fnv1a_update(&hash, &hasUUID, sizeof(hasUUID));
-                if (d->hasUUID) {
-                    fnv1a_update(&hash, d->uuid, sizeof(d->uuid));
-                } else {
-                    fnv1a_update(&hash, &d->displayID, sizeof(d->displayID));
-                }
-                fnv1a_update(&hash, &isActive, sizeof(isActive));
-                fnv1a_update(&hash, &isMain, sizeof(isMain));
-                fnv1a_update(&hash, &isMirrorSlave, sizeof(isMirrorSlave));
-                if (isMirrorSlave) {
-                    uint8_t hasMirrorUUID = d->hasMirrorOfUUID ? 1 : 0;
-                    fnv1a_update(&hash, &hasMirrorUUID, sizeof(hasMirrorUUID));
-                    if (d->hasMirrorOfUUID) {
-                        fnv1a_update(&hash, d->mirrorOfUUID, sizeof(d->mirrorOfUUID));
-                    } else {
-                        fnv1a_update(&hash, &d->mirrorOfDisplayID, sizeof(d->mirrorOfDisplayID));
-                    }
-                } else {
-                    fnv1a_update(&hash, &d->ioDisplayModeID, sizeof(d->ioDisplayModeID));
-                    fnv1a_update(&hash, &d->width, sizeof(d->width));
-                    fnv1a_update(&hash, &d->height, sizeof(d->height));
-                    fnv1a_update(&hash, &d->pixelWidth, sizeof(d->pixelWidth));
-                    fnv1a_update(&hash, &d->pixelHeight, sizeof(d->pixelHeight));
-                    fnv1a_update(&hash, &d->refreshMilliHz, sizeof(d->refreshMilliHz));
-                    fnv1a_update(&hash, &d->modeIOFlags, sizeof(d->modeIOFlags));
-                    fnv1a_update(&hash, &d->originX, sizeof(d->originX));
-                    fnv1a_update(&hash, &d->originY, sizeof(d->originY));
-                    fnv1a_update(&hash, &d->rotation, sizeof(d->rotation));
-                }
+                const RNPhysicalDisplayState *d = &displays[i];
+                if (!d->isActive && !state_is_mirror_slave(d)) continue;
+                included[includedCount++] = *d;
             }
-            free(sorted);
+            if (includedCount > 1) {
+                qsort(included, includedCount, sizeof(RNPhysicalDisplayState), compare_display_states);
+            }
         }
     }
 
+    uint64_t count64 = (uint64_t)includedCount;
+    fnv1a_update(&hash, &count64, sizeof(count64));
+
+    for (size_t i = 0; i < includedCount; i++) {
+        const RNPhysicalDisplayState *d = &included[i];
+        uint8_t hasUUID = d->hasUUID ? 1 : 0;
+        uint8_t isMain = d->isMain ? 1 : 0;
+        uint8_t isMirrorSlave = state_is_mirror_slave(d) ? 1 : 0;
+        fnv1a_update(&hash, &hasUUID, sizeof(hasUUID));
+        if (d->hasUUID) {
+            fnv1a_update(&hash, d->uuid, sizeof(d->uuid));
+        } else {
+            fnv1a_update(&hash, &d->displayID, sizeof(d->displayID));
+        }
+        fnv1a_update(&hash, &isMain, sizeof(isMain));
+        fnv1a_update(&hash, &isMirrorSlave, sizeof(isMirrorSlave));
+        if (isMirrorSlave) {
+            uint8_t hasMirrorUUID = d->hasMirrorOfUUID ? 1 : 0;
+            fnv1a_update(&hash, &hasMirrorUUID, sizeof(hasMirrorUUID));
+            if (d->hasMirrorOfUUID) {
+                fnv1a_update(&hash, d->mirrorOfUUID, sizeof(d->mirrorOfUUID));
+            } else {
+                fnv1a_update(&hash, &d->mirrorOfDisplayID, sizeof(d->mirrorOfDisplayID));
+            }
+        } else {
+            int32_t roundedHz = rounded_hz_from_millihz(d->refreshMilliHz);
+            int32_t rotation = normalize_rotation(d->rotation);
+            fnv1a_update(&hash, &d->width, sizeof(d->width));
+            fnv1a_update(&hash, &d->height, sizeof(d->height));
+            fnv1a_update(&hash, &d->pixelWidth, sizeof(d->pixelWidth));
+            fnv1a_update(&hash, &d->pixelHeight, sizeof(d->pixelHeight));
+            fnv1a_update(&hash, &roundedHz, sizeof(roundedHz));
+            fnv1a_update(&hash, &d->originX, sizeof(d->originX));
+            fnv1a_update(&hash, &d->originY, sizeof(d->originY));
+            fnv1a_update(&hash, &rotation, sizeof(rotation));
+        }
+    }
+
+    if (heapAllocated) free(included);
     if (hash < 2) hash += 2;
     return hash;
 }
@@ -194,32 +252,53 @@ static const RNPhysicalDisplayState *find_matching_mirror_master(const RNPhysica
     return NULL;
 }
 
+static bool mirror_target_matches(const RNPhysicalDisplayState *cur, const RNPhysicalDisplayState *master)
+{
+    if (cur->mirrorOfDisplayID != 0 && master->displayID != 0 && cur->mirrorOfDisplayID == master->displayID) {
+        return true;
+    }
+    if (cur->hasMirrorOfUUID && master->hasUUID
+        && memcmp(cur->mirrorOfUUID, master->uuid, sizeof(cur->mirrorOfUUID)) == 0) {
+        return true;
+    }
+    return false;
+}
+
 bool rn_physical_displays_drifted(const RNPhysicalDisplayState *expected,
                                   size_t expectedCount,
                                   const RNPhysicalDisplayState *current,
                                   size_t currentCount)
 {
     if (!expected || expectedCount == 0 || !current || currentCount == 0) return false;
+    if (expectedCount != currentCount) return false;
+
     for (size_t i = 0; i < expectedCount; i++) {
         const RNPhysicalDisplayState *exp = &expected[i];
         const RNPhysicalDisplayState *cur = find_matching_state(exp, current, currentCount);
-        if (!cur) continue;
+        if (!cur) return false;
+        if (exp->isActive && !state_is_mirror_slave(exp) && !cur->isActive && !state_is_mirror_slave(cur)) {
+            return false;
+        }
+    }
+    for (size_t i = 0; i < currentCount; i++) {
+        if (!find_matching_state(&current[i], expected, expectedCount)) return false;
+    }
 
-        bool expIsMirrorSlave = (exp->mirrorOfDisplayID != 0 || exp->hasMirrorOfUUID);
-        if (expIsMirrorSlave) {
+    for (size_t i = 0; i < expectedCount; i++) {
+        const RNPhysicalDisplayState *exp = &expected[i];
+        const RNPhysicalDisplayState *cur = find_matching_state(exp, current, currentCount);
+        if (!cur) return false;
+
+        if (state_is_mirror_slave(exp)) {
             const RNPhysicalDisplayState *master = find_matching_mirror_master(exp, current, currentCount);
             if (!master) continue;
-            bool curMirrorsMaster = (cur->mirrorOfDisplayID == master->displayID && master->displayID != 0);
-            if (!curMirrorsMaster && cur->hasMirrorOfUUID && master->hasUUID) {
-                curMirrorsMaster = (memcmp(cur->mirrorOfUUID, master->uuid, sizeof(cur->mirrorOfUUID)) == 0);
-            }
-            if (!curMirrorsMaster) return true;
+            if (!mirror_target_matches(cur, master)) return true;
             continue;
         }
 
         if (!exp->isActive) continue;
-        if (cur->mirrorOfDisplayID != 0 || cur->hasMirrorOfUUID) return true;
-        if (!modes_equal(exp, cur)) return true;
+        if (state_is_mirror_slave(cur)) return true;
+        if (exp->hasMode && (!cur->hasMode || !modes_equal(exp, cur))) return true;
         if (cur->originX != exp->originX || cur->originY != exp->originY) return true;
     }
     return false;
@@ -258,11 +337,20 @@ static RNPhysicalDisplaySnapshot capture_physical_displays(CGDirectDisplayID exc
     RNPhysicalDisplaySnapshot snapshot = {0};
     uint32_t count = 0;
     if (CGGetOnlineDisplayList(0, NULL, &count) != kCGErrorSuccess || count == 0) return snapshot;
-    CGDirectDisplayID *list = calloc(count, sizeof(CGDirectDisplayID));
-    if (!list) return snapshot;
+
+    CGDirectDisplayID stackList[32];
+    uint32_t capacity = count + 4;
+    CGDirectDisplayID *list = stackList;
+    bool heapList = false;
+    if (capacity > 32) {
+        list = calloc(capacity, sizeof(CGDirectDisplayID));
+        if (!list) return snapshot;
+        heapList = true;
+    }
+
     uint32_t actual = 0;
-    if (CGGetOnlineDisplayList(count, list, &actual) != kCGErrorSuccess || actual == 0) {
-        free(list);
+    if (CGGetOnlineDisplayList(capacity, list, &actual) != kCGErrorSuccess || actual == 0) {
+        if (heapList) free(list);
         return snapshot;
     }
 
@@ -270,7 +358,7 @@ static RNPhysicalDisplaySnapshot capture_physical_displays(CGDirectDisplayID exc
     snapshot.modes = calloc(actual, sizeof(CGDisplayModeRef));
     snapshot.bounds = calloc(actual, sizeof(CGRect));
     if (!snapshot.states || !snapshot.modes || !snapshot.bounds) {
-        free(list);
+        if (heapList) free(list);
         free_physical_snapshot(&snapshot);
         return snapshot;
     }
@@ -295,56 +383,29 @@ static RNPhysicalDisplaySnapshot capture_physical_displays(CGDirectDisplayID exc
         CGDisplayModeRef mode = CGDisplayCopyDisplayMode(candidate);
         snapshot.modes[idx] = mode;
         if (mode) {
+            state->hasMode = true;
             state->ioDisplayModeID = CGDisplayModeGetIODisplayModeID(mode);
             state->width = (uint32_t)CGDisplayModeGetWidth(mode);
             state->height = (uint32_t)CGDisplayModeGetHeight(mode);
             state->pixelWidth = (uint32_t)CGDisplayModeGetPixelWidth(mode);
             state->pixelHeight = (uint32_t)CGDisplayModeGetPixelHeight(mode);
-            state->refreshMilliHz = llround(CGDisplayModeGetRefreshRate(mode) * 1000.0);
+            double rate = CGDisplayModeGetRefreshRate(mode);
+            state->refreshMilliHz = isfinite(rate) ? llround(rate * 1000.0) : 0;
             state->modeIOFlags = CGDisplayModeGetIOFlags(mode);
         }
 
         CGRect bounds = CGDisplayBounds(candidate);
         snapshot.bounds[idx] = bounds;
-        if (!CGRectIsEmpty(bounds)) {
+        if (!CGRectIsNull(bounds) && !CGRectIsEmpty(bounds) && !CGRectIsInfinite(bounds)) {
             state->originX = (int32_t)llround(CGRectGetMinX(bounds));
             state->originY = (int32_t)llround(CGRectGetMinY(bounds));
         }
-        state->rotation = (int32_t)llround(CGDisplayRotation(candidate));
+        double rot = CGDisplayRotation(candidate);
+        state->rotation = isfinite(rot) ? normalize_rotation((int32_t)llround(rot)) : 0;
     }
 
-    free(list);
+    if (heapList) free(list);
     return snapshot;
-}
-
-static bool display_is_online(CGDirectDisplayID displayID)
-{
-    if (displayID == 0) return false;
-    uint32_t count = 0;
-    if (CGGetOnlineDisplayList(0, NULL, &count) != kCGErrorSuccess || count == 0) return false;
-    CGDirectDisplayID *list = calloc(count, sizeof(CGDirectDisplayID));
-    if (!list) return false;
-    uint32_t actual = 0;
-    bool found = false;
-    if (CGGetOnlineDisplayList(count, list, &actual) == kCGErrorSuccess) {
-        for (uint32_t i = 0; i < actual; i++) {
-            if (list[i] == displayID) {
-                found = true;
-                break;
-            }
-        }
-    }
-    free(list);
-    return found;
-}
-
-static void wait_for_display_presence(CGDirectDisplayID displayID, bool expectedOnline, int timeoutMs)
-{
-    int elapsed = 0;
-    while (display_is_online(displayID) != expectedOnline && elapsed < timeoutMs) {
-        usleep(5000);
-        elapsed += 5;
-    }
 }
 
 static bool anchor_origin_from_snapshot(const RNPhysicalDisplaySnapshot *snapshot,
@@ -358,9 +419,9 @@ static bool anchor_origin_from_snapshot(const RNPhysicalDisplaySnapshot *snapsho
         CGRect chosen = CGRectNull;
         for (size_t i = 0; i < snapshot->count; i++) {
             const RNPhysicalDisplayState *state = &snapshot->states[i];
-            if (requireActive && (!state->isActive || state->mirrorOfDisplayID != 0)) continue;
+            if (requireActive && (!state->isActive || state_is_mirror_slave(state))) continue;
             CGRect bounds = snapshot->bounds[i];
-            if (CGRectIsEmpty(bounds)) continue;
+            if (CGRectIsNull(bounds) || CGRectIsEmpty(bounds) || CGRectIsInfinite(bounds)) continue;
             if (!hasChosen) {
                 chosen = bounds;
                 hasChosen = true;
@@ -382,6 +443,56 @@ static bool anchor_origin_from_snapshot(const RNPhysicalDisplaySnapshot *snapsho
         }
     }
     return false;
+}
+
+static CGDisplayModeRef copy_matching_display_mode(CGDirectDisplayID displayID,
+                                                   const RNPhysicalDisplayState *target,
+                                                   CGDisplayModeRef fallbackMode)
+{
+    if (!target || !target->hasMode) return NULL;
+    NSDictionary *options = @{ (__bridge NSString *)kCGDisplayShowDuplicateLowResolutionModes: @YES };
+    CFArrayRef modes = CGDisplayCopyAllDisplayModes(displayID, (__bridge CFDictionaryRef)options);
+    CGDisplayModeRef exactIDMatch = NULL;
+    CGDisplayModeRef exactFieldMatch = NULL;
+    CGDisplayModeRef roundedHzMatch = NULL;
+
+    if (modes) {
+        CFIndex count = CFArrayGetCount(modes);
+        int32_t targetHz = rounded_hz_from_millihz(target->refreshMilliHz);
+        for (CFIndex i = 0; i < count; i++) {
+            CGDisplayModeRef candidate = (CGDisplayModeRef)CFArrayGetValueAtIndex(modes, i);
+            if (!candidate) continue;
+            uint32_t w = (uint32_t)CGDisplayModeGetWidth(candidate);
+            uint32_t h = (uint32_t)CGDisplayModeGetHeight(candidate);
+            uint32_t pw = (uint32_t)CGDisplayModeGetPixelWidth(candidate);
+            uint32_t ph = (uint32_t)CGDisplayModeGetPixelHeight(candidate);
+            if (w != target->width || h != target->height || pw != target->pixelWidth || ph != target->pixelHeight) {
+                continue;
+            }
+            int32_t modeID = CGDisplayModeGetIODisplayModeID(candidate);
+            double rate = CGDisplayModeGetRefreshRate(candidate);
+            int64_t milliHz = isfinite(rate) ? llround(rate * 1000.0) : 0;
+            uint32_t flags = CGDisplayModeGetIOFlags(candidate);
+
+            if (!exactIDMatch && modeID == target->ioDisplayModeID) {
+                exactIDMatch = candidate;
+            }
+            if (!exactFieldMatch && milliHz == target->refreshMilliHz && flags == target->modeIOFlags) {
+                exactFieldMatch = candidate;
+            }
+            if (!roundedHzMatch && rounded_hz_from_millihz(milliHz) == targetHz) {
+                roundedHzMatch = candidate;
+            }
+        }
+    }
+
+    CGDisplayModeRef chosen = exactIDMatch ?: (exactFieldMatch ?: roundedHzMatch);
+    CGDisplayModeRef retained = chosen ? CGDisplayModeRetain(chosen) : NULL;
+    if (modes) CFRelease(modes);
+    if (!retained && fallbackMode && displayID == target->displayID) {
+        retained = CGDisplayModeRetain(fallbackMode);
+    }
+    return retained;
 }
 
 static CGError commit_display_config(bool suppressFade,
@@ -410,87 +521,260 @@ static CGError commit_display_config(bool suppressFade,
 
 static CGError apply_display_config(bool persist, CGError (^configure)(CGDisplayConfigRef cfg))
 {
+    bool suppressFade = !atomic_load(&g_fade_config_unsupported);
     CGConfigureOption primaryOption = persist ? kCGConfigurePermanently : kCGConfigureForSession;
-    CGError err = commit_display_config(true, primaryOption, configure);
-    if (err == kCGErrorNotImplemented) {
+    CGError err = commit_display_config(suppressFade, primaryOption, configure);
+    if (err == kCGErrorNotImplemented && suppressFade) {
+        atomic_store(&g_fade_config_unsupported, true);
+        suppressFade = false;
         err = commit_display_config(false, primaryOption, configure);
     }
     if (err != kCGErrorSuccess && persist) {
-        err = commit_display_config(true, kCGConfigureForSession, configure);
-        if (err == kCGErrorNotImplemented) {
+        err = commit_display_config(suppressFade, kCGConfigureForSession, configure);
+        if (err == kCGErrorNotImplemented && suppressFade) {
+            atomic_store(&g_fade_config_unsupported, true);
             err = commit_display_config(false, kCGConfigureForSession, configure);
         }
     }
     return err;
 }
 
-static void restore_physical_displays_if_drifted(const RNPhysicalDisplaySnapshot *expected,
-                                                 CGDirectDisplayID vdid)
+static CGError run_physical_restore_transaction(const RNPhysicalDisplaySnapshot *expected,
+                                                const RNPhysicalDisplaySnapshot *current,
+                                                CGDisplayModeRef *resolvedModes,
+                                                CGDirectDisplayID vdid,
+                                                bool includeVirtualOrigin,
+                                                int32_t anchorX,
+                                                int32_t anchorY)
 {
-    if (!expected || expected->count == 0) return;
-    RNPhysicalDisplaySnapshot current = capture_physical_displays(vdid);
-    if (!rn_physical_displays_drifted(expected->states, expected->count, current.states, current.count)) {
-        free_physical_snapshot(&current);
-        return;
-    }
-
-    int32_t anchorX = 0;
-    int32_t anchorY = 0;
-    bool hasAnchor = (vdid != 0) && anchor_origin_from_snapshot(expected, &anchorX, &anchorY);
-    const RNPhysicalDisplaySnapshot *currentPtr = &current;
-
-    apply_display_config(true, ^CGError(CGDisplayConfigRef cfg) {
-        if (vdid != 0) {
-            if (CGDisplayIsInMirrorSet(vdid)) {
-                CGError err = CGConfigureDisplayMirrorOfDisplay(cfg, vdid, kCGNullDirectDisplay);
-                if (err != kCGErrorSuccess) return err;
-            }
-            if (hasAnchor) {
-                CGError err = CGConfigureDisplayOrigin(cfg, vdid, anchorX, anchorY);
-                if (err != kCGErrorSuccess) return err;
-            }
+    return apply_display_config(true, ^CGError(CGDisplayConfigRef cfg) {
+        if (vdid != 0 && CGDisplayMirrorsDisplay(vdid) != kCGNullDirectDisplay) {
+            CGError err = CGConfigureDisplayMirrorOfDisplay(cfg, vdid, kCGNullDirectDisplay);
+            if (err != kCGErrorSuccess) return err;
         }
 
         for (size_t i = 0; i < expected->count; i++) {
             const RNPhysicalDisplayState *exp = &expected->states[i];
-            const RNPhysicalDisplayState *cur = find_matching_state(exp, currentPtr->states, currentPtr->count);
-            if (!cur) continue;
+            const RNPhysicalDisplayState *cur = find_matching_state(exp, current->states, current->count);
+            if (!cur || cur->mirrorOfDisplayID == 0) continue;
 
-            bool expIsMirrorSlave = (exp->mirrorOfDisplayID != 0 || exp->hasMirrorOfUUID);
-            if (expIsMirrorSlave) {
-                const RNPhysicalDisplayState *master = find_matching_mirror_master(exp, currentPtr->states, currentPtr->count);
-                if (!master || master->displayID == 0) continue;
-                if (cur->mirrorOfDisplayID != master->displayID) {
-                    CGError err = CGConfigureDisplayMirrorOfDisplay(cfg, cur->displayID, master->displayID);
-                    if (err != kCGErrorSuccess) return err;
-                }
-                continue;
+            bool shouldUnmirror = !state_is_mirror_slave(exp);
+            if (!shouldUnmirror) {
+                const RNPhysicalDisplayState *master = find_matching_mirror_master(exp, current->states, current->count);
+                shouldUnmirror = (!master || master->displayID == 0 || cur->mirrorOfDisplayID != master->displayID);
             }
-
-            if (!exp->isActive) continue;
-            bool nowMirrored = (cur->mirrorOfDisplayID != 0 || cur->hasMirrorOfUUID);
-            if (nowMirrored) {
+            if (shouldUnmirror) {
                 CGError err = CGConfigureDisplayMirrorOfDisplay(cfg, cur->displayID, kCGNullDirectDisplay);
                 if (err != kCGErrorSuccess) return err;
             }
-            if (expected->modes[i] && (nowMirrored || !modes_equal(exp, cur))) {
-                CGError err = CGConfigureDisplayWithDisplayMode(cfg, cur->displayID, expected->modes[i], NULL);
-                if (err != kCGErrorSuccess) return err;
-            }
-            if (nowMirrored || cur->originX != exp->originX || cur->originY != exp->originY) {
+        }
+
+        for (int mainPass = 0; mainPass < 2; mainPass++) {
+            bool wantMain = (mainPass == 0);
+            for (size_t i = 0; i < expected->count; i++) {
+                const RNPhysicalDisplayState *exp = &expected->states[i];
+                if (!exp->isActive || state_is_mirror_slave(exp)) continue;
+                bool isMain = exp->isMain || (exp->originX == 0 && exp->originY == 0);
+                if (isMain != wantMain) continue;
+
+                const RNPhysicalDisplayState *cur = find_matching_state(exp, current->states, current->count);
+                if (!cur) continue;
+
+                bool wasMirrored = state_is_mirror_slave(cur);
+                if (resolvedModes[i] && (wasMirrored || !cur->hasMode || !modes_equal(exp, cur))) {
+                    CGError err = CGConfigureDisplayWithDisplayMode(cfg, cur->displayID, resolvedModes[i], NULL);
+                    if (err != kCGErrorSuccess) return err;
+                }
                 CGError err = CGConfigureDisplayOrigin(cfg, cur->displayID, exp->originX, exp->originY);
                 if (err != kCGErrorSuccess) return err;
             }
         }
+
+        if (includeVirtualOrigin && vdid != 0 && CGDisplayIsOnline(vdid)) {
+            CGError err = CGConfigureDisplayOrigin(cfg, vdid, anchorX, anchorY);
+            if (err != kCGErrorSuccess) return err;
+        }
+
+        for (size_t i = 0; i < expected->count; i++) {
+            const RNPhysicalDisplayState *exp = &expected->states[i];
+            if (!state_is_mirror_slave(exp)) continue;
+            const RNPhysicalDisplayState *cur = find_matching_state(exp, current->states, current->count);
+            const RNPhysicalDisplayState *master = find_matching_mirror_master(exp, current->states, current->count);
+            if (!cur || !master || master->displayID == 0) continue;
+            if (cur->mirrorOfDisplayID != master->displayID) {
+                CGError err = CGConfigureDisplayMirrorOfDisplay(cfg, cur->displayID, master->displayID);
+                if (err != kCGErrorSuccess) return err;
+            }
+        }
+
         return kCGErrorSuccess;
     });
+}
 
+static bool restore_physical_displays_if_drifted(const RNPhysicalDisplaySnapshot *expected,
+                                                 CGDirectDisplayID vdid)
+{
+    if (!expected || expected->count == 0) return false;
+    RNPhysicalDisplaySnapshot current = capture_physical_displays(vdid);
+    if (!rn_physical_displays_drifted(expected->states, expected->count, current.states, current.count)) {
+        free_physical_snapshot(&current);
+        return false;
+    }
+
+    CGDisplayModeRef *resolvedModes = calloc(expected->count, sizeof(CGDisplayModeRef));
+    if (!resolvedModes) {
+        free_physical_snapshot(&current);
+        return false;
+    }
+    for (size_t i = 0; i < expected->count; i++) {
+        const RNPhysicalDisplayState *exp = &expected->states[i];
+        if (!exp->isActive || state_is_mirror_slave(exp) || !exp->hasMode) continue;
+        const RNPhysicalDisplayState *cur = find_matching_state(exp, current.states, current.count);
+        if (!cur) continue;
+        resolvedModes[i] = copy_matching_display_mode(cur->displayID, exp, expected->modes[i]);
+    }
+
+    int32_t anchorX = 0;
+    int32_t anchorY = 0;
+    bool hasAnchor = (vdid != 0) && CGDisplayIsOnline(vdid)
+        && anchor_origin_from_snapshot(expected, &anchorX, &anchorY);
+
+    CGError err = run_physical_restore_transaction(expected, &current, resolvedModes,
+                                                   vdid, hasAnchor, anchorX, anchorY);
+    if (err != kCGErrorSuccess && hasAnchor) {
+        err = run_physical_restore_transaction(expected, &current, resolvedModes,
+                                               vdid, false, 0, 0);
+    }
+    if (err != kCGErrorSuccess) {
+        os_log_error(OS_LOG_DEFAULT, "ring: failed to restore drifted physical display configuration (CGError=%d)", err);
+    }
+
+    for (size_t i = 0; i < expected->count; i++) {
+        if (resolvedModes[i]) CGDisplayModeRelease(resolvedModes[i]);
+    }
+    free(resolvedModes);
     free_physical_snapshot(&current);
+    return err == kCGErrorSuccess;
+}
+
+static void destroy_guard(RNDisplayRestoreGuard *guard)
+{
+    if (!guard) return;
+    free_physical_snapshot(&guard->expected);
+    free(guard);
+}
+
+static void disarm_active_guard(void)
+{
+    RNDisplayRestoreGuard *stale = NULL;
+    os_unfair_lock_lock(&g_guard_lock);
+    g_guard_generation++;
+    if (g_active_guard) {
+        stale = g_active_guard;
+        stale->active = false;
+        g_active_guard = NULL;
+    }
+    os_unfair_lock_unlock(&g_guard_lock);
+    destroy_guard(stale);
+}
+
+static void evaluate_restore_guard(uint64_t generation, bool timedOut)
+{
+    RNDisplayRestoreGuard *guard = NULL;
+    bool shouldRestore = false;
+
+    os_unfair_lock_lock(&g_guard_lock);
+    if (g_active_guard && g_active_guard->active && g_active_guard->generation == generation) {
+        bool ready = g_active_guard->expectOnline
+            ? (CGDisplayIsOnline(g_active_guard->vdid) && !CGRectIsEmpty(CGDisplayBounds(g_active_guard->vdid)))
+            : !CGDisplayIsOnline(g_active_guard->vdid);
+        if (ready || timedOut) {
+            guard = g_active_guard;
+            guard->active = false;
+            g_active_guard = NULL;
+            shouldRestore = ready && !timedOut;
+        }
+    }
+    os_unfair_lock_unlock(&g_guard_lock);
+
+    if (!guard) return;
+    if (shouldRestore) {
+        restore_physical_displays_if_drifted(&guard->expected, guard->expectOnline ? guard->vdid : 0);
+    }
+    destroy_guard(guard);
+}
+
+static void virtual_display_reconfig_callback(CGDirectDisplayID display,
+                                              CGDisplayChangeSummaryFlags flags,
+                                              void *userInfo)
+{
+    (void)display;
+    (void)userInfo;
+    if (flags & kCGDisplayBeginConfigurationFlag) return;
+
+    uint64_t gen = 0;
+    os_unfair_lock_lock(&g_guard_lock);
+    if (g_active_guard && g_active_guard->active) {
+        gen = g_active_guard->generation;
+    }
+    os_unfair_lock_unlock(&g_guard_lock);
+
+    if (gen != 0) {
+        dispatch_async(rn_virtual_display_queue(), ^{
+            evaluate_restore_guard(gen, false);
+        });
+    }
+}
+
+static void ensure_reconfig_callback_registered(void)
+{
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        CGDisplayRegisterReconfigurationCallback(virtual_display_reconfig_callback, NULL);
+    });
+}
+
+static void arm_restore_guard(RNPhysicalDisplaySnapshot *expectedOwnership,
+                              CGDirectDisplayID vdid,
+                              bool expectOnline,
+                              uint64_t timeoutMs)
+{
+    if (!expectedOwnership || expectedOwnership->count == 0 || vdid == 0) return;
+
+    RNDisplayRestoreGuard *guard = calloc(1, sizeof(RNDisplayRestoreGuard));
+    if (!guard) return;
+
+    guard->vdid = vdid;
+    guard->expectOnline = expectOnline;
+    guard->expected = *expectedOwnership;
+    memset(expectedOwnership, 0, sizeof(*expectedOwnership));
+    guard->active = true;
+
+    RNDisplayRestoreGuard *stale = NULL;
+    uint64_t gen = 0;
+    os_unfair_lock_lock(&g_guard_lock);
+    gen = ++g_guard_generation;
+    guard->generation = gen;
+    if (g_active_guard) {
+        stale = g_active_guard;
+        stale->active = false;
+    }
+    g_active_guard = guard;
+    os_unfair_lock_unlock(&g_guard_lock);
+
+    destroy_guard(stale);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeoutMs * NSEC_PER_MSEC)),
+                   rn_virtual_display_queue(), ^{
+        evaluate_restore_guard(gen, true);
+    });
 }
 
 RNVirtualDisplayHandle rn_virtual_display_create(uint32_t width, uint32_t height, bool hiDPI)
 {
     if (width == 0 || height == 0) return NULL;
+    disarm_active_guard();
+    ensure_reconfig_callback_registered();
+
     RNPhysicalDisplaySnapshot before = capture_physical_displays(0);
     uint32_t serialNum = rn_virtual_display_serial_for_displays(before.states, before.count);
     RNVirtualDisplayHandle result = NULL;
@@ -509,7 +793,7 @@ RNVirtualDisplayHandle rn_virtual_display_create(uint32_t width, uint32_t height
             descriptor.sizeInMillimeters = CGSizeMake(480, 270);
             descriptor.maxPixelsWide = hiDPI ? width * 2 : width;
             descriptor.maxPixelsHigh = hiDPI ? height * 2 : height;
-            descriptor.queue = dispatch_get_main_queue();
+            descriptor.queue = rn_virtual_display_queue();
 
             id<RNVirtualDisplayObject> display = [(id<RNVirtualDisplayObject>)[displayClass alloc] initWithDescriptor:descriptor];
             id<RNVirtualDisplayMode> mode = display
@@ -521,15 +805,19 @@ RNVirtualDisplayHandle rn_virtual_display_create(uint32_t width, uint32_t height
                 settings.modes = @[mode];
                 if ([display applySettings:settings] && display.displayID != 0) {
                     CGDirectDisplayID vdid = display.displayID;
-                    if (before.count > 0) {
-                        wait_for_display_presence(vdid, true, 100);
-                        restore_physical_displays_if_drifted(&before, vdid);
-                    }
                     result = calloc(1, sizeof(struct RNVirtualDisplayRef));
                     if (result) {
                         result->display = CFBridgingRetain(display);
                         result->displayID = vdid;
                         result->createdSerialNum = serialNum;
+                        if (before.count > 0) {
+                            bool restoredNow = CGDisplayIsOnline(vdid)
+                                && !CGRectIsEmpty(CGDisplayBounds(vdid))
+                                && restore_physical_displays_if_drifted(&before, vdid);
+                            if (!restoredNow) {
+                                arm_restore_guard(&before, vdid, true, 1500);
+                            }
+                        }
                     }
                 }
             }
@@ -549,6 +837,8 @@ bool rn_virtual_display_reposition(RNVirtualDisplayHandle handle)
 {
     if (!handle || handle->displayID == 0) return false;
     CGDirectDisplayID vdid = handle->displayID;
+    if (!CGDisplayIsOnline(vdid)) return false;
+
     RNPhysicalDisplaySnapshot physical = capture_physical_displays(vdid);
     int32_t originX = 0;
     int32_t originY = 0;
@@ -558,8 +848,10 @@ bool rn_virtual_display_reposition(RNVirtualDisplayHandle handle)
     }
 
     CGRect currentBounds = CGDisplayBounds(vdid);
-    if (!CGRectIsEmpty(currentBounds)
-        && !CGDisplayIsInMirrorSet(vdid)
+    if (!CGRectIsNull(currentBounds)
+        && !CGRectIsEmpty(currentBounds)
+        && !CGRectIsInfinite(currentBounds)
+        && CGDisplayMirrorsDisplay(vdid) == kCGNullDirectDisplay
         && llround(CGRectGetMinX(currentBounds)) == originX
         && llround(CGRectGetMinY(currentBounds)) == originY) {
         free_physical_snapshot(&physical);
@@ -571,7 +863,7 @@ bool rn_virtual_display_reposition(RNVirtualDisplayHandle handle)
 
     bool persist = (currentSerial == handle->createdSerialNum);
     CGError err = apply_display_config(persist, ^CGError(CGDisplayConfigRef cfg) {
-        if (CGDisplayIsInMirrorSet(vdid)) {
+        if (CGDisplayMirrorsDisplay(vdid) != kCGNullDirectDisplay) {
             CGError mirrorErr = CGConfigureDisplayMirrorOfDisplay(cfg, vdid, kCGNullDirectDisplay);
             if (mirrorErr != kCGErrorSuccess) return mirrorErr;
         }
@@ -583,6 +875,9 @@ bool rn_virtual_display_reposition(RNVirtualDisplayHandle handle)
 void rn_virtual_display_destroy(RNVirtualDisplayHandle handle)
 {
     if (!handle) return;
+    disarm_active_guard();
+    ensure_reconfig_callback_registered();
+
     CGDirectDisplayID vdid = handle->displayID;
     RNPhysicalDisplaySnapshot before = capture_physical_displays(vdid);
 
@@ -596,8 +891,10 @@ void rn_virtual_display_destroy(RNVirtualDisplayHandle handle)
     free(handle);
 
     if (vdid != 0 && before.count > 0) {
-        wait_for_display_presence(vdid, false, 200);
-        restore_physical_displays_if_drifted(&before, 0);
+        bool restoredNow = !CGDisplayIsOnline(vdid) && restore_physical_displays_if_drifted(&before, 0);
+        if (!restoredNow) {
+            arm_restore_guard(&before, vdid, false, 2000);
+        }
     }
     free_physical_snapshot(&before);
 }

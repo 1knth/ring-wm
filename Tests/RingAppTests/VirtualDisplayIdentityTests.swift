@@ -8,6 +8,7 @@ import Testing
         hasUUID: Bool = true,
         isActive: Bool = true,
         isMain: Bool = true,
+        hasMode: Bool = true,
         modeID: Int32 = 37,
         width: UInt32 = 1720,
         height: UInt32 = 720,
@@ -29,6 +30,7 @@ import Testing
         }
         state.isActive = isActive
         state.isMain = isMain
+        state.hasMode = hasMode
         state.ioDisplayModeID = modeID
         state.width = width
         state.height = height
@@ -47,6 +49,20 @@ import Testing
         return state
     }
 
+    private static func serial(_ displays: [RNPhysicalDisplayState]) -> UInt32 {
+        displays.withUnsafeBufferPointer {
+            rn_virtual_display_serial_for_displays($0.baseAddress, $0.count)
+        }
+    }
+
+    private static func drifted(expected: [RNPhysicalDisplayState], current: [RNPhysicalDisplayState]) -> Bool {
+        expected.withUnsafeBufferPointer { exp in
+            current.withUnsafeBufferPointer { cur in
+                rn_physical_displays_drifted(exp.baseAddress, exp.count, cur.baseAddress, cur.count)
+            }
+        }
+    }
+
     @Test func serialAvoidsLegacyAndZero() {
         let empty = rn_virtual_display_serial_for_displays(nil, 0)
         #expect(empty >= 2)
@@ -54,35 +70,34 @@ import Testing
         let builtin = Self.makeDisplay(id: 1, uuidByte: 0x01, isMain: true, modeID: 6, width: 1470, height: 956,
                                        pixelWidth: 2940, pixelHeight: 1912, originX: 0, originY: 0)
         let dell = Self.makeDisplay(id: 2, uuidByte: 0x02, isMain: false)
-        let serial = [builtin, dell].withUnsafeBufferPointer {
-            rn_virtual_display_serial_for_displays($0.baseAddress, $0.count)
-        }
-        #expect(serial >= 2)
-        #expect(serial != empty)
+        let value = Self.serial([builtin, dell])
+        #expect(value >= 2)
+        #expect(value != empty)
     }
 
-    @Test func serialIsStableAcrossOrderAndDisplayIDReassignment() {
+    @Test func serialIsStableAcrossOrderDisplayIDAndEphemeralMetadata() {
         let builtin = Self.makeDisplay(id: 1, uuidByte: 0x01, isMain: true, modeID: 6, width: 1470, height: 956,
                                        pixelWidth: 2940, pixelHeight: 1912, originX: 0, originY: 0)
-        let dell = Self.makeDisplay(id: 2, uuidByte: 0x02, isMain: false)
-        let dellReassigned = Self.makeDisplay(id: 9, uuidByte: 0x02, isMain: false)
+        let dell = Self.makeDisplay(id: 2, uuidByte: 0x02, isMain: false, modeID: 37,
+                                    refreshMilliHz: 60_000, modeIOFlags: 0x2000001, rotation: 0)
+        let dellWithEphemeralDiffs = Self.makeDisplay(id: 9, uuidByte: 0x02, isMain: false, modeID: 99,
+                                                      refreshMilliHz: 59_940, modeIOFlags: 0x1, rotation: 360)
+        let inactiveClamshellA = Self.makeDisplay(id: 3, uuidByte: 0x03, isActive: false, isMain: false,
+                                                  modeID: 6, width: 1470, height: 956, originX: 0, originY: 0)
+        let inactiveClamshellB = Self.makeDisplay(id: 3, uuidByte: 0x03, isActive: false, isMain: false,
+                                                  modeID: 8, width: 1710, height: 1112, originX: 100, originY: 200)
 
-        let first = [builtin, dell].withUnsafeBufferPointer {
-            rn_virtual_display_serial_for_displays($0.baseAddress, $0.count)
-        }
-        let reversedAndReassigned = [dellReassigned, builtin].withUnsafeBufferPointer {
-            rn_virtual_display_serial_for_displays($0.baseAddress, $0.count)
-        }
-        #expect(first == reversedAndReassigned)
+        let base = Self.serial([builtin, dell])
+        #expect(base == Self.serial([dellWithEphemeralDiffs, builtin]))
+        #expect(base == Self.serial([builtin, dell, inactiveClamshellA]))
+        #expect(base == Self.serial([builtin, dell, inactiveClamshellB]))
     }
 
-    @Test func serialChangesWhenPhysicalDisplaySettingsChange() {
+    @Test func serialChangesWhenPersistedPhysicalDisplaySettingsChange() {
         let builtin = Self.makeDisplay(id: 1, uuidByte: 0x01, isMain: true, modeID: 6, width: 1470, height: 956,
                                        pixelWidth: 2940, pixelHeight: 1912, originX: 0, originY: 0)
         let baseDell = Self.makeDisplay(id: 2, uuidByte: 0x02, isMain: false)
-        let baseSerial = [builtin, baseDell].withUnsafeBufferPointer {
-            rn_virtual_display_serial_for_displays($0.baseAddress, $0.count)
-        }
+        let baseSerial = Self.serial([builtin, baseDell])
 
         let variants: [RNPhysicalDisplayState] = [
             Self.makeDisplay(id: 2, uuidByte: 0x02, isMain: false, modeID: 49, width: 3440, height: 1440,
@@ -96,9 +111,7 @@ import Testing
         ]
 
         for variant in variants {
-            let changed = [builtin, variant].withUnsafeBufferPointer {
-                rn_virtual_display_serial_for_displays($0.baseAddress, $0.count)
-            }
+            let changed = Self.serial([builtin, variant])
             #expect(changed != baseSerial)
             #expect(changed >= 2)
         }
@@ -121,31 +134,42 @@ import Testing
         #expect(Self.drifted(expected: expected, current: [builtin, dellMirroredToVirtual]))
     }
 
-    @Test func driftDetectionHandlesUnpluggedInactiveAndMirroredDisplays() {
+    @Test func driftDetectionBailsOutOnHotplugClamshellAndSleep() {
         let builtin = Self.makeDisplay(id: 1, uuidByte: 0x01, isMain: true, modeID: 6, width: 1470, height: 956,
                                        pixelWidth: 2940, pixelHeight: 1912, originX: 0, originY: 0)
-        let dell = Self.makeDisplay(id: 2, uuidByte: 0x02, isMain: false)
-        let inactiveClamshell = Self.makeDisplay(id: 1, uuidByte: 0x01, isActive: false, isMain: false,
-                                                 modeID: 6, width: 1470, height: 956, originX: 0, originY: 0)
-        let inactiveDifferentMode = Self.makeDisplay(id: 1, uuidByte: 0x01, isActive: false, isMain: false,
-                                                     modeID: 8, width: 1710, height: 1112, originX: 0, originY: 0)
+        let dellDual = Self.makeDisplay(id: 2, uuidByte: 0x02, isMain: false)
+        let dellClamshell = Self.makeDisplay(id: 2, uuidByte: 0x02, isMain: true, modeID: 52,
+                                             width: 2048, height: 858, pixelWidth: 4096, pixelHeight: 1716,
+                                             refreshMilliHz: 100_000, originX: 0, originY: 0)
+        let builtinSleeping = Self.makeDisplay(id: 1, uuidByte: 0x01, isActive: false, isMain: false,
+                                               modeID: 8, width: 1710, height: 1112, originX: 0, originY: 0)
 
-        #expect(!Self.drifted(expected: [builtin, dell], current: [builtin]))
-        #expect(!Self.drifted(expected: [inactiveClamshell, dell], current: [inactiveDifferentMode, dell]))
-
-        let mirrorSlave = Self.makeDisplay(id: 2, uuidByte: 0x02, isActive: false, isMain: false,
-                                           mirrorOfDisplayID: 1, mirrorOfUUIDByte: 0x01)
-        let unmirroredSlave = Self.makeDisplay(id: 2, uuidByte: 0x02, isActive: true, isMain: false)
-        #expect(!Self.drifted(expected: [builtin, mirrorSlave], current: [builtin, mirrorSlave]))
-        #expect(Self.drifted(expected: [builtin, mirrorSlave], current: [builtin, unmirroredSlave]))
-        #expect(!Self.drifted(expected: [builtin, mirrorSlave], current: [unmirroredSlave]))
+        #expect(!Self.drifted(expected: [builtin, dellDual], current: [dellClamshell]))
+        #expect(!Self.drifted(expected: [builtin], current: [builtin, dellDual]))
+        #expect(!Self.drifted(expected: [builtin, dellDual], current: [builtinSleeping, dellClamshell]))
+        #expect(!Self.drifted(expected: [builtinSleeping, dellDual], current: [builtinSleeping, dellDual]))
     }
 
-    private static func drifted(expected: [RNPhysicalDisplayState], current: [RNPhysicalDisplayState]) -> Bool {
-        expected.withUnsafeBufferPointer { exp in
-            current.withUnsafeBufferPointer { cur in
-                rn_physical_displays_drifted(exp.baseAddress, exp.count, cur.baseAddress, cur.count)
-            }
-        }
+    @Test func driftDetectionHandlesFallbackIDsMirrorsAndNullMode() {
+        let masterNoUUID = Self.makeDisplay(id: 10, hasUUID: false, isMain: true, modeID: 6,
+                                            width: 1470, height: 956, pixelWidth: 2940, pixelHeight: 1912,
+                                            originX: 0, originY: 0)
+        let slaveNoUUID = Self.makeDisplay(id: 20, hasUUID: false, isActive: false, isMain: false,
+                                           mirrorOfDisplayID: 10)
+        let unmirroredNoUUID = Self.makeDisplay(id: 20, hasUUID: false, isActive: true, isMain: false)
+
+        #expect(!Self.drifted(expected: [masterNoUUID, slaveNoUUID], current: [masterNoUUID, slaveNoUUID]))
+        #expect(Self.drifted(expected: [masterNoUUID, slaveNoUUID], current: [masterNoUUID, unmirroredNoUUID]))
+        #expect(Self.serial([masterNoUUID, slaveNoUUID]) != Self.serial([masterNoUUID, unmirroredNoUUID]))
+
+        let expNullMode = Self.makeDisplay(id: 2, uuidByte: 0x02, isMain: false, hasMode: false, modeID: 0,
+                                           width: 0, height: 0, pixelWidth: 0, pixelHeight: 0)
+        let curWithMode = Self.makeDisplay(id: 2, uuidByte: 0x02, isMain: false, hasMode: true, modeID: 49,
+                                           width: 3440, height: 1440, pixelWidth: 3440, pixelHeight: 1440)
+        let curShifted = Self.makeDisplay(id: 2, uuidByte: 0x02, isMain: false, hasMode: true, modeID: 49,
+                                          width: 3440, height: 1440, pixelWidth: 3440, pixelHeight: 1440,
+                                          originX: -3440, originY: -720)
+        #expect(!Self.drifted(expected: [expNullMode], current: [curWithMode]))
+        #expect(Self.drifted(expected: [expNullMode], current: [curShifted]))
     }
 }
