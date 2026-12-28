@@ -65,7 +65,7 @@ Your windows now tile themselves. The default modifier is Option (`⌥`):
 | `⌥ ,` / `⌥ /` | Accordion / tabbed toggle, or tiled / toggle split layout |
 | `` ⌥ ` `` | Enter monitor leader mode (`1`–`4`, `Tab`, `H/J/K/L`, plus `⇧` to move) |
 | `⌥ F` | Toggle fullscreen |
-| `⌥ ⇧ Space` | Float or tile the window |
+| `⌥ ⇧ F` | Float or tile the window |
 | `⌥ ⇧ Q` | Close the window |
 | `⌥ ⇧ E` | Exit ring and put windows back where they were |
 

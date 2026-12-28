@@ -283,7 +283,8 @@ extension WindowManager {
     static let agentDisplayMenuBarHeight: CGFloat = 32
     static let agentDisplayCascadeStep: CGFloat = 24
     static let agentDisplayEvacuationTimeout: TimeInterval = 0.5
-    static let agentDisplayIdleTeardownDelay: TimeInterval = 1.5
+    static let agentDisplayRestoreWaitTimeout: TimeInterval = 0.8
+    static let agentDisplayIdleTeardownDelay: TimeInterval = 30.0
 
     func agentDisplayUsableFrame(on display: AgentDisplayInfo) -> CGRect {
         let topInset = display.frame.height > Self.agentDisplayMenuBarHeight ? Self.agentDisplayMenuBarHeight : 0
@@ -324,56 +325,57 @@ extension WindowManager {
     func evacuateAgentDisplay() {
         cancelAgentDisplayTeardown()
         guard !isEvacuatingAgentDisplay else { return }
-        guard let ad = server.agentDisplay else {
-            server.releaseAgentDisplay()
-            updatePointerFence()
-            return
-        }
         isEvacuatingAgentDisplay = true
         defer { isEvacuatingAgentDisplay = false }
-        server.stopRecordings()
-        var moves: [UInt64: [UInt32]] = [:]
-        var frameWrites: [(id: UInt32, record: WindowRecord, frame: CGRect)] = []
-        let fallbackFrame = tree.outputs.first?.output?.visibleFrame ?? tree.outputs.first?.output?.frame
-        let fallbackHome = tree.outputs.first?.output.flatMap { spaceKeys[$0.uuid] }.flatMap { stages.home[$0] }
-            ?? stages.home.values.first
-            ?? displaySpaces.first?.shown
-        for id in records.keys.sorted() {
-            guard let record = records[id], record.stage == .managed,
-                  isOnAgentDisplay(id, record.facts, on: ad) else { continue }
-            if usesSpaces {
-                let outputUUID = tree.con(window: id)?.outputCon?.output?.uuid ?? tree.outputs.first?.output?.uuid
-                let key = outputUUID.flatMap { spaceKeys[$0] }
-                if let home = key.flatMap({ stages.home[$0] }) ?? fallbackHome, record.facts.spaceID != home {
-                    moves[home, default: []].append(id)
+        if let ad = server.agentDisplay {
+            server.stopRecordings()
+            var moves: [UInt64: [UInt32]] = [:]
+            var frameWrites: [(id: UInt32, record: WindowRecord, frame: CGRect)] = []
+            let fallbackFrame = tree.outputs.first?.output?.visibleFrame ?? tree.outputs.first?.output?.frame
+            let fallbackHome = tree.outputs.first?.output.flatMap { spaceKeys[$0.uuid] }.flatMap { stages.home[$0] }
+                ?? stages.home.values.first
+                ?? displaySpaces.first?.shown
+            for id in records.keys.sorted() {
+                guard let record = records[id], record.stage == .managed,
+                      isOnAgentDisplay(id, record.facts, on: ad) else { continue }
+                if usesSpaces {
+                    let outputUUID = tree.con(window: id)?.outputCon?.output?.uuid ?? tree.outputs.first?.output?.uuid
+                    let key = outputUUID.flatMap { spaceKeys[$0] }
+                    if let home = key.flatMap({ stages.home[$0] }) ?? fallbackHome, record.facts.spaceID != home {
+                        moves[home, default: []].append(id)
+                    }
+                }
+                if let targetFrame = lastRender?.placement(of: id)?.frame ?? fallbackFrame {
+                    frameWrites.append((id, record, targetFrame))
                 }
             }
-            if let targetFrame = lastRender?.placement(of: id)?.frame ?? fallbackFrame {
-                frameWrites.append((id, record, targetFrame))
-            }
-        }
-        for space in moves.keys.sorted() {
-            guard let windows = moves[space], server.move(windows, toSpace: space) else { continue }
-            for id in windows {
-                records[id]?.facts.spaceID = space
-            }
-        }
-        if apps.isTrusted {
-            var pendingWrites = 0
-            for entry in frameWrites {
-                ledger.invalidate(entry.id)
-                pendingWrites += 1
-                apps.setFrame(entry.id, pid: entry.record.pid, to: entry.frame) { _ in
-                    pendingWrites -= 1
+            for space in moves.keys.sorted() {
+                guard let windows = moves[space], server.move(windows, toSpace: space) else { continue }
+                for id in windows {
+                    records[id]?.facts.spaceID = space
                 }
-                entry.record.facts.frame = entry.frame
             }
-            if pendingWrites > 0 {
-                scheduler.pump(until: { pendingWrites == 0 }, timeout: Self.agentDisplayEvacuationTimeout)
+            if apps.isTrusted {
+                var pendingWrites = 0
+                for entry in frameWrites {
+                    ledger.invalidate(entry.id)
+                    pendingWrites += 1
+                    apps.setFrame(entry.id, pid: entry.record.pid, to: entry.frame) { _ in
+                        pendingWrites -= 1
+                    }
+                    entry.record.facts.frame = entry.frame
+                }
+                if pendingWrites > 0 {
+                    scheduler.pump(until: { pendingWrites == 0 }, timeout: Self.agentDisplayEvacuationTimeout)
+                }
             }
         }
         server.releaseAgentDisplay()
         updatePointerFence()
+        if server.hasPendingVirtualDisplayRestore {
+            scheduler.pump(until: { !self.server.hasPendingVirtualDisplayRestore },
+                           timeout: Self.agentDisplayRestoreWaitTimeout)
+        }
     }
 
     private func hiddenAgentDisplaySpace(for pid: Int32) -> UInt64? {

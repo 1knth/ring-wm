@@ -65,6 +65,7 @@ protocol WindowServer: AnyObject {
     var agentDisplay: AgentDisplayInfo? { get }
     var hasAgentDisplayHandle: Bool { get }
     var agentDisplayNeedsReposition: Bool { get }
+    var hasPendingVirtualDisplayRestore: Bool { get }
 
     func ensureAgentDisplay() -> AgentDisplayInfo?
     func releaseAgentDisplay()

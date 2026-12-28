@@ -468,8 +468,11 @@ static CGDisplayModeRef copy_matching_display_mode(CGDirectDisplayID displayID,
                                                    CGDisplayModeRef fallbackMode)
 {
     if (!target || !target->hasMode) return NULL;
-    NSDictionary *options = @{ (__bridge NSString *)kCGDisplayShowDuplicateLowResolutionModes: @YES };
-    CFArrayRef modes = CGDisplayCopyAllDisplayModes(displayID, (__bridge CFDictionaryRef)options);
+    CFArrayRef modes = NULL;
+    @autoreleasepool {
+        NSDictionary *options = @{ (__bridge NSString *)kCGDisplayShowDuplicateLowResolutionModes: @YES };
+        modes = CGDisplayCopyAllDisplayModes(displayID, (__bridge CFDictionaryRef)options);
+    }
     CGDisplayModeRef exactIDMatch = NULL;
     CGDisplayModeRef exactFieldMatch = NULL;
     CGDisplayModeRef roundedHzMatch = NULL;
@@ -737,6 +740,9 @@ static void evaluate_restore_guard_on_config_queue(uint64_t generation, bool fin
         RNDisplayRestoreGuard *guard = (g_active_guard && g_active_guard->active && g_active_guard->generation == generation)
             ? g_active_guard
             : NULL;
+        if (guard) {
+            guard->sawVirtualTransition = true;
+        }
         os_unfair_lock_unlock(&g_guard_lock);
         if (!guard) return;
 
@@ -785,8 +791,10 @@ static void virtual_display_reconfig_callback(CGDirectDisplayID display,
     if (g_active_guard && g_active_guard->active) {
         CGDirectDisplayID targetVdid = g_active_guard->vdid;
         bool expectOnline = g_active_guard->expectOnline;
-        bool isVirtualTransition = (display == targetVdid)
-            && (expectOnline ? ((flags & kCGDisplayAddFlag) != 0) : ((flags & kCGDisplayRemoveFlag) != 0));
+        CGDisplayChangeSummaryFlags transitionMask = expectOnline
+            ? (kCGDisplayAddFlag | kCGDisplayEnabledFlag)
+            : (kCGDisplayRemoveFlag | kCGDisplayDisabledFlag);
+        bool isVirtualTransition = (display == targetVdid) && ((flags & transitionMask) != 0);
         if (isVirtualTransition) {
             g_active_guard->sawVirtualTransition = true;
             gen = g_active_guard->generation;
@@ -1015,4 +1023,12 @@ void rn_virtual_display_destroy(RNVirtualDisplayHandle handle)
             evaluate_restore_guard_on_config_queue(armedGeneration, false);
         });
     }
+}
+
+bool rn_virtual_display_has_pending_restore_guard(void)
+{
+    os_unfair_lock_lock(&g_guard_lock);
+    bool pending = (g_active_guard != NULL && g_active_guard->active);
+    os_unfair_lock_unlock(&g_guard_lock);
+    return pending;
 }
