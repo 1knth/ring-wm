@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 version="${1:-}"
-[[ "$version" =~ ^[0-9]+\.[0-9]+$ ]] || { echo 'Usage: scripts/package-dmg.sh X.Y' >&2; exit 1; }
+[[ "$version" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]] || { echo 'Usage: scripts/package-dmg.sh X.Y[.Z]' >&2; exit 1; }
 
 VERSION="$version" BUILD="$(( $(git rev-list --count HEAD) + 100 ))" scripts/bundle.sh
 
