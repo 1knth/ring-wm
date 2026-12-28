@@ -654,6 +654,23 @@ func windowsTakeAFreeNumberWhenTheirsIsAssignedToAnotherMonitor(focusUnplugged: 
     expectSound(tree)
 }
 
+@Test func windowsKeepTheirNumberWhenItIsAssignedToTheMonitorLeft() throws {
+    var settings = outputScopedSettings()
+    settings.workspaceAssignments = [TreeSettings.WorkspaceAssignment(workspace: "3", outputs: ["Built-in"])]
+    let tree = Tree(settings: settings)
+    let laptop = tree.addOutput(display("Built-in", x: 0, primary: true))
+    let external = tree.addOutput(display("DELL", x: 1000))
+    tree.focusOutput(laptop)
+    try open(tree, "a", onNumber: "2")
+    tree.focusOutput(external)
+    try open(tree, "d", onNumber: "3")
+    tree.focusOutput(laptop)
+
+    tree.removeOutput(external)
+    #expect(tree.dump() == "Built-in{>2:H[a*] 3:H[d]}")
+    expectSound(tree)
+}
+
 @Test func windowsJoinTheirNumberHereWhenItWasMovedAwayFromItsAssignedMonitor() throws {
     var settings = outputScopedSettings()
     settings.workspaceAssignments = [TreeSettings.WorkspaceAssignment(workspace: "1", outputs: ["LG"])]

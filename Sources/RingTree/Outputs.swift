@@ -152,7 +152,7 @@ public extension Tree {
                 var name = scopedWorkspaceName(text: unprefixed, on: output)
                 guard name != workspace.name else { continue }
                 let sameNumber = output.nodes.first { $0.name == name }
-                if sameNumber == nil, assignedOutput(forScopedName: name) != nil {
+                if sameNumber == nil, let assigned = assignedOutput(forScopedName: name), assigned !== output {
                     name = unusedScopedWorkspaceName(on: output)
                 }
                 if workspace.name == oldPreviousName { previousWorkspaceName = name }
