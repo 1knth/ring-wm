@@ -369,11 +369,7 @@ final class AgentRecorder: NSObject, SCStreamDelegate, SCStreamOutput {
 
     func start(completion: @escaping (String?) -> Void) {
         queue.async { [weak self] in
-            guard let self else {
-                DispatchQueue.main.async { completion("recording stopped") }
-                return
-            }
-            guard self.state == .starting else {
+            guard let self, self.state == .starting else {
                 DispatchQueue.main.async { completion("recording stopped") }
                 return
             }
@@ -671,21 +667,19 @@ final class AgentRecorder: NSObject, SCStreamDelegate, SCStreamOutput {
                 self.writer.cancelWriting()
                 try? FileManager.default.removeItem(at: self.outputURL)
                 let finalError = error ?? (!self.stopCompletions.isEmpty ? "no frames were recorded" : nil)
-                self.completeFinishOnQueue(error: finalError, stopError: clearStopError ? nil : finalError)
+                self.completeFinishOnQueue(error: finalError, clearStopError: clearStopError)
                 return
             }
             guard self.writer.status == .writing else {
                 let writerError = self.writer.status == .failed ? self.writer.error?.localizedDescription : nil
-                let finalError = error ?? writerError
-                self.completeFinishOnQueue(error: finalError, stopError: clearStopError ? nil : finalError)
+                self.completeFinishOnQueue(error: error ?? writerError, clearStopError: clearStopError)
                 return
             }
             self.input.markAsFinished()
             self.writer.finishWriting {
                 self.queue.async {
                     let writerError = self.writer.status == .failed ? self.writer.error?.localizedDescription : nil
-                    let finalError = error ?? writerError
-                    self.completeFinishOnQueue(error: finalError, stopError: clearStopError ? nil : finalError)
+                    self.completeFinishOnQueue(error: error ?? writerError, clearStopError: clearStopError)
                 }
             }
         }
@@ -701,7 +695,7 @@ final class AgentRecorder: NSObject, SCStreamDelegate, SCStreamOutput {
         }
     }
 
-    private func completeFinishOnQueue(error: String?, stopError: String?) {
+    private func completeFinishOnQueue(error: String?, clearStopError: Bool) {
         guard state != .finished else { return }
         state = .finished
         latestFrame = nil
@@ -711,6 +705,7 @@ final class AgentRecorder: NSObject, SCStreamDelegate, SCStreamOutput {
         stopCompletions.removeAll()
         let ended = onEnded
         onEnded = nil
+        let stopError = clearStopError ? nil : error
         closed.signal()
         DispatchQueue.main.async {
             ended?(error)

@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `agent [@<slot>] borrow` command for borrowing an existing window (`[id=<window>]`) into a slot for hidden background automation with single-owner conflict protection, active-user window protection, popup restriction, and `borrowed_pids` reporting in `agent sessions`.
 - `agent [@<slot>|all] done` command for slot-scoped agent teardown (cancelling in-flight launches and pending pointer/recording work, stopping active recordings, dropping synthetic focus, un-borrowing matching windows, and terminating matching launched apps with an asynchronous `SIGTERM` fallback).
 - Lazy off-screen virtual display hosting for hidden agent and borrowed windows with automatic idle teardown once no sessions, recordings, or windows remain on the virtual display.
 

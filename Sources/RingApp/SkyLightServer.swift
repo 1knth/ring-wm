@@ -147,7 +147,6 @@ final class SkyLightServer: WindowServer {
         virtualDisplayUUID = nil
         virtualDisplayHandle = handle
         var positioned = rn_virtual_display_reposition(handle)
-        recordVirtualDisplayUUID(for: displayID)
         var info = refreshAgentDisplayInfo(displayID: displayID)
         var attempts = 0
         while (info == nil || (capabilities.moveToSpace && info?.spaceID == 0)), attempts < 50 {
@@ -189,17 +188,19 @@ final class SkyLightServer: WindowServer {
         }
     }
 
-    private func recordVirtualDisplayUUID(for displayID: UInt32) {
-        guard virtualDisplayUUID == nil, displayID != 0,
-              let uuid = CGDisplayCreateUUIDFromDisplayID(displayID).map({
-                  CFUUIDCreateString(nil, $0.takeRetainedValue()) as String
-              }), !uuid.isEmpty else { return }
-        virtualDisplayUUID = uuid
+    private func matchesVirtualUUID(_ uuid: String) -> Bool {
+        guard let virtualDisplayUUID, !uuid.isEmpty else { return false }
+        return uuid.caseInsensitiveCompare(virtualDisplayUUID) == .orderedSame
     }
 
     @discardableResult
     private func refreshAgentDisplayInfo(displayID: UInt32) -> AgentDisplayInfo? {
-        recordVirtualDisplayUUID(for: displayID)
+        if virtualDisplayUUID == nil, displayID != 0,
+           let uuid = CGDisplayCreateUUIDFromDisplayID(displayID).map({
+               CFUUIDCreateString(nil, $0.takeRetainedValue()) as String
+           }), !uuid.isEmpty {
+            virtualDisplayUUID = uuid
+        }
         let frame = rn_virtual_display_bounds(displayID)
         guard !frame.isNull, !frame.isEmpty else { return nil }
         var spaceID: UInt64 = 0
@@ -208,11 +209,7 @@ final class SkyLightServer: WindowServer {
             defer { rn_display_list_free(&list) }
             for display in UnsafeBufferPointer(start: list.displays, count: list.count) {
                 let displayUUID = String(cString: display.uuid)
-                let matchesID = display.displayID == displayID
-                let matchesUUID = virtualDisplayUUID.map {
-                    !displayUUID.isEmpty && displayUUID.caseInsensitiveCompare($0) == .orderedSame
-                } ?? false
-                guard matchesID || matchesUUID else { continue }
+                guard display.displayID == displayID || matchesVirtualUUID(displayUUID) else { continue }
                 if virtualDisplayUUID == nil, !displayUUID.isEmpty {
                     virtualDisplayUUID = displayUUID
                 }
@@ -245,10 +242,7 @@ final class SkyLightServer: WindowServer {
             for space in spaces where space.kind == .fullscreen { allFullscreen.insert(space.id) }
             let displayUUID = String(cString: display.uuid)
             let matchesVirtualID = display.displayID != 0 && (activeVirtualID == display.displayID || rn_is_virtual_display(display.displayID))
-            let matchesVirtualUUID = virtualDisplayUUID.map {
-                !displayUUID.isEmpty && displayUUID.caseInsensitiveCompare($0) == .orderedSame
-            } ?? false
-            if matchesVirtualID || matchesVirtualUUID {
+            if matchesVirtualID || matchesVirtualUUID(displayUUID) {
                 let resolvedID = display.displayID != 0 ? display.displayID : (activeVirtualID ?? 0)
                 if virtualDisplayUUID == nil, !displayUUID.isEmpty, activeVirtualID == resolvedID {
                     virtualDisplayUUID = displayUUID

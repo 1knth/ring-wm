@@ -213,12 +213,16 @@ extension WindowManager {
         updatePointerFence()
     }
 
-    private func isFactsOnAgentDisplay(_ facts: ServerFacts, on ad: AgentDisplayInfo, requireActiveState: Bool) -> Bool {
-        guard facts.exists, facts.pid != ownPID else { return false }
-        if requireActiveState, !facts.isVisible, !facts.isMinimized, !facts.isAppHidden { return false }
+    private func isOnAgentDisplayGeometry(_ facts: ServerFacts, on ad: AgentDisplayInfo) -> Bool {
         if usesSpaces, ad.spaceID != 0, facts.spaceID == ad.spaceID { return true }
         guard !facts.frame.isEmpty else { return false }
         return ad.frame.contains(CGPoint(x: facts.frame.midX, y: facts.frame.midY))
+    }
+
+    private func isFactsOnAgentDisplay(_ facts: ServerFacts, on ad: AgentDisplayInfo, requireActiveState: Bool) -> Bool {
+        guard facts.exists, facts.pid != ownPID else { return false }
+        if requireActiveState, !facts.isVisible, !facts.isMinimized, !facts.isAppHidden { return false }
+        return isOnAgentDisplayGeometry(facts, on: ad)
     }
 
     private func windowsRemainingOnAgentDisplay(_ ad: AgentDisplayInfo,
@@ -254,8 +258,26 @@ extension WindowManager {
         return isHostedOnAgentDisplay(placement, record: record, on: agentDisplay)
     }
 
-    func isHostedOnAgentDisplay(_ window: UInt32) -> Bool {
-        isHostedOnAgentDisplay(window, on: server.agentDisplay)
+    struct AgentDisplayCascade {
+        let usable: CGRect
+        let maxCascade: CGFloat
+        let step: CGFloat
+        let totalSpan: CGFloat
+
+        func clampedSize(for placement: WindowPlacement) -> CGSize {
+            CGSize(
+                width: min(max(placement.frame.width, 1), max(usable.width - totalSpan, 1)),
+                height: min(max(placement.frame.height, 1), max(usable.height - totalSpan, 1))
+            )
+        }
+
+        func frame(for placement: WindowPlacement, index: Int, count: Int) -> CGRect {
+            let offset = count > 1 ? min(CGFloat(index) * step, maxCascade) : 0
+            return CGRect(
+                origin: CGPoint(x: usable.minX + offset, y: usable.minY + offset),
+                size: clampedSize(for: placement)
+            )
+        }
     }
 
     static let agentDisplayMenuBarHeight: CGFloat = 32
@@ -273,51 +295,30 @@ extension WindowManager {
         )
     }
 
-    private func agentDisplayCascadeMetrics(on display: AgentDisplayInfo, count: Int)
-        -> (usable: CGRect, maxCascade: CGFloat, step: CGFloat, totalSpan: CGFloat)
-    {
+    func agentDisplayCascade(on display: AgentDisplayInfo, count: Int) -> AgentDisplayCascade {
         let usable = agentDisplayUsableFrame(on: display)
         let maxCascade = min(max(usable.width - min(usable.width, 320), 0),
                              max(usable.height - min(usable.height, 240), 0))
-        guard count > 1 else { return (usable, maxCascade, 0, 0) }
+        guard count > 1 else {
+            return AgentDisplayCascade(usable: usable, maxCascade: maxCascade, step: 0, totalSpan: 0)
+        }
         let intervals = CGFloat(count - 1)
         let rawSpan = intervals * Self.agentDisplayCascadeStep
         let step = rawSpan > maxCascade
             ? max(4, maxCascade / intervals)
             : Self.agentDisplayCascadeStep
         let totalSpan = min(intervals * step, maxCascade)
-        return (usable, maxCascade, step, totalSpan)
-    }
-
-    func agentDisplayClampedSize(for placement: WindowPlacement, on display: AgentDisplayInfo, count: Int) -> CGSize {
-        let metrics = agentDisplayCascadeMetrics(on: display, count: count)
-        return CGSize(
-            width: min(max(placement.frame.width, 1), max(metrics.usable.width - metrics.totalSpan, 1)),
-            height: min(max(placement.frame.height, 1), max(metrics.usable.height - metrics.totalSpan, 1))
-        )
+        return AgentDisplayCascade(usable: usable, maxCascade: maxCascade, step: step, totalSpan: totalSpan)
     }
 
     func agentDisplayFrame(for placement: WindowPlacement, on display: AgentDisplayInfo,
                            index: Int, count: Int) -> CGRect {
-        let metrics = agentDisplayCascadeMetrics(on: display, count: count)
-        let offset = count > 1 ? min(CGFloat(index) * metrics.step, metrics.maxCascade) : 0
-        let origin = CGPoint(x: metrics.usable.minX + offset, y: metrics.usable.minY + offset)
-        return CGRect(origin: origin, size: agentDisplayClampedSize(for: placement, on: display, count: count))
+        agentDisplayCascade(on: display, count: count).frame(for: placement, index: index, count: count)
     }
 
     func isOnAgentDisplay(_ window: UInt32, _ facts: ServerFacts, on agentDisplay: AgentDisplayInfo?) -> Bool {
         guard let ad = agentDisplay else { return false }
-        if usesSpaces, ad.spaceID != 0, facts.spaceID == ad.spaceID { return true }
-        if isHostedOnAgentDisplay(window, on: ad) { return true }
-        if !facts.frame.isEmpty {
-            let center = CGPoint(x: facts.frame.midX, y: facts.frame.midY)
-            if ad.frame.contains(center) { return true }
-        }
-        return false
-    }
-
-    func isOnAgentDisplay(_ window: UInt32, _ facts: ServerFacts) -> Bool {
-        isOnAgentDisplay(window, facts, on: server.agentDisplay)
+        return isOnAgentDisplayGeometry(facts, on: ad) || isHostedOnAgentDisplay(window, on: ad)
     }
 
     func evacuateAgentDisplay() {
@@ -375,34 +376,25 @@ extension WindowManager {
         updatePointerFence()
     }
 
-    private func isAgentWorkspaceVisible(for pid: Int32) -> Bool {
-        guard let workspaceName = agents[pid]?.workspace,
-              let workspace = tree.existingWorkspace(named: workspaceName) else {
-            return false
+    private func hiddenAgentDisplaySpace(for pid: Int32) -> UInt64? {
+        guard usesSpaces, let ad = server.agentDisplay, ad.spaceID != 0,
+              let workspaceName = agents[pid]?.workspace else { return nil }
+        if let workspace = tree.existingWorkspace(named: workspaceName), tree.isVisible(workspace: workspace) {
+            return nil
         }
-        return tree.isVisible(workspace: workspace)
+        return ad.spaceID
     }
 
     private func spaceOfManagedWindows(_ pid: Int32) -> UInt64? {
         let windows = records.values.filter { $0.pid == pid && $0.stage == .managed }.map(\.id).sorted()
-        if let wanted = windows.lazy.compactMap({ self.wantedSpaces[$0] }).first {
-            return wanted
-        }
-        if usesSpaces, let ad = server.agentDisplay, ad.spaceID != 0,
-           agents[pid] != nil, !isAgentWorkspaceVisible(for: pid) {
-            return ad.spaceID
-        }
-        return nil
+        return windows.lazy.compactMap { self.wantedSpaces[$0] }.first ?? hiddenAgentDisplaySpace(for: pid)
     }
 
     private func spaceForUnmanagedWindows(_ pid: Int32) -> UInt64? {
         let own = records.values.filter { $0.pid == pid }
         if own.contains(where: { $0.stage == .managed }) { return spaceOfManagedWindows(pid) }
         guard usesSpaces else { return nil }
-        if let ad = server.agentDisplay, ad.spaceID != 0,
-           agents[pid] != nil, !isAgentWorkspaceVisible(for: pid) {
-            return ad.spaceID
-        }
+        if let space = hiddenAgentDisplaySpace(for: pid) { return space }
         guard let first = own.filter(\.isLeftAlone).min(by: { $0.id < $1.id }),
               let display = displaySpaces.first(where: { $0.spaces.contains { $0.id == first.facts.spaceID } }) else { return nil }
         return stages.backstage[display.display]
@@ -472,7 +464,7 @@ extension WindowManager {
 
     func isInSight(_ window: UInt32, _ facts: ServerFacts) -> Bool {
         guard facts.isVisible else { return false }
-        if isOnAgentDisplay(window, facts) { return false }
+        if isOnAgentDisplay(window, facts, on: server.agentDisplay) { return false }
         guard usesSpaces else {
             guard !facts.isMinimized, !facts.isAppHidden else { return false }
             if let placement = lastRender?.placement(of: window) { return placement.isVisible }

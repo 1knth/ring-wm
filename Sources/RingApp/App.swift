@@ -613,17 +613,21 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         statusItem?.refresh()
     }
 
-    /// Lets go of the desktop and leaves everything on it as it is, for the ring that comes next: a restart
-    /// or a takeover. The tree goes to disk first.
-    private func handOver(change: String) {
-        guard beginShutDown(change) else { return }
-        save()
+    private func stopRuntimeBeforeTeardown() {
         ipc.stop()
         input.stop()
         overlays.removeAll()
         server.onEvent = nil
         accessibility.onEvent = nil
         server.stopRecordings()
+    }
+
+    /// Lets go of the desktop and leaves everything on it as it is, for the ring that comes next: a restart
+    /// or a takeover. The tree goes to disk first.
+    private func handOver(change: String) {
+        guard beginShutDown(change) else { return }
+        save()
+        stopRuntimeBeforeTeardown()
         watchdog?.disarm()
         watchdog = nil
         wm.stop()
@@ -648,12 +652,7 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         } else {
             save()
         }
-        ipc.stop()
-        input.stop()
-        overlays.removeAll()
-        server.onEvent = nil
-        accessibility.onEvent = nil
-        server.stopRecordings()
+        stopRuntimeBeforeTeardown()
         wm.release(restoreFrames: trusted) { [unowned self] in
             self.server.stop()
             self.watchdog?.disarm()

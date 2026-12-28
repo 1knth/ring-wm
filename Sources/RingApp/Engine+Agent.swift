@@ -120,12 +120,7 @@ extension Engine {
                 guard let agent = wm.agents[record.pid], matchesRelease(target, slot: agent.slot) else { continue }
                 wm.server.post(.active(false), to: record.id, pid: record.pid)
             }
-            let released = wm.borrowedWindows
-                .filter { matchesRelease(target, slot: $0.value.slot) }
-                .sorted { $0.key < $1.key }
-            for (window, _) in released {
-                wm.borrowedWindows[window] = nil
-            }
+            let released = unborrowWindows(matching: target)
             deactivateReleasedBorrowed(released, frontPID: wm.server.frontPID())
             if !released.isEmpty { wm.scheduleCommit() }
             wm.scheduleAgentDisplayTeardownIfIdle()
@@ -140,6 +135,16 @@ extension Engine {
         case .act(let action):
             return withOneWindow(targets, for: command) { self.act(action, on: $0) }
         }
+    }
+
+    private func unborrowWindows(matching target: AgentReleaseTarget) -> [(key: UInt32, value: BorrowedWindow)] {
+        let released = wm.borrowedWindows
+            .filter { matchesRelease(target, slot: $0.value.slot) }
+            .sorted { $0.key < $1.key }
+        for (window, _) in released {
+            wm.borrowedWindows[window] = nil
+        }
+        return released
     }
 
     private func deactivateReleasedBorrowed(_ released: [(key: UInt32, value: BorrowedWindow)], frontPID: Int32) {
@@ -179,8 +184,7 @@ extension Engine {
         for (launchID, pending) in pendingLaunches where matchesRelease(target, slot: pending.slot) {
             pending.cancelled = true
             if pending.handoverWork != nil {
-                pendingLaunches[launchID] = nil
-                pending.finish(.failed("agent launch was cancelled by agent done"))
+                completePendingLaunch(launchID, pending, .failed("agent launch was cancelled by agent done"))
             }
         }
 
@@ -188,9 +192,7 @@ extension Engine {
             .filter { matchesRelease(target, slot: $0.value.slot) }
             .sorted { $0.key < $1.key }
         let matchingPIDs = Set(matchingAgents.map(\.key))
-        let released = wm.borrowedWindows
-            .filter { matchesRelease(target, slot: $0.value.slot) }
-            .sorted { $0.key < $1.key }
+        let released = unborrowWindows(matching: target)
 
         var affectedWindows = Set(released.map(\.key))
         for record in wm.records.values where matchingPIDs.contains(record.pid) {
@@ -202,10 +204,6 @@ extension Engine {
             }
         }
         affectedWindows.formUnion(pointerAnimator.windows(for: matchingPIDs))
-
-        for (window, _) in released {
-            wm.borrowedWindows[window] = nil
-        }
 
         let closingID = UUID()
         activeClosings[closingID] = AgentClosingOperation(
@@ -361,6 +359,11 @@ extension Engine {
             + "To work in a window of the running \(app), use \(borrow)"
     }
 
+    private func completePendingLaunch(_ launchID: UUID, _ pending: PendingAgentLaunch, _ outcome: CommandOutcome) {
+        pendingLaunches[launchID] = nil
+        pending.finish(outcome)
+    }
+
     private func launchForAgent(_ app: String, _ arguments: [String], slot: String?) -> CommandOutcome {
         if isClosing(slot: slot) {
             return .failed("agent launch rejected while agent done is in progress")
@@ -376,19 +379,17 @@ extension Engine {
         launch(app, arguments) { [weak self] pid, problem in
             guard let self else { return }
             if pending.cancelled {
-                self.pendingLaunches[launchID] = nil
                 if let pid, let startedAt = self.wm.processStart(pid),
                    !self.isPreExistingProcess(pid, startedAt: startedAt, pending: pending) {
                     self.terminateProcess(pid, startedAt: startedAt) { [weak self] _ in
                         self?.wm.scheduleAgentDisplayTeardownIfIdle()
                     }
                 }
-                pending.finish(.failed("agent launch was cancelled by agent done"))
+                self.completePendingLaunch(launchID, pending, .failed("agent launch was cancelled by agent done"))
                 return
             }
             guard let pid else {
-                self.pendingLaunches[launchID] = nil
-                pending.finish(.failed(problem ?? "Could not start \(app)"))
+                self.completePendingLaunch(launchID, pending, .failed(problem ?? "Could not start \(app)"))
                 return
             }
             self.finishLaunch(app, pid: pid, launchID: launchID, pending: pending)
@@ -398,18 +399,15 @@ extension Engine {
 
     private func finishLaunch(_ app: String, pid: Int32, launchID: UUID, pending: PendingAgentLaunch) {
         guard let startedAt = wm.processStart(pid) else {
-            pendingLaunches[launchID] = nil
-            pending.finish(.failed("\(app) quit as soon as it started"))
+            completePendingLaunch(launchID, pending, .failed("\(app) quit as soon as it started"))
             return
         }
         if isPreExistingProcess(pid, startedAt: startedAt, pending: pending) {
-            pendingLaunches[launchID] = nil
-            pending.finish(.failed(handoverError(app: app, slot: pending.slot)))
+            completePendingLaunch(launchID, pending, .failed(handoverError(app: app, slot: pending.slot)))
             return
         }
         guard wm.adoptAgent(pid, slot: pending.slot) else {
-            pendingLaunches[launchID] = nil
-            pending.finish(.failed("\(app) quit as soon as it started"))
+            completePendingLaunch(launchID, pending, .failed("\(app) quit as soon as it started"))
             return
         }
         wm.ensureAgentDisplay()
@@ -420,22 +418,20 @@ extension Engine {
         wm.scheduleSync()
         let launched = CommandOutcome(success: true, error: nil, pid: pid)
         guard hasAnotherCopyRunning(pid) else {
-            pendingLaunches[launchID] = nil
-            pending.finish(launched)
+            completePendingLaunch(launchID, pending, launched)
             return
         }
         pending.handoverWork = wm.scheduler.after(2) { [weak self] in
             guard let self else { return }
-            self.pendingLaunches[launchID] = nil
             guard self.wm.processStart(pid) == startedAt, self.wm.agents[pid]?.startedAt == startedAt else {
                 if self.wm.agents[pid]?.startedAt == startedAt {
                     self.wm.agents[pid] = nil
                     self.wm.scheduleAgentDisplayTeardownIfIdle()
                 }
-                pending.finish(.failed(self.handoverError(app: app, slot: pending.slot)))
+                self.completePendingLaunch(launchID, pending, .failed(self.handoverError(app: app, slot: pending.slot)))
                 return
             }
-            pending.finish(launched)
+            self.completePendingLaunch(launchID, pending, launched)
         }
     }
 

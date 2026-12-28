@@ -121,32 +121,6 @@ static CGError configure_virtual_display_origin(CGDirectDisplayID vdid,
     return CGCompleteDisplayConfiguration(cfg, kCGConfigureForSession);
 }
 
-static bool position_virtual_display(CGDirectDisplayID vdid)
-{
-    if (vdid == 0) return false;
-    CGRect chosen = CGRectNull;
-    if (!find_anchor_display_in_list(vdid, CGGetActiveDisplayList, &chosen)
-        && !find_anchor_display_in_list(vdid, CGGetOnlineDisplayList, &chosen)) {
-        return false;
-    }
-
-    int32_t originX = (int32_t)llround(CGRectGetMaxX(chosen));
-    int32_t originY = (int32_t)llround(CGRectGetMaxY(chosen));
-
-    CGRect currentBounds = CGDisplayBounds(vdid);
-    if (!CGRectIsEmpty(currentBounds)
-        && llround(CGRectGetMinX(currentBounds)) == originX
-        && llround(CGRectGetMinY(currentBounds)) == originY) {
-        return true;
-    }
-
-    CGError err = configure_virtual_display_origin(vdid, originX, originY, true);
-    if (err == kCGErrorNotImplemented) {
-        err = configure_virtual_display_origin(vdid, originX, originY, false);
-    }
-    return err == kCGErrorSuccess;
-}
-
 RNVirtualDisplayHandle rn_virtual_display_create(uint32_t width, uint32_t height, bool hiDPI)
 {
     if (width == 0 || height == 0) return NULL;
@@ -201,7 +175,28 @@ uint32_t rn_virtual_display_id(RNVirtualDisplayHandle handle)
 bool rn_virtual_display_reposition(RNVirtualDisplayHandle handle)
 {
     if (!handle || handle->displayID == 0) return false;
-    return position_virtual_display(handle->displayID);
+    CGDirectDisplayID vdid = handle->displayID;
+    CGRect chosen = CGRectNull;
+    if (!find_anchor_display_in_list(vdid, CGGetActiveDisplayList, &chosen)
+        && !find_anchor_display_in_list(vdid, CGGetOnlineDisplayList, &chosen)) {
+        return false;
+    }
+
+    int32_t originX = (int32_t)llround(CGRectGetMaxX(chosen));
+    int32_t originY = (int32_t)llround(CGRectGetMaxY(chosen));
+
+    CGRect currentBounds = CGDisplayBounds(vdid);
+    if (!CGRectIsEmpty(currentBounds)
+        && llround(CGRectGetMinX(currentBounds)) == originX
+        && llround(CGRectGetMinY(currentBounds)) == originY) {
+        return true;
+    }
+
+    CGError err = configure_virtual_display_origin(vdid, originX, originY, true);
+    if (err == kCGErrorNotImplemented) {
+        err = configure_virtual_display_origin(vdid, originX, originY, false);
+    }
+    return err == kCGErrorSuccess;
 }
 
 void rn_virtual_display_destroy(RNVirtualDisplayHandle handle)

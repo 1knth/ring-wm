@@ -88,16 +88,18 @@ extension WindowManager {
         var spaces: [UInt32: UInt64] = [:]
         var wanted: [UInt32: UInt64] = [:]
         let hostedIndices: [UInt32: Int]
+        let hostedCascade: AgentDisplayCascade?
         if let ad = activeAgentDisplay {
             let hostedPlacements = result.windows.filter { placement in
                 guard let record = records[placement.window], record.stage == .managed,
                       placement.frame.width >= 1, placement.frame.height >= 1 else { return false }
                 return isHostedOnAgentDisplay(placement, record: record, on: ad)
             }
-            let count = hostedPlacements.count
+            let cascade = agentDisplayCascade(on: ad, count: hostedPlacements.count)
+            hostedCascade = cascade
             let sortedIDs = hostedPlacements.sorted { lhs, rhs in
-                let lhsSize = agentDisplayClampedSize(for: lhs, on: ad, count: count)
-                let rhsSize = agentDisplayClampedSize(for: rhs, on: ad, count: count)
+                let lhsSize = cascade.clampedSize(for: lhs)
+                let rhsSize = cascade.clampedSize(for: rhs)
                 let lhsArea = lhsSize.width * lhsSize.height
                 let rhsArea = rhsSize.width * rhsSize.height
                 if lhsArea != rhsArea { return lhsArea < rhsArea }
@@ -106,6 +108,7 @@ extension WindowManager {
             hostedIndices = Dictionary(uniqueKeysWithValues: sortedIDs.enumerated().map { ($1, $0) })
         } else {
             hostedIndices = [:]
+            hostedCascade = nil
         }
         for placement in result.windows {
             guard let record = records[placement.window], record.stage == .managed,
@@ -121,9 +124,9 @@ extension WindowManager {
             var targetVisible = placement.isVisible
             var targetScreen = placement.outputUUID.flatMap { screens[$0] }
                 ?? front.map { ScreenArea(frame: $0.frame, visibleFrame: $0.visibleFrame) }
-            if let cascadeIndex, let ad = activeAgentDisplay {
-                targetFrame = agentDisplayFrame(for: placement, on: ad, index: cascadeIndex, count: hostedIndices.count)
-                targetScreen = ScreenArea(frame: ad.frame, visibleFrame: agentDisplayUsableFrame(on: ad))
+            if let cascadeIndex, let ad = activeAgentDisplay, let hostedCascade {
+                targetFrame = hostedCascade.frame(for: placement, index: cascadeIndex, count: hostedIndices.count)
+                targetScreen = ScreenArea(frame: ad.frame, visibleFrame: hostedCascade.usable)
                 if usesSpaces, ad.spaceID != 0 {
                     space = ad.spaceID
                 } else {
@@ -280,9 +283,9 @@ extension WindowManager {
                 let isCurrent = self.ledger.requested(id).map { FrameLedger.same($0, frame) } ?? false
                 self.ledger.wrote(id, requested: frame, actual: settled)
                 let activeAgentDisplay = self.usesSpaces ? nil : self.server.agentDisplay
-                let wasOnAgentDisplay = !self.usesSpaces && (self.records[id].map {
+                let wasOnAgentDisplay = self.records[id].map {
                     self.isOnAgentDisplay(id, $0.facts, on: activeAgentDisplay)
-                } ?? false)
+                } ?? false
                 if isCurrent {
                     self.records[id]?.facts.frame = settled
                 }
@@ -509,7 +512,7 @@ extension WindowManager {
         guard isRunning, !isPausedForPermission, let record = records[id], let facts = server.facts(id) else { return }
         let frame = facts.frame
         let activeAgentDisplay = usesSpaces ? nil : server.agentDisplay
-        let wasOnAgentDisplay = !usesSpaces && isOnAgentDisplay(id, record.facts, on: activeAgentDisplay)
+        let wasOnAgentDisplay = isOnAgentDisplay(id, record.facts, on: activeAgentDisplay)
         record.facts.frame = frame
         guard record.stage == .managed, !facts.isChangingFullscreen, !isMissionControlActive,
               modifierDrag?.window != id else { return }
@@ -596,7 +599,7 @@ extension WindowManager {
     }
 
     private func canAdoptFloating(_ con: Con, window id: UInt32) -> Bool {
-        con.isInsideFloating && !cornerParked.contains(id) && !isHostedOnAgentDisplay(id)
+        con.isInsideFloating && !cornerParked.contains(id) && !isHostedOnAgentDisplay(id, on: server.agentDisplay)
             && (usesSpaces || lastRender?.placement(of: id)?.isVisible == true)
     }
 
