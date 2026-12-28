@@ -182,6 +182,9 @@ final class FakeDesktop {
     var supportsAgentDisplay = false
     var agentDisplayReady = true
     var agentDisplayNeedsReposition = false
+    var agentDisplayRestoreDelay: TimeInterval?
+    private(set) var hasPendingVirtualDisplayRestore = false
+    private var pendingVirtualDisplayRestoreWork: ScheduledWork?
     private(set) var hasVirtualDisplayHandle = false
     private(set) var agentDisplay: AgentDisplayInfo?
     private(set) var agentDisplayCreateCount = 0
@@ -214,6 +217,9 @@ final class FakeDesktop {
             return agentDisplay
         }
         guard supportsAgentDisplay else { return nil }
+        pendingVirtualDisplayRestoreWork?.cancel()
+        pendingVirtualDisplayRestoreWork = nil
+        hasPendingVirtualDisplayRestore = false
         hasVirtualDisplayHandle = true
         nextSpace += 1
         pendingAgentDisplaySpace = nextSpace
@@ -241,6 +247,17 @@ final class FakeDesktop {
         pendingAgentDisplaySpace = 0
         agentDisplayReleaseCount += 1
         record("release agent display")
+        if let delay = agentDisplayRestoreDelay {
+            pendingVirtualDisplayRestoreWork?.cancel()
+            pendingVirtualDisplayRestoreWork = nil
+            hasPendingVirtualDisplayRestore = true
+            if delay.isFinite {
+                pendingVirtualDisplayRestoreWork = scheduler.after(delay) { [weak self] in
+                    self?.hasPendingVirtualDisplayRestore = false
+                    self?.pendingVirtualDisplayRestoreWork = nil
+                }
+            }
+        }
     }
 
     fileprivate func repositionAgentDisplay() {
@@ -1023,6 +1040,7 @@ final class FakeWindowServer: WindowServer {
     var agentDisplay: AgentDisplayInfo? { desktop.agentDisplay }
     var hasAgentDisplayHandle: Bool { desktop.hasVirtualDisplayHandle }
     var agentDisplayNeedsReposition: Bool { desktop.agentDisplayNeedsReposition }
+    var hasPendingVirtualDisplayRestore: Bool { desktop.hasPendingVirtualDisplayRestore }
 
     func ensureAgentDisplay() -> AgentDisplayInfo? { desktop.ensureAgentDisplay() }
     func releaseAgentDisplay() { desktop.releaseAgentDisplay() }

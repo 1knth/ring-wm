@@ -36,6 +36,7 @@ RNVirtualDisplayHandle _Nullable rn_virtual_display_create(uint32_t width, uint3
 uint32_t rn_virtual_display_id(RNVirtualDisplayHandle handle);
 bool rn_virtual_display_reposition(RNVirtualDisplayHandle handle);
 void rn_virtual_display_destroy(RNVirtualDisplayHandle handle);
+bool rn_virtual_display_has_pending_restore_guard(void);
 bool rn_is_virtual_display(uint32_t displayID);
 CGRect rn_virtual_display_bounds(uint32_t displayID);
 uint32_t rn_virtual_display_serial_for_displays(const RNPhysicalDisplayState * _Nullable displays, size_t count);

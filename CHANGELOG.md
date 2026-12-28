@@ -10,7 +10,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - `agent [@<slot>] borrow` command for borrowing an existing window (`[id=<window>]`) into a slot for hidden background automation with single-owner conflict protection, active-user window protection, popup restriction, and `borrowed_pids` reporting in `agent sessions`.
 - `agent [@<slot>|all] done` command for slot-scoped agent teardown (cancelling in-flight launches and pending pointer/recording work, stopping active recordings, dropping synthetic focus, un-borrowing matching windows, and terminating matching launched apps with an asynchronous `SIGTERM` fallback).
-- Lazy off-screen virtual display hosting for hidden agent and borrowed windows with automatic idle teardown once no sessions, recordings, or windows remain on the virtual display.
+- Lazy off-screen virtual display hosting for hidden agent and borrowed windows with automatic idle teardown after a 30-second grace window once no sessions, recordings, or windows remain on the virtual display.
+
+### Changed
+
+- Changed the default floating toggle shortcut from `Alt + Shift + Space` to `Alt + Shift + f` in starter TOML and i3 configs, docs, and the Keyboard Shortcuts guide.
+
+### Fixed
+
+- Preserved physical display modes, refresh rates, mirroring, and origins across virtual display creation, wake, teardown, and shutdown, waiting boundedly on shutdown for pending display restoration to settle.
+- Hardened the self-updater with symlinked CLI version and bundle resolution, pre-redirect host checks with `/1knth/ring-wm/` path pinning, strict SHA-256 digest and staged bundle verification, non-`.app` staging, and session-isolated swap and rollback.
 
 ## [0.4] - 2026-12-26
 

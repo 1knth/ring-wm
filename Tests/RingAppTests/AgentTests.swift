@@ -2556,6 +2556,8 @@ private let noSpaceCapabilities = ServerCapabilities(
 }
 
 @Test func virtualDisplayAutoTeardownWaitsGracePeriodAndCancelsOnNewSessionWithoutFlapping() throws {
+    let delay = WindowManager.agentDisplayIdleTeardownDelay
+    #expect(delay == 30.0)
     let h = Harness(config: plain)
     h.desktop.supportsAgentDisplay = true
     let zen = h.desktop.launch("Zen")
@@ -2573,20 +2575,20 @@ private let noSpaceCapabilities = ServerCapabilities(
     #expect(h.input.allowedPointerRects == [h.desktop.displays[0].frame])
 
     #expect(h.run("agent @a done"))
-    h.wait(1.0)
+    h.wait(delay - 1.0)
     #expect(h.desktop.agentDisplay != nil)
     #expect(h.desktop.agentDisplayReleaseCount == 0)
 
     let pidB = Int32(try #require(h.reply(to: "agent @b launch Notes")[0]["pid"] as? Int))
     let _ = h.desktop.open(pidB, "notes", inBackground: true)
-    h.wait(2.0)
+    h.wait(delay + 1.0)
     #expect(h.desktop.agentDisplay != nil)
     #expect(h.desktop.agentDisplayCreateCount == 1)
     #expect(h.desktop.agentDisplayReleaseCount == 0)
     #expect(h.input.allowedPointerRects == [h.desktop.displays[0].frame])
 
     #expect(h.run("agent @b done"))
-    h.wait(1.0)
+    h.wait(delay - 0.5)
     #expect(h.desktop.agentDisplay != nil)
     #expect(h.desktop.agentDisplayReleaseCount == 0)
     h.wait(0.6)
@@ -2600,7 +2602,7 @@ private let noSpaceCapabilities = ServerCapabilities(
     #expect(h.desktop.agentDisplay != nil)
     #expect(h.desktop.agentDisplayCreateCount == 2)
     #expect(h.run("agent release"))
-    h.wait(1.0)
+    h.wait(delay - 0.5)
     #expect(h.desktop.agentDisplay != nil)
     h.wait(0.6)
     #expect(h.desktop.agentDisplay == nil)
@@ -2610,6 +2612,7 @@ private let noSpaceCapabilities = ServerCapabilities(
 }
 
 @Test func virtualDisplayAutoTeardownTriggersWhenLaunchedAgentQuitsOnItsOwn() throws {
+    let delay = WindowManager.agentDisplayIdleTeardownDelay
     let h = Harness(config: plain)
     h.desktop.supportsAgentDisplay = true
     let _ = h.desktop.open(h.desktop.launch("Ghostty"), "t")
@@ -2622,12 +2625,12 @@ private let noSpaceCapabilities = ServerCapabilities(
     #expect(h.input.allowedPointerRects == [h.desktop.displays[0].frame])
 
     h.desktop.quit(pid)
-    h.wait(0.5)
+    h.wait(delay - 1.0)
     #expect(h.wm.agents.isEmpty)
     #expect(h.desktop.agentDisplay != nil)
     #expect(h.desktop.agentDisplayReleaseCount == 0)
 
-    h.wait(1.2)
+    h.wait(1.5)
     #expect(h.desktop.agentDisplay == nil)
     #expect(h.desktop.agentDisplayReleaseCount == 1)
     #expect(h.input.allowedPointerRects.isEmpty)
@@ -2635,6 +2638,7 @@ private let noSpaceCapabilities = ServerCapabilities(
 }
 
 @Test func virtualDisplayAutoTeardownDefersUntilReleasedWindowClearsVirtualDisplay() throws {
+    let delay = WindowManager.agentDisplayIdleTeardownDelay
     let h = Harness(config: plain)
     h.desktop.capabilities = noSpaceCapabilities
     h.desktop.supportsAgentDisplay = true
@@ -2651,13 +2655,13 @@ private let noSpaceCapabilities = ServerCapabilities(
     let ad = try #require(h.desktop.agentDisplay)
     #expect(ad.frame.contains(h.desktop.frame(of: borrowed)))
 
-    h.desktop.accessibility.answerDelay = 2.0
+    h.desktop.accessibility.answerDelay = delay + 1.0
     #expect(h.run("agent @demo release"))
-    h.wait(1.6)
+    h.wait(delay + 0.1)
     #expect(h.desktop.agentDisplay != nil)
     #expect(h.desktop.agentDisplayReleaseCount == 0)
 
-    h.wait(2.0)
+    h.wait(delay + 2.0)
     #expect(h.desktop.agentDisplay == nil)
     #expect(h.desktop.agentDisplayReleaseCount == 1)
     #expect(h.input.allowedPointerRects.isEmpty)
@@ -2666,6 +2670,7 @@ private let noSpaceCapabilities = ServerCapabilities(
 }
 
 @Test func virtualDisplayAutoTeardownDefersWhileStubbornAppOrRecordingRemains() throws {
+    let delay = WindowManager.agentDisplayIdleTeardownDelay
     let h = Harness(config: plain)
     h.desktop.supportsAgentDisplay = true
     let t = h.desktop.open(h.desktop.launch("Ghostty"), "t")
@@ -2688,12 +2693,12 @@ private let noSpaceCapabilities = ServerCapabilities(
     #expect(h.desktop.signaledTermPIDs == [pid])
     #expect(h.wm.agents[pid] != nil)
     #expect(h.desktop.assigned[pid] == nil)
-    h.wait(2.0)
+    h.wait(delay + 0.5)
     #expect(h.desktop.agentDisplay != nil)
     #expect(h.desktop.agentDisplayReleaseCount == 0)
 
     h.desktop.quit(pid)
-    h.wait(2.0)
+    h.wait(delay + 0.5)
     #expect(h.wm.agents.isEmpty)
     #expect(h.desktop.agentDisplay == nil)
     #expect(h.desktop.agentDisplayReleaseCount == 1)
@@ -2704,12 +2709,12 @@ private let noSpaceCapabilities = ServerCapabilities(
     h.wait(0.5)
     #expect(h.run("[id=\(t)] agent record /tmp/user.mov"))
     #expect(h.run("agent done"))
-    h.wait(1.6)
+    h.wait(delay + 0.5)
     #expect(h.desktop.agentDisplay != nil)
     #expect(h.desktop.agentDisplayReleaseCount == 1)
 
     #expect(h.run("[id=\(t)] agent record stop"))
-    h.wait(1.7)
+    h.wait(delay + 0.5)
     #expect(h.desktop.agentDisplay == nil)
     #expect(h.desktop.agentDisplayReleaseCount == 2)
     #expect(h.input.allowedPointerRects.isEmpty)
@@ -2759,7 +2764,7 @@ private let noSpaceCapabilities = ServerCapabilities(
     #expect(!h.desktop.server.hasActiveRecordings)
     #expect(h.desktop.apps[pid] == nil)
 
-    h.wait(1.6)
+    h.wait(WindowManager.agentDisplayIdleTeardownDelay + 0.1)
     #expect(h.desktop.agentDisplay == nil)
 
     let pid2 = Int32(try #require(h.reply(to: "agent @b launch Notes")[0]["pid"] as? Int))
@@ -2973,6 +2978,7 @@ private let noSpaceCapabilities = ServerCapabilities(
 }
 
 @Test func closedButKeptWindowInSpacesModeDoesNotHoldVirtualDisplayAndHeartbeatTearsDownLate() throws {
+    let delay = WindowManager.agentDisplayIdleTeardownDelay
     let h = Harness(config: plain)
     h.desktop.supportsAgentDisplay = true
     let zen = h.desktop.launch("Zen")
@@ -2992,7 +2998,7 @@ private let noSpaceCapabilities = ServerCapabilities(
     #expect(h.desktop.space(of: ghost) == ad.spaceID)
 
     #expect(h.run("agent done"))
-    h.wait(1.7)
+    h.wait(delay + 0.2)
     #expect(h.desktop.agentDisplay == nil)
     #expect(h.desktop.agentDisplayReleaseCount == 1)
 
@@ -3009,14 +3015,67 @@ private let noSpaceCapabilities = ServerCapabilities(
     h.wait(0.5)
     #expect(h.run("agent done"))
 
-    h.wait(12.0)
+    h.wait(delay + WindowManager.heartbeatInterval)
     #expect(h.desktop.agentDisplay != nil)
     #expect(h.desktop.agentDisplayReleaseCount == 1)
 
     h.desktop.setWindowOrderedIn(popup, false)
-    h.wait(7.0)
+    h.wait(WindowManager.heartbeatInterval + delay + 1.0)
     #expect(h.desktop.agentDisplay == nil)
     #expect(h.desktop.agentDisplayReleaseCount == 2)
     #expect(h.input.allowedPointerRects.isEmpty)
     h.expectSound()
+}
+
+@Test func evacuateAgentDisplayWaitsForPendingVirtualDisplayRestoreUpToTimeout() throws {
+    let settled = Harness(config: plain)
+    settled.desktop.supportsAgentDisplay = true
+    settled.desktop.agentDisplayRestoreDelay = 0.25
+    let _ = settled.desktop.open(settled.desktop.launch("Ghostty"), "t")
+    settled.start()
+
+    let pid = Int32(try #require(settled.reply(to: "agent launch Calculator")[0]["pid"] as? Int))
+    let _ = settled.desktop.open(pid, "calc", inBackground: true)
+    settled.wait(0.5)
+
+    let beforeSettledStop = settled.scheduler.now
+    settled.wm.stop()
+    let settledElapsed = settled.scheduler.now - beforeSettledStop
+    #expect(settledElapsed >= 0.25)
+    #expect(settledElapsed < WindowManager.agentDisplayRestoreWaitTimeout)
+    #expect(!settled.desktop.hasPendingVirtualDisplayRestore)
+    #expect(settled.desktop.agentDisplay == nil)
+
+    let timedOut = Harness(config: plain)
+    timedOut.desktop.supportsAgentDisplay = true
+    timedOut.desktop.agentDisplayRestoreDelay = .infinity
+    let _ = timedOut.desktop.open(timedOut.desktop.launch("Ghostty"), "t")
+    timedOut.start()
+
+    let pid2 = Int32(try #require(timedOut.reply(to: "agent launch Calculator")[0]["pid"] as? Int))
+    let _ = timedOut.desktop.open(pid2, "calc", inBackground: true)
+    timedOut.wait(0.5)
+
+    let beforeTimedOutStop = timedOut.scheduler.now
+    timedOut.wm.stop()
+    let timedOutElapsed = timedOut.scheduler.now - beforeTimedOutStop
+    #expect(abs(timedOutElapsed - WindowManager.agentDisplayRestoreWaitTimeout) < 1e-6)
+    #expect(timedOut.desktop.hasPendingVirtualDisplayRestore)
+    #expect(timedOut.desktop.agentDisplay == nil)
+
+    let idle = Harness(config: plain)
+    idle.desktop.supportsAgentDisplay = true
+    idle.desktop.agentDisplayRestoreDelay = .infinity
+    let _ = idle.desktop.open(idle.desktop.launch("Ghostty"), "t")
+    idle.start()
+
+    let pid3 = Int32(try #require(idle.reply(to: "agent launch Calculator")[0]["pid"] as? Int))
+    let _ = idle.desktop.open(pid3, "calc", inBackground: true)
+    idle.wait(0.5)
+    #expect(idle.run("agent done"))
+    let beforeIdleTeardown = idle.scheduler.now
+    idle.wait(WindowManager.agentDisplayIdleTeardownDelay)
+    #expect(idle.desktop.agentDisplay == nil)
+    #expect(idle.desktop.hasPendingVirtualDisplayRestore)
+    #expect(abs((idle.scheduler.now - beforeIdleTeardown) - WindowManager.agentDisplayIdleTeardownDelay) < 1e-6)
 }

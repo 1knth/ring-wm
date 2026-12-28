@@ -116,6 +116,7 @@ final class SkyLightServer: WindowServer {
     // MARK: Displays and Spaces
 
     var hasAgentDisplayHandle: Bool { virtualDisplayHandle != nil }
+    var hasPendingVirtualDisplayRestore: Bool { rn_virtual_display_has_pending_restore_guard() }
 
     var agentDisplay: AgentDisplayInfo? {
         guard let handle = virtualDisplayHandle else { return nil }
