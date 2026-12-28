@@ -88,6 +88,7 @@ private func createDummyBundle(
     bundleIdentifier: String?,
     shortVersion: String?,
     withExecutable: Bool,
+    executableName: String = "ring",
     adHocSign: Bool = false
 ) throws {
     let fm = FileManager.default
@@ -97,11 +98,15 @@ private func createDummyBundle(
     var plist: [String: Any] = [:]
     if let bundleIdentifier { plist["CFBundleIdentifier"] = bundleIdentifier }
     if let shortVersion { plist["CFBundleShortVersionString"] = shortVersion }
-    if withExecutable { plist["CFBundleExecutable"] = "ring" }
+    if withExecutable { plist["CFBundleExecutable"] = executableName }
     (plist as NSDictionary).write(to: contents.appendingPathComponent("Info.plist"), atomically: true)
     if withExecutable {
         let executable = macos.appendingPathComponent("ring")
         try fm.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: executable)
+        if executableName != "ring" {
+            let alt = macos.appendingPathComponent(executableName)
+            try fm.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: alt)
+        }
     }
     if adHocSign {
         let sign = Process()
@@ -115,7 +120,7 @@ private func createDummyBundle(
     }
 }
 
-@Suite struct UpdaterTests {
+@Suite(.serialized) struct UpdaterTests {
     @Test func releaseVersionParsesAndComparesSemverAndTwoPartVersions() throws {
         let v03 = try #require(ReleaseVersion("v0.3"))
         let v030 = try #require(ReleaseVersion("0.3.0"))
@@ -168,6 +173,8 @@ private func createDummyBundle(
 
         #expect(Ring.resolveVersion(infoVersion: nil, bundleURL: binDir, executableURL: ringLink) == "0.4")
         #expect(Ring.resolveVersion(infoVersion: "VERSION", bundleURL: binDir, executableURL: ringLink) == "0.4")
+        #expect(Ring.resolveVersion(infoVersion: nil, bundleURL: binDir, executableURL: otherLink) == "dev")
+        #expect(Updater.bundleVersion(at: otherApp) == nil)
         #expect(Ring.resolveVersion(infoVersion: nil, bundleURL: unbundledDir, executableURL: unbundledBin) == "dev")
 
         #expect(
@@ -183,6 +190,16 @@ private func createDummyBundle(
                 isWritable: { _ in true }
             ) == .success(resolvedRing)
         )
+
+        if case .failure(.notInstalledAsApp) = Updater.installTarget(
+            bundleURL: binDir,
+            executableURL: otherLink,
+            bundleIdentifier: Updater.bundleIdentifier,
+            isWritable: { _ in true }
+        ) {
+        } else {
+            Issue.record("expected symlink to non-ring app bundle to be rejected even with matching injected bundleIdentifier")
+        }
 
         if case .failure(.notInstalledAsApp) = Updater.installTarget(
             bundleURL: binDir,
@@ -352,11 +369,112 @@ private func createDummyBundle(
             downloadURL: downloadURL,
             sha256: nil
         )
-        let staged = try Updater.downloadAndStage(release, userAgent: "ring/0.3", session: makeMockSession(), onUnpacking: {})
+        let staged = try Updater.downloadAndStage(
+            release,
+            userAgent: "ring/0.3",
+            session: makeMockSession(),
+            targetApp: work.appendingPathComponent("installed-ring.app"),
+            onUnpacking: {}
+        )
         defer { try? fm.removeItem(at: staged.tempDir) }
         #expect(fm.fileExists(atPath: staged.appURL.path))
+        #expect(staged.tempDir.deletingLastPathComponent().resolvingSymlinksInPath() == work.resolvingSymlinksInPath())
+        #expect(staged.tempDir.lastPathComponent.hasPrefix(".ring-update-"))
         let escapedTarget = fm.temporaryDirectory.appendingPathComponent(String(escapedName.dropFirst(3)))
         #expect(!fm.fileExists(atPath: escapedTarget.path))
+    }
+
+    @Test func parseReleaseIgnoresBadUnselectedAssetsWhenPreferredZipIsValid() throws {
+        let validDigest = String(repeating: "c", count: 64)
+        let payload = """
+        {
+          "tag_name": "v0.4",
+          "html_url": "https://github.com/1knth/ring-wm/releases/tag/v0.4",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "../Ring-0.4.dmg",
+              "browser_download_url": "https://evil.example/Ring-0.4.dmg",
+              "digest": "sha256:bad"
+            },
+            {
+              "name": "ring-symbols.zip",
+              "browser_download_url": "https://github.com/1knth/ring-wm/releases/download/v0.4/ring-symbols.zip",
+              "digest": "md5:1234"
+            },
+            {
+              "name": "ring.app.zip",
+              "browser_download_url": "https://github.com/1knth/ring-wm/releases/download/v0.4/ring.app.zip",
+              "digest": "sha256:\(validDigest)"
+            }
+          ]
+        }
+        """
+        let release = try Updater.parseRelease(data: Data(payload.utf8))
+        #expect(release.assetName == "ring.app.zip")
+        #expect(release.sha256 == validDigest)
+    }
+
+    @Test func parseReleaseRejectsUnrelatedGitHubRepositoryURLs() throws {
+        let foreignHTML = """
+        {
+          "tag_name": "v0.4",
+          "html_url": "https://github.com/other/repo/releases/tag/v0.4",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "ring.app.zip",
+              "browser_download_url": "https://github.com/1knth/ring-wm/releases/download/v0.4/ring.app.zip"
+            }
+          ]
+        }
+        """
+        #expect(throws: UpdateError.untrustedURL("https://github.com/other/repo/releases/tag/v0.4")) {
+            _ = try Updater.parseRelease(data: Data(foreignHTML.utf8))
+        }
+
+        for badDownload in [
+            "https://github.com/other/repo/releases/download/v0.4/ring.app.zip",
+            "https://github.com/1knth/ring-wm-evil/releases/download/v0.4/ring.app.zip",
+            "https://github.com/1knth/ring-wm/../other/releases/download/v0.4/ring.app.zip",
+        ] {
+            let payload = """
+            {
+              "tag_name": "v0.4",
+              "html_url": "https://github.com/1knth/ring-wm/releases/tag/v0.4",
+              "draft": false,
+              "prerelease": false,
+              "assets": [
+                {
+                  "name": "ring.app.zip",
+                  "browser_download_url": "\(badDownload)"
+                }
+              ]
+            }
+            """
+            #expect(throws: UpdateError.untrustedURL(badDownload)) {
+                _ = try Updater.parseRelease(data: Data(payload.utf8))
+            }
+        }
+
+        let mixedCasePayload = """
+        {
+          "tag_name": "v0.4",
+          "html_url": "https://github.com/1KNTH/Ring-WM/releases/tag/v0.4",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "ring.app.zip",
+              "browser_download_url": "https://github.com/1KNTH/Ring-WM/releases/download/v0.4/ring.app.zip"
+            }
+          ]
+        }
+        """
+        let release = try Updater.parseRelease(data: Data(mixedCasePayload.utf8))
+        #expect(release.assetName == "ring.app.zip")
     }
 
     @Test func parseReleaseRejectsMalformedNonNullDigestAndAllowsAbsentOrNull() throws {
@@ -419,9 +537,36 @@ private func createDummyBundle(
         #expect(Updater.isTrustedGitHubURL(try #require(URL(string: "https://github.com/1knth/ring-wm/releases/download/v0.3/Ring-0.3.dmg"))))
         #expect(Updater.isTrustedGitHubURL(try #require(URL(string: "https://release-assets.githubusercontent.com/github-production-release-asset/1"))))
         #expect(Updater.isTrustedGitHubURL(try #require(URL(string: "https://objects.githubusercontent.com/1"))))
+        #expect(!Updater.isTrustedGitHubURL(try #require(URL(string: "https://github.com/other/repo/releases/download/v0.3/Ring-0.3.dmg"))))
         #expect(!Updater.isTrustedGitHubURL(try #require(URL(string: "http://github.com/1knth/ring-wm"))))
         #expect(!Updater.isTrustedGitHubURL(try #require(URL(string: "https://raw.githubusercontent.com/1knth/ring-wm/main/Ring.dmg"))))
         #expect(!Updater.isTrustedGitHubURL(try #require(URL(string: "https://evilgithub.com/Ring.dmg"))))
+    }
+
+    @Test func fetchLatestReleaseBlocksUntrustedRedirectBeforeContactingHost() async throws {
+        let token = UUID().uuidString
+        let untrustedURL = try #require(URL(string: "https://evil.example/latest-\(token)"))
+        MockUpdaterURLProtocol.resetRequests(matching: Updater.latestReleaseURL.absoluteString)
+        MockUpdaterURLProtocol.register(Updater.latestReleaseURL, action: .redirect(location: untrustedURL, statusCode: 302))
+        MockUpdaterURLProtocol.register(untrustedURL, action: .response(statusCode: 200, headers: [:], body: Data("{}".utf8)))
+        defer {
+            MockUpdaterURLProtocol.unregister([Updater.latestReleaseURL, untrustedURL])
+            MockUpdaterURLProtocol.resetRequests(matching: Updater.latestReleaseURL.absoluteString)
+            MockUpdaterURLProtocol.resetRequests(matching: token)
+        }
+
+        let result: Result<RemoteRelease, Error> = await withCheckedContinuation { continuation in
+            Updater.fetchLatestRelease(userAgent: "ring/0.3", session: makeMockSession()) { result in
+                continuation.resume(returning: result)
+            }
+        }
+        if case .failure(let error as UpdateError) = result {
+            #expect(error == .untrustedURL(untrustedURL.absoluteString))
+        } else {
+            Issue.record("expected fetchLatestRelease to reject untrusted redirect")
+        }
+        #expect(MockUpdaterURLProtocol.requestedURLs(matching: Updater.latestReleaseURL.absoluteString) == [Updater.latestReleaseURL])
+        #expect(MockUpdaterURLProtocol.requestedURLs(matching: token).isEmpty)
     }
 
     @Test func downloadFileBlocksUntrustedRedirectBeforeContactingHost() throws {
@@ -472,7 +617,7 @@ private func createDummyBundle(
     }
 
     @Test func installTargetValidatesBundleLocationAndWritability() {
-        let app = URL(fileURLWithPath: "/Applications/ring.app")
+        let app = URL(fileURLWithPath: "/Applications/ring-test-\(UUID().uuidString).app")
         #expect(Updater.installTarget(bundleURL: app, bundleIdentifier: Updater.bundleIdentifier, isWritable: { _ in true }) == .success(app))
 
         let bare = URL(fileURLWithPath: "/tmp/ring")
@@ -541,6 +686,30 @@ private func createDummyBundle(
         let validApp = root.appendingPathComponent("valid.app")
         try createDummyBundle(at: validApp, bundleIdentifier: Updater.bundleIdentifier, shortVersion: "0.4.0", withExecutable: true, adHocSign: true)
         try Updater.validateBundle(at: validApp, expectedVersion: v04)
+        try Updater.validateBundle(at: validApp, expectedVersion: v04, expectedTeamID: nil)
+
+        #expect(throws: UpdateError.self) {
+            try Updater.validateBundle(at: validApp, expectedVersion: v04, expectedTeamID: "AB12CD34EF")
+        }
+
+        let symlinkApp = root.appendingPathComponent("symlink.app")
+        try FileManager.default.createSymbolicLink(at: symlinkApp, withDestinationURL: validApp)
+        #expect(throws: UpdateError.self) {
+            try Updater.validateBundle(at: symlinkApp, expectedVersion: v04)
+        }
+
+        let wrongExec = root.appendingPathComponent("wrong-exec.app")
+        try createDummyBundle(
+            at: wrongExec,
+            bundleIdentifier: Updater.bundleIdentifier,
+            shortVersion: "0.4",
+            withExecutable: true,
+            executableName: "other",
+            adHocSign: true
+        )
+        #expect(throws: UpdateError.self) {
+            try Updater.validateBundle(at: wrongExec, expectedVersion: v04)
+        }
     }
 
     @MainActor
@@ -646,7 +815,7 @@ private func createDummyBundle(
                 return .alertFirstButtonReturn
             },
             resolveInstallTarget: { .success(URL(fileURLWithPath: "/Applications/ring.app")) },
-            stageRelease: { _, _, _, onUnpacking in
+            stageRelease: { _, _, _, _, onUnpacking in
                 stageCalls += 1
                 stageGate.wait()
                 onUnpacking()
@@ -698,12 +867,13 @@ private func createDummyBundle(
             scheduleAlert: { $0() },
             runAlert: { _, _, _, _, _ in .alertFirstButtonReturn },
             resolveInstallTarget: { .success(URL(fileURLWithPath: "/Applications/ring.app")) },
-            stageRelease: { _, _, _, onUnpacking in
+            stageRelease: { _, _, _, _, onUnpacking in
                 onUnpacking()
                 return (stagedApp, stagedTemp)
             },
             spawnSwap: { _, _, _ in
                 events.append("spawnSwap")
+                return getpid()
             }
         )
 
@@ -746,13 +916,15 @@ private func createDummyBundle(
         #expect(args.count == 8)
         #expect(args[0] == "-c")
         #expect(!args[1].contains(target.path))
-        #expect(args[1].contains("\"$lsreg\" -u \"$staged\""))
-        #expect(args[1].contains("\"$lsreg\" -u \"$backup\""))
+        #expect(args[1].contains("trap '' HUP TERM"))
+        #expect(args[1].contains("unregister \"$staged\""))
+        #expect(args[1].contains("unregister \"$backup\""))
         #expect(args[1].contains("cleanup()"))
-        #expect(args[1].contains(#"[ "$i" -lt 200 ]"#))
+        #expect(args[1].contains(#"[ "$i" -lt 400 ]"#))
         #expect(args[1].contains("if kill -0 \"$old_pid\" 2>/dev/null; then\n  cleanup\n  exit 1\nfi"))
-        #expect(args[1].contains(#"mv "$backup" "$target" || exit 1"#))
-        #expect(args[1].components(separatedBy: #"/usr/bin/open -n "$target""#).count == 4)
+        #expect(args[1].contains("rm -rf \"$target\""))
+        #expect(args[1].contains("if ! mv \"$backup\" \"$target\"; then\n      unregister \"$staged\"\n      exit 1\n    fi"))
+        #expect(args[1].components(separatedBy: #""$open_bin" -n "$target""#).count == 4)
         #expect(args[3] == "1234")
         #expect(args[4] == target.path)
         #expect(args[5] == staged.path)
@@ -772,22 +944,86 @@ private func createDummyBundle(
         try Data("original".utf8).write(to: targetMarker)
         try Data("staged".utf8).write(to: liveStaged.appendingPathComponent("marker.txt"))
 
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = Updater.swapAndRelaunchArguments(
-            oldPID: getpid(),
+        let helperPID = try Updater.spawnSwapAndRelaunch(
             targetApp: liveTarget,
             stagedApp: liveStaged,
             tempDir: updateTemp,
-            waitIterations: 2
+            waitIterations: 1
         )
+        #expect(helperPID > 0)
+        #expect(getsid(helperPID) == helperPID)
+        var status: Int32 = 0
+        #expect(waitpid(helperPID, &status, 0) == helperPID)
+        #expect((status & 0x7f) == 0)
+        #expect((status >> 8) == 1)
+        #expect(!Updater.isHelperAlive(helperPID))
+        #expect(try Data(contentsOf: targetMarker) == Data("original".utf8))
+        #expect(!fm.fileExists(atPath: updateTemp.path))
+    }
+
+    @Test func swapRollbackRemovesPartialTargetWithoutNestingBackup() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("ring-swap-rollback-\(UUID().uuidString)")
+        let targetApp = root.appendingPathComponent("ring.app")
+        let tempDir = root.appendingPathComponent(".ring-update-test")
+        let stagedApp = tempDir.appendingPathComponent("ring.app")
+        let fakeBin = root.appendingPathComponent("bin")
+        try fm.createDirectory(at: targetApp, withIntermediateDirectories: true)
+        try fm.createDirectory(at: stagedApp, withIntermediateDirectories: true)
+        try fm.createDirectory(at: fakeBin, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        try Data("original".utf8).write(to: targetApp.appendingPathComponent("marker.txt"))
+        try Data("staged".utf8).write(to: stagedApp.appendingPathComponent("marker.txt"))
+
+        let countFile = root.appendingPathComponent("mv-count")
+        let fakeMV = fakeBin.appendingPathComponent("mv")
+        let fakeMVScript = """
+            #!/bin/sh
+            n=0
+            if [ -f "\(countFile.path)" ]; then
+              n=$(cat "\(countFile.path)")
+            fi
+            n=$((n + 1))
+            printf '%s' "$n" > "\(countFile.path)"
+            if [ "$n" -eq 2 ]; then
+              mkdir -p "$2"
+              printf 'partial' > "$2/partial.txt"
+              exit 1
+            fi
+            exec /bin/mv "$@"
+            """
+        try Data(fakeMVScript.utf8).write(to: fakeMV)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeMV.path)
+
+        let deadChild = Process()
+        deadChild.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+        try deadChild.run()
+        deadChild.waitUntilExit()
+        let deadPID = deadChild.processIdentifier
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = Updater.swapAndRelaunchArguments(
+            oldPID: deadPID,
+            targetApp: targetApp,
+            stagedApp: stagedApp,
+            tempDir: tempDir,
+            waitIterations: 1,
+            openPath: "/usr/bin/true"
+        )
+        var env = ProcessInfo.processInfo.environment
+        env["PATH"] = "\(fakeBin.path):\(env["PATH"] ?? "/usr/bin:/bin")"
+        process.environment = env
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         try process.run()
         process.waitUntilExit()
 
         #expect(process.terminationStatus == 1)
-        #expect(try Data(contentsOf: targetMarker) == Data("original".utf8))
-        #expect(!fm.fileExists(atPath: updateTemp.path))
+        #expect(try Data(contentsOf: targetApp.appendingPathComponent("marker.txt")) == Data("original".utf8))
+        #expect(!fm.fileExists(atPath: targetApp.appendingPathComponent("partial.txt").path))
+        #expect(!fm.fileExists(atPath: targetApp.appendingPathComponent("ring-backup.app").path))
+        #expect(!fm.fileExists(atPath: tempDir.path))
     }
 }
