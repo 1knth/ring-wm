@@ -251,7 +251,7 @@ final class Onboarding: NSObject, NSPopoverDelegate {
                 ShortcutGroup(title: "Layouts", items: [
                     ShortcutItem(keys: "Alt + ,", description: "Accordion / tabbed"),
                     ShortcutItem(keys: "Alt + /", description: "Tiled / toggle split"),
-                    ShortcutItem(keys: "Alt + Shift + Space", description: "Float"),
+                    ShortcutItem(keys: "Alt + Shift + f", description: "Toggle float"),
                 ]),
                 ShortcutGroup(title: "Workspaces (per monitor)", items: [
                     ShortcutItem(keys: "Alt + 1..9", description: "Switch"),
