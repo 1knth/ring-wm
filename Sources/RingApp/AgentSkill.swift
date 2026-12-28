@@ -46,6 +46,18 @@ enum AgentSkill {
         (try? fileManager.attributesOfItem(atPath: path)[.type] as? FileAttributeType) == .typeSymbolicLink
     }
 
+    static func isInstalled(
+        home: String = NSHomeDirectory(),
+        customDir: String? = nil,
+        fileManager: FileManager = .default
+    ) -> Bool {
+        targetDirectories(home: home, customDir: customDir, fileManager: fileManager).allSatisfy { directory in
+            var isDirectory: ObjCBool = false
+            let path = (directory as NSString).appendingPathComponent("SKILL.md")
+            return fileManager.fileExists(atPath: path, isDirectory: &isDirectory) && !isDirectory.boolValue
+        }
+    }
+
     static func install(
         home: String = NSHomeDirectory(),
         customDir: String? = nil,

@@ -209,3 +209,30 @@ private func makeTempDirectory() throws -> String {
     #expect((try? fm.attributesOfItem(atPath: agentsRing)) == nil)
     #expect((try? fm.attributesOfItem(atPath: claudeRing)) == nil)
 }
+
+@Test func isInstalledTracksInstallAndUninstallAcrossTargets() throws {
+    let fm = FileManager.default
+    let home = try makeTempDirectory()
+    defer { try? fm.removeItem(atPath: home) }
+
+    #expect(!AgentSkill.isInstalled(home: home, fileManager: fm))
+
+    _ = try AgentSkill.install(home: home, fileManager: fm)
+    #expect(AgentSkill.isInstalled(home: home, fileManager: fm))
+
+    try fm.createDirectory(atPath: (home as NSString).appendingPathComponent(".claude"), withIntermediateDirectories: true)
+    #expect(!AgentSkill.isInstalled(home: home, fileManager: fm))
+
+    _ = try AgentSkill.install(home: home, fileManager: fm)
+    #expect(AgentSkill.isInstalled(home: home, fileManager: fm))
+
+    _ = try AgentSkill.uninstall(home: home, fileManager: fm)
+    #expect(!AgentSkill.isInstalled(home: home, fileManager: fm))
+
+    let customDir = (home as NSString).appendingPathComponent("custom-skills")
+    #expect(!AgentSkill.isInstalled(home: home, customDir: customDir, fileManager: fm))
+    _ = try AgentSkill.install(home: home, customDir: customDir, fileManager: fm)
+    #expect(AgentSkill.isInstalled(home: home, customDir: customDir, fileManager: fm))
+    _ = try AgentSkill.uninstall(home: home, customDir: customDir, fileManager: fm)
+    #expect(!AgentSkill.isInstalled(home: home, customDir: customDir, fileManager: fm))
+}

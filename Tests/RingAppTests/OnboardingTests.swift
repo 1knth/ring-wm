@@ -152,6 +152,18 @@ import Testing
         #expect(page.primaryTitle == "Done")
         #expect(page.primaryEscapes)
         #expect(page.infoTitle == "Customizing shortcuts")
+        #expect(page.callout?.title == "Agent skill (optional)")
+        #expect(page.callout?.body.contains("ring skill install") == true)
+        #expect(page.callout?.actionTitle == "Install Skill")
+        #expect(page.callout?.actionCompletedTitle == "Installed")
+        #expect(page.callout?.actionCompleted == false)
+
+        let installedPage = Onboarding.keybindsPage(skillInstalled: true)
+        #expect(installedPage.callout?.title == "Agent skill (optional)")
+        #expect(installedPage.callout?.body.contains("ring skill uninstall") == true)
+        #expect(installedPage.callout?.actionTitle == "Install Skill")
+        #expect(installedPage.callout?.actionCompletedTitle == "Installed")
+        #expect(installedPage.callout?.actionCompleted == true)
 
         if case .shortcuts(let groups) = page.body {
             #expect(groups.count == 4)
@@ -182,6 +194,7 @@ import Testing
             Onboarding.accessibilityPage(level: .none, settingName: "Device Control and Data Access", grantsPerApp: false, isStartup: true),
             Onboarding.swooshPage(),
             Onboarding.keybindsPage(),
+            Onboarding.keybindsPage(skillInstalled: true),
         ]
         for page in pages {
             let view = onboarding.buildContentView(
@@ -198,10 +211,112 @@ import Testing
         }
     }
 
+    @Test func keybindsSkillButtonInstallsAndHandlesErrors() throws {
+        struct InstallFailure: LocalizedError {
+            var errorDescription: String? { "Permission denied writing SKILL.md" }
+        }
+
+        let onboarding = Onboarding()
+        var attempts = 0
+        var shouldFail = true
+        onboarding.installSkill = {
+            attempts += 1
+            if shouldFail { throw InstallFailure() }
+            return ["/tmp/mock/SKILL.md"]
+        }
+
+        let view = onboarding.buildContentView(
+            page: Onboarding.keybindsPage(skillInstalled: false),
+            railAction: nil,
+            secondaryAction: #selector(NSObject.description),
+            primaryAction: #selector(NSObject.description)
+        )
+        view.frame = NSRect(origin: .zero, size: view.fittingSize)
+        view.layoutSubtreeIfNeeded()
+
+        let button = try #require(allButtons(in: view).first { $0.title == "Install Skill" })
+        #expect(button.isEnabled)
+        #expect(allTextFields(in: view).contains { $0.stringValue.contains("ring skill install") })
+
+        _ = button.sendAction(button.action, to: button.target)
+        #expect(attempts == 1)
+        #expect(button.isEnabled)
+        #expect(button.title == "Install Skill")
+        #expect(allTextFields(in: view).contains { $0.stringValue == "Permission denied writing SKILL.md" })
+
+        shouldFail = false
+        _ = button.sendAction(button.action, to: button.target)
+        #expect(attempts == 2)
+        #expect(!button.isEnabled)
+        #expect(button.title == "Installed")
+        #expect(allTextFields(in: view).contains { $0.stringValue.contains("ring skill uninstall") })
+
+        let installedView = onboarding.buildContentView(
+            page: Onboarding.keybindsPage(skillInstalled: true),
+            railAction: nil,
+            secondaryAction: #selector(NSObject.description),
+            primaryAction: #selector(NSObject.description)
+        )
+        installedView.frame = NSRect(origin: .zero, size: installedView.fittingSize)
+        installedView.layoutSubtreeIfNeeded()
+        let installedButton = try #require(allButtons(in: installedView).first { $0.title == "Installed" })
+        #expect(!installedButton.isEnabled)
+    }
+
+    @Test func keybindsContentViewHasNoClippedControlsOrZeroWidthLabels() throws {
+        let onboarding = Onboarding()
+        for skillInstalled in [false, true] {
+            let view = onboarding.buildContentView(
+                page: Onboarding.keybindsPage(skillInstalled: skillInstalled),
+                railAction: nil,
+                secondaryAction: #selector(NSObject.description),
+                primaryAction: #selector(NSObject.description)
+            )
+            let host = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 576, height: 268),
+                styleMask: [.titled, .fullSizeContentView],
+                backing: .buffered,
+                defer: false
+            )
+            host.contentView = view
+            view.layoutSubtreeIfNeeded()
+            let size = NSSize(width: 576, height: max(268, ceil(view.fittingSize.height)))
+            host.setContentSize(size)
+            view.layoutSubtreeIfNeeded()
+
+            for label in allTextFields(in: view) {
+                #expect(label.frame.width > 0)
+                #expect(label.frame.height > 0)
+                let rectInRoot = label.convert(label.bounds, to: view)
+                #expect(rectInRoot.minX >= -0.5)
+                #expect(rectInRoot.maxX <= view.bounds.maxX + 0.5)
+                #expect(rectInRoot.minY >= -0.5)
+                #expect(rectInRoot.maxY <= view.bounds.maxY + 0.5)
+            }
+
+            for button in allButtons(in: view) {
+                #expect(button.frame.width >= button.fittingSize.width - 1)
+                #expect(button.frame.height >= button.fittingSize.height - 1)
+                let rectInRoot = button.convert(button.bounds, to: view)
+                #expect(rectInRoot.minX >= -0.5)
+                #expect(rectInRoot.maxX <= view.bounds.maxX + 0.5)
+                #expect(rectInRoot.minY >= -0.5)
+                #expect(rectInRoot.maxY <= view.bounds.maxY + 0.5)
+            }
+        }
+    }
+
     private func allButtons(in view: NSView) -> [NSButton] {
         var result: [NSButton] = []
         if let button = view as? NSButton { result.append(button) }
         for subview in view.subviews { result += allButtons(in: subview) }
+        return result
+    }
+
+    private func allTextFields(in view: NSView) -> [NSTextField] {
+        var result: [NSTextField] = []
+        if let field = view as? NSTextField { result.append(field) }
+        for subview in view.subviews { result += allTextFields(in: subview) }
         return result
     }
 }

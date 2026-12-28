@@ -17,6 +17,9 @@ final class Onboarding: NSObject, NSPopoverDelegate {
     struct Callout: Equatable {
         var title: String
         var body: String
+        var actionTitle: String? = nil
+        var actionCompletedTitle: String? = nil
+        var actionCompleted: Bool = false
     }
 
     struct ShortcutItem: Equatable {
@@ -60,6 +63,7 @@ final class Onboarding: NSObject, NSPopoverDelegate {
     }
 
     private static let swooshAskedKey = "onboarding-asked-auto-swoosh"
+    private static let skillInstalledBody = "Installed for your agents. You can remove it anytime with ring skill uninstall."
     private static let windowWidth: CGFloat = 576
     private static let railWidth: CGFloat = 196
     private static let minContentHeight: CGFloat = 268
@@ -77,7 +81,12 @@ final class Onboarding: NSObject, NSPopoverDelegate {
     private var shownLevel: AXAccessLevel?
     private var onTrusted: (() -> Void)?
     private weak var primaryActionButton: NSButton?
+    private weak var calloutActionButton: NSButton?
+    private weak var calloutBodyLabel: NSTextField?
+    private var calloutCompletedTitle: String?
     var configPath: (() -> String)?
+    var isSkillInstalled: () -> Bool = { AgentSkill.isInstalled() }
+    var installSkill: () throws -> [String] = { try AgentSkill.install() }
 
     var isVisible: Bool { window?.isVisible ?? false }
 
@@ -233,7 +242,7 @@ final class Onboarding: NSObject, NSPopoverDelegate {
         )
     }
 
-    static func keybindsPage() -> Page {
+    static func keybindsPage(skillInstalled: Bool = false) -> Page {
         Page(
             title: "You're all set",
             railNote: "ring is running. Alt is the Option key.",
@@ -264,7 +273,15 @@ final class Onboarding: NSObject, NSPopoverDelegate {
                     ShortcutItem(keys: "Alt + ` → Tab / Shift + Tab", description: "Next monitor / move workspace"),
                 ]),
             ]),
-            callout: nil,
+            callout: Callout(
+                title: "Agent skill (optional)",
+                body: skillInstalled
+                    ? skillInstalledBody
+                    : "Install ring's skill for Claude Code, Codex, and other AI agents, or run ring skill install later.",
+                actionTitle: "Install Skill",
+                actionCompletedTitle: "Installed",
+                actionCompleted: skillInstalled
+            ),
             secondaryTitle: "Open Config",
             secondaryEscapes: false,
             primaryTitle: "Done",
@@ -278,6 +295,10 @@ final class Onboarding: NSObject, NSPopoverDelegate {
                 PermissionNote(
                     name: "Reload with Alt + Shift + c",
                     description: "Applies changes immediately without closing your windows."
+                ),
+                PermissionNote(
+                    name: "Agent skill (ring skill install)",
+                    description: "Installs Ring's SKILL.md for Claude Code, Codex, and other AI agents. Remove anytime with ring skill uninstall."
                 ),
             ]
         )
@@ -350,7 +371,7 @@ final class Onboarding: NSObject, NSPopoverDelegate {
     private func showKeybindsStep() {
         showedPermissionFlow = false
         show(
-            page: Self.keybindsPage(),
+            page: Self.keybindsPage(skillInstalled: isSkillInstalled()),
             railAction: nil,
             secondaryAction: #selector(openConfig),
             primaryAction: #selector(dismissWindow),
@@ -378,6 +399,25 @@ final class Onboarding: NSObject, NSPopoverDelegate {
         let configured = configPath?() ?? ""
         let path = configured.isEmpty ? ConfigLoader.defaultPath() : configured
         NSWorkspace.shared.open(URL(fileURLWithPath: path))
+    }
+
+    @objc private func performCalloutAction() {
+        do {
+            _ = try installSkill()
+            calloutActionButton?.title = calloutCompletedTitle ?? "Installed"
+            calloutActionButton?.isEnabled = false
+            calloutBodyLabel?.stringValue = Self.skillInstalledBody
+            calloutBodyLabel?.textColor = .secondaryLabelColor
+        } catch {
+            calloutBodyLabel?.stringValue = error.localizedDescription
+            calloutBodyLabel?.textColor = .systemRed
+        }
+        guard let window, let content = window.contentView else { return }
+        let previousTopLeft = NSPoint(x: window.frame.minX, y: window.frame.maxY)
+        content.layoutSubtreeIfNeeded()
+        let newSize = NSSize(width: Self.windowWidth, height: max(Self.minContentHeight, ceil(content.fittingSize.height)))
+        let rect = window.frameRect(forContentRect: NSRect(origin: .zero, size: newSize))
+        window.setFrame(NSRect(origin: NSPoint(x: previousTopLeft.x, y: previousTopLeft.y - rect.height), size: rect.size), display: true)
     }
 
     @objc private func quitApp() {
@@ -475,6 +515,9 @@ final class Onboarding: NSObject, NSPopoverDelegate {
         secondaryAction: Selector?,
         primaryAction: Selector
     ) -> NSView {
+        calloutActionButton = nil
+        calloutBodyLabel = nil
+        calloutCompletedTitle = nil
         let root = SurfaceBackgroundView(style: .window)
         root.translatesAutoresizingMaskIntoConstraints = false
         if page.primaryEscapes {
@@ -816,14 +859,69 @@ final class Onboarding: NSObject, NSPopoverDelegate {
         let box = SurfaceBackgroundView(style: .callout)
         box.translatesAutoresizingMaskIntoConstraints = false
         let innerWidth = width - 24
-        let stack = verticalStack(spacing: 4, views: [
-            wrappingLabel(callout.title, font: .systemFont(ofSize: 12, weight: .semibold), color: .labelColor, maxWidth: innerWidth),
-            wrappingLabel(callout.body, font: .systemFont(ofSize: 11.5), color: .secondaryLabelColor, maxWidth: innerWidth),
-        ])
+        let bodyLabel = wrappingLabel(
+            callout.body,
+            font: .systemFont(ofSize: 11.5),
+            color: .secondaryLabelColor,
+            maxWidth: innerWidth
+        )
+
+        let headerView: NSView
+        let topInset: CGFloat
+        if let actionTitle = callout.actionTitle {
+            let completedTitle = callout.actionCompletedTitle ?? actionTitle
+            let button = NSButton(
+                title: callout.actionCompleted ? completedTitle : actionTitle,
+                target: self,
+                action: #selector(performCalloutAction)
+            )
+            button.bezelStyle = .rounded
+            button.controlSize = .small
+            button.font = .systemFont(ofSize: NSFont.systemFontSize(for: .small))
+            button.isEnabled = !callout.actionCompleted
+            button.setContentHuggingPriority(.required, for: .horizontal)
+            button.setContentCompressionResistancePriority(.required, for: .horizontal)
+            button.translatesAutoresizingMaskIntoConstraints = false
+
+            let titleLabel = wrappingLabel(
+                callout.title,
+                font: .systemFont(ofSize: 12, weight: .semibold),
+                color: .labelColor,
+                maxWidth: max(80, innerWidth - ceil(button.fittingSize.width) - 10)
+            )
+            titleLabel.translatesAutoresizingMaskIntoConstraints = false
+            titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+            let headerRow = NSView()
+            headerRow.translatesAutoresizingMaskIntoConstraints = false
+            headerRow.addSubview(titleLabel)
+            headerRow.addSubview(button)
+            NSLayoutConstraint.activate([
+                headerRow.widthAnchor.constraint(equalToConstant: innerWidth),
+                titleLabel.leadingAnchor.constraint(equalTo: headerRow.leadingAnchor),
+                titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: button.leadingAnchor, constant: -10),
+                titleLabel.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
+                titleLabel.topAnchor.constraint(greaterThanOrEqualTo: headerRow.topAnchor),
+                titleLabel.bottomAnchor.constraint(lessThanOrEqualTo: headerRow.bottomAnchor),
+                button.trailingAnchor.constraint(equalTo: headerRow.trailingAnchor),
+                button.topAnchor.constraint(equalTo: headerRow.topAnchor),
+                button.bottomAnchor.constraint(equalTo: headerRow.bottomAnchor),
+            ])
+            calloutActionButton = button
+            calloutBodyLabel = bodyLabel
+            calloutCompletedTitle = completedTitle
+            headerView = headerRow
+            topInset = 9
+        } else {
+            headerView = wrappingLabel(callout.title, font: .systemFont(ofSize: 12, weight: .semibold), color: .labelColor, maxWidth: innerWidth)
+            topInset = 10
+        }
+
+        let stack = verticalStack(spacing: 4, views: [headerView, bodyLabel])
         box.addSubview(stack)
         NSLayoutConstraint.activate([
             box.widthAnchor.constraint(equalToConstant: width),
-            stack.topAnchor.constraint(equalTo: box.topAnchor, constant: 10),
+            stack.topAnchor.constraint(equalTo: box.topAnchor, constant: topInset),
             stack.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 12),
             stack.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -12),
             stack.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -10),
@@ -957,6 +1055,9 @@ final class Onboarding: NSObject, NSPopoverDelegate {
         shownLevel = nil
         showedPermissionFlow = false
         primaryActionButton = nil
+        calloutActionButton = nil
+        calloutBodyLabel = nil
+        calloutCompletedTitle = nil
         closePopover()
         window?.close()
         window = nil
