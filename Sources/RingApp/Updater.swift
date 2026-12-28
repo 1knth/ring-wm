@@ -135,19 +135,39 @@ final class Updater {
     private let currentVersion: () -> String
     private let defaults: UserDefaults
     private let session: URLSession
+    private let scheduleAlert: (@escaping () -> Void) -> Void
+    private let runAlert: (String, String, [String], NSAlert.Style, Bool) -> NSApplication.ModalResponse
+    private let resolveInstallTarget: () -> Result<URL, UpdateError>
+    private let stageRelease: (RemoteRelease, String, URLSession, URL, @escaping () -> Void) throws -> (appURL: URL, tempDir: URL)
+    private let spawnSwap: (URL, URL, URL) throws -> pid_t
+    private var isPresentingAlert = false
 
     init(
         currentVersion: @escaping () -> String = { Ring.version },
         defaults: UserDefaults = .standard,
-        session: URLSession = .shared
+        session: URLSession = .shared,
+        scheduleAlert: @escaping (@escaping () -> Void) -> Void = Updater.presentOnRunLoop,
+        runAlert: @escaping (String, String, [String], NSAlert.Style, Bool) -> NSApplication.ModalResponse = Updater.runSystemAlert,
+        resolveInstallTarget: @escaping () -> Result<URL, UpdateError> = { Updater.installTarget() },
+        stageRelease: @escaping (RemoteRelease, String, URLSession, URL, @escaping () -> Void) throws -> (appURL: URL, tempDir: URL) = {
+            try Updater.downloadAndStage($0, userAgent: $1, session: $2, targetApp: $3, onUnpacking: $4)
+        },
+        spawnSwap: @escaping (URL, URL, URL) throws -> pid_t = {
+            try Updater.spawnSwapAndRelaunch(targetApp: $0, stagedApp: $1, tempDir: $2)
+        }
     ) {
         self.currentVersion = currentVersion
         self.defaults = defaults
         self.session = session
+        self.scheduleAlert = scheduleAlert
+        self.runAlert = runAlert
+        self.resolveInstallTarget = resolveInstallTarget
+        self.stageRelease = stageRelease
+        self.spawnSwap = spawnSwap
     }
 
     func checkInBackgroundIfDue() {
-        guard !state.isBusy else { return }
+        guard !state.isBusy, !isPresentingAlert else { return }
         let current = currentVersion()
         guard ReleaseVersion(current) != nil else { return }
         let last = defaults.double(forKey: Self.lastCheckKey)
@@ -156,6 +176,10 @@ final class Updater {
     }
 
     func handleMenuAction(prepareQuit: @escaping (@escaping () -> Void) -> Void) {
+        if isPresentingAlert {
+            NSApp?.activate(ignoringOtherApps: true)
+            return
+        }
         guard !state.isBusy else { return }
         if case .available(let release) = state {
             presentAvailableAlert(release, current: currentVersion(), prepareQuit: prepareQuit)
@@ -172,7 +196,7 @@ final class Updater {
         state = .checking
         let current = currentVersion()
         Self.fetchLatestRelease(userAgent: "ring/\(current)", session: session) { [weak self] result in
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 switch result {
                 case .success(let release):
@@ -200,9 +224,10 @@ final class Updater {
         }
     }
 
-    private func install(_ release: RemoteRelease, prepareQuit: @escaping (@escaping () -> Void) -> Void) {
+    func install(_ release: RemoteRelease, prepareQuit: @escaping (@escaping () -> Void) -> Void) {
+        guard !state.isBusy, !isPresentingAlert else { return }
         let targetApp: URL
-        switch Self.installTarget() {
+        switch resolveInstallTarget() {
         case .success(let url):
             targetApp = url
         case .failure(let error):
@@ -221,26 +246,35 @@ final class Updater {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
             do {
-                let staged = try Self.downloadAndStage(release, userAgent: "ring/\(current)", session: self.session) {
-                    DispatchQueue.main.async { self.state = .installing(release) }
+                let staged = try self.stageRelease(release, "ring/\(current)", self.session, targetApp) { [weak self] in
+                    DispatchQueue.main.async { [weak self] in
+                        self?.state = .installing(release)
+                    }
                 }
-                DispatchQueue.main.async {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    let helperPID: pid_t
+                    do {
+                        helperPID = try self.spawnSwap(targetApp, staged.appURL, staged.tempDir)
+                    } catch {
+                        Self.unregisterFromLaunchServices(staged.appURL)
+                        try? FileManager.default.removeItem(at: staged.tempDir)
+                        self.state = .available(release)
+                        self.presentErrorAlert(title: "Update failed", message: error.localizedDescription, releaseURL: release.releaseURL)
+                        return
+                    }
                     prepareQuit {
-                        do {
-                            try Self.spawnSwapAndRelaunch(targetApp: targetApp, stagedApp: staged.appURL, tempDir: staged.tempDir)
-                            exit(0)
-                        } catch {
-                            Self.unregisterFromLaunchServices(staged.appURL)
-                            try? FileManager.default.removeItem(at: staged.tempDir)
-                            self.state = .available(release)
-                            self.presentErrorAlert(title: "Update failed", message: error.localizedDescription, releaseURL: release.releaseURL)
+                        if !Self.isHelperAlive(helperPID) {
+                            _ = Self.runProcess("/usr/bin/open", ["-n", targetApp.path])
                         }
+                        exit(0)
                     }
                 }
             } catch {
                 let message = error.localizedDescription
                 Log.error("update to \(release.tagName) failed: \(message)")
-                DispatchQueue.main.async {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
                     self.state = .available(release)
                     self.presentErrorAlert(title: "Update failed", message: message, releaseURL: release.releaseURL)
                 }
@@ -252,51 +286,87 @@ final class Updater {
         RunLoop.main.perform(inModes: [.default], block: body)
     }
 
+    private static func runSystemAlert(
+        title: String,
+        message: String,
+        buttons: [String],
+        style: NSAlert.Style,
+        escapeLast: Bool
+    ) -> NSApplication.ModalResponse {
+        let alert = NSAlert()
+        alert.alertStyle = style
+        alert.messageText = title
+        alert.informativeText = message
+        for (index, label) in buttons.enumerated() {
+            let button = alert.addButton(withTitle: label)
+            if escapeLast, index == buttons.count - 1 {
+                button.keyEquivalent = "\u{1b}"
+            }
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        return alert.runModal()
+    }
+
     private func presentAvailableAlert(
         _ release: RemoteRelease,
         current: String,
         prepareQuit: ((@escaping () -> Void) -> Void)?
     ) {
-        Self.presentOnRunLoop { [weak self] in
+        guard !isPresentingAlert else { return }
+        isPresentingAlert = true
+        scheduleAlert { [weak self] in
             guard let self else { return }
-            let alert = NSAlert()
-            alert.messageText = "ring \(release.tagName) is available"
-            alert.informativeText = "You are running ring \(current). ring will release your windows, install \(release.tagName), and relaunch."
-            alert.addButton(withTitle: "Download & Update")
-            alert.addButton(withTitle: "Release Notes")
-            let later = alert.addButton(withTitle: "Later")
-            later.keyEquivalent = "\u{1b}"
-            NSApp.activate(ignoringOtherApps: true)
-            switch alert.runModal() {
-            case .alertFirstButtonReturn:
-                if let prepareQuit { self.install(release, prepareQuit: prepareQuit) }
-            case .alertSecondButtonReturn:
-                NSWorkspace.shared.open(release.releaseURL)
-            default:
-                break
+            var shouldInstall = false
+            do {
+                defer { self.isPresentingAlert = false }
+                let response = self.runAlert(
+                    "ring \(release.tagName) is available",
+                    "You are running ring \(current). ring will release your windows, install \(release.tagName), and relaunch.",
+                    ["Download & Update", "Release Notes", "Later"],
+                    .informational,
+                    true
+                )
+                switch response {
+                case .alertFirstButtonReturn:
+                    shouldInstall = true
+                case .alertSecondButtonReturn:
+                    NSWorkspace.shared.open(release.releaseURL)
+                default:
+                    break
+                }
+            }
+            if shouldInstall, let prepareQuit {
+                self.install(release, prepareQuit: prepareQuit)
             }
         }
     }
 
     private func presentUpToDateAlert(current: String, latest: RemoteRelease) {
-        Self.presentOnRunLoop {
-            let alert = NSAlert()
+        guard !isPresentingAlert else { return }
+        isPresentingAlert = true
+        scheduleAlert { [weak self] in
+            guard let self else { return }
+            defer { self.isPresentingAlert = false }
             if ReleaseVersion(current) == nil {
-                alert.messageText = "Latest release is \(latest.tagName)"
-                alert.informativeText = "This build reports version \(current), so automatic version comparison is skipped."
-                alert.addButton(withTitle: "OK")
-                alert.addButton(withTitle: "Open Release Page")
-                NSApp.activate(ignoringOtherApps: true)
-                if alert.runModal() == .alertSecondButtonReturn {
+                let response = self.runAlert(
+                    "Latest release is \(latest.tagName)",
+                    "This build reports version \(current), so automatic version comparison is skipped.",
+                    ["OK", "Open Release Page"],
+                    .informational,
+                    false
+                )
+                if response == .alertSecondButtonReturn {
                     NSWorkspace.shared.open(latest.releaseURL)
                 }
                 return
             }
-            alert.messageText = "ring is up to date"
-            alert.informativeText = "ring \(current) is the latest release (\(latest.tagName))."
-            alert.addButton(withTitle: "OK")
-            NSApp.activate(ignoringOtherApps: true)
-            alert.runModal()
+            _ = self.runAlert(
+                "ring is up to date",
+                "ring \(current) is the latest release (\(latest.tagName)).",
+                ["OK"],
+                .informational,
+                false
+            )
         }
     }
 
@@ -306,24 +376,21 @@ final class Updater {
         releaseURL: URL?,
         primaryOpenRelease: Bool = false
     ) {
-        Self.presentOnRunLoop {
-            let alert = NSAlert()
-            alert.alertStyle = .warning
-            alert.messageText = title
-            alert.informativeText = message
+        guard !isPresentingAlert else { return }
+        isPresentingAlert = true
+        scheduleAlert { [weak self] in
+            guard let self else { return }
+            defer { self.isPresentingAlert = false }
             if primaryOpenRelease, let releaseURL {
-                alert.addButton(withTitle: "Open Release Page")
-                alert.addButton(withTitle: "Cancel")
-                NSApp.activate(ignoringOtherApps: true)
-                if alert.runModal() == .alertFirstButtonReturn {
+                let response = self.runAlert(title, message, ["Open Release Page", "Cancel"], .warning, false)
+                if response == .alertFirstButtonReturn {
                     NSWorkspace.shared.open(releaseURL)
                 }
                 return
             }
-            alert.addButton(withTitle: "OK")
-            if releaseURL != nil { alert.addButton(withTitle: "Open Release Page") }
-            NSApp.activate(ignoringOtherApps: true)
-            if alert.runModal() == .alertSecondButtonReturn, let releaseURL {
+            let buttons = releaseURL != nil ? ["OK", "Open Release Page"] : ["OK"]
+            let response = self.runAlert(title, message, buttons, .warning, false)
+            if response == .alertSecondButtonReturn, let releaseURL {
                 NSWorkspace.shared.open(releaseURL)
             }
         }
@@ -381,14 +448,14 @@ final class Updater {
         write("Downloading ring \(release.tagName) (\(release.assetName))…")
         let staged: (appURL: URL, tempDir: URL)
         do {
-            staged = try downloadAndStage(release, userAgent: "ring/\(installedVersion)", session: .shared) {
+            staged = try downloadAndStage(release, userAgent: "ring/\(installedVersion)", session: .shared, targetApp: targetApp) {
                 write("Verifying and unpacking ring \(release.tagName)…")
             }
         } catch {
             FileHandle.standardError.write(Data("ring update: \(error.localizedDescription)\n".utf8))
             return 1
         }
-        let backupApp = staged.tempDir.appendingPathComponent("ring-backup.app")
+        let backupApp = staged.tempDir.appendingPathComponent("ring-backup")
         var keepBackup = false
         defer {
             unregisterFromLaunchServices(staged.appURL)
@@ -416,6 +483,7 @@ final class Updater {
                 }
             } catch {
                 if fm.fileExists(atPath: backupApp.path) {
+                    try? fm.removeItem(at: targetApp)
                     do {
                         try fm.moveItem(at: backupApp, to: targetApp)
                     } catch {
@@ -438,21 +506,57 @@ final class Updater {
         return 0
     }
 
-    private static func bundleVersion(at appURL: URL) -> String? {
+    static func resolvedAppBundleURL(bundleURL: URL, executableURL: URL?) -> URL? {
+        if let executableURL {
+            let resolvedExecutable = executableURL.resolvingSymlinksInPath()
+            let macosDir = resolvedExecutable.deletingLastPathComponent()
+            let contentsDir = macosDir.deletingLastPathComponent()
+            let appDir = contentsDir.deletingLastPathComponent()
+            if macosDir.lastPathComponent == "MacOS",
+               contentsDir.lastPathComponent == "Contents",
+               appDir.pathExtension == "app" {
+                return appDir
+            }
+        }
+        let resolvedBundle = bundleURL.resolvingSymlinksInPath()
+        if resolvedBundle.pathExtension == "app" {
+            return resolvedBundle
+        }
+        return nil
+    }
+
+    static func bundleVersion(at appURL: URL) -> String? {
         let infoURL = appURL.appendingPathComponent("Contents/Info.plist")
         guard let info = NSDictionary(contentsOf: infoURL),
+              info["CFBundleIdentifier"] as? String == bundleIdentifier,
               let short = info["CFBundleShortVersionString"] as? String,
+              !short.isEmpty,
               short != "VERSION" else { return nil }
         return short
     }
 
-    private static func cliInstallTarget() -> Result<URL, UpdateError> {
-        if Bundle.main.bundleURL.pathExtension == "app" {
-            return installTarget()
+    static func cliInstallTarget(
+        bundleURL: URL = Bundle.main.bundleURL,
+        executableURL: URL? = Bundle.main.executableURL,
+        bundleIdentifier: String? = Bundle.main.bundleIdentifier,
+        standardAppURL: URL = URL(fileURLWithPath: "/Applications/ring.app"),
+        isWritable: (String) -> Bool = { FileManager.default.isWritableFile(atPath: $0) }
+    ) -> Result<URL, UpdateError> {
+        if let resolved = resolvedAppBundleURL(bundleURL: bundleURL, executableURL: executableURL) {
+            return installTarget(
+                bundleURL: resolved,
+                executableURL: nil,
+                bundleIdentifier: bundleIdentifier,
+                isWritable: isWritable
+            )
         }
-        let standard = URL(fileURLWithPath: "/Applications/ring.app")
-        if FileManager.default.fileExists(atPath: standard.path) {
-            return installTarget(bundleURL: standard, bundleIdentifier: bundleIdentifier)
+        if FileManager.default.fileExists(atPath: standardAppURL.path) {
+            return installTarget(
+                bundleURL: standardAppURL,
+                executableURL: nil,
+                bundleIdentifier: nil,
+                isWritable: isWritable
+            )
         }
         return .failure(.notInstalledAsApp("Install ring.app in /Applications first, or download the DMG from GitHub Releases"))
     }
@@ -484,8 +588,17 @@ final class Updater {
     ]
 
     static func isTrustedGitHubURL(_ url: URL) -> Bool {
-        guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased() else { return false }
-        return trustedHosts.contains(host)
+        guard url.scheme?.lowercased() == "https",
+              let host = url.host?.lowercased(),
+              trustedHosts.contains(host) else {
+            return false
+        }
+        if host == "github.com" {
+            let path = url.path
+            guard !path.split(separator: "/").contains("..") else { return false }
+            return url.standardized.path.lowercased().hasPrefix("/1knth/ring-wm/")
+        }
+        return true
     }
 
     static func parseRelease(data: Data) throws -> RemoteRelease {
@@ -503,29 +616,45 @@ final class Updater {
             throw UpdateError.untrustedURL(json["html_url"] as? String ?? "")
         }
         let assets = json["assets"] as? [[String: Any]] ?? []
-        let candidates = assets.compactMap { asset -> (name: String, url: URL, sha256: String?)? in
+        var candidates: [(name: String, urlString: String, rawDigest: Any?)] = []
+        for asset in assets {
             guard let name = asset["name"] as? String,
-                  let urlString = asset["browser_download_url"] as? String,
-                  let url = URL(string: urlString) else { return nil }
+                  let urlString = asset["browser_download_url"] as? String else { continue }
             let lower = name.lowercased()
-            guard lower.contains("ring"), lower.hasSuffix(".zip") || lower.hasSuffix(".dmg") else { return nil }
-            let sha256 = parseSHA256Digest(asset["digest"] as? String)
-            return (name, url, sha256)
+            guard lower.contains("ring"), lower.hasSuffix(".zip") || lower.hasSuffix(".dmg") else { continue }
+            candidates.append((name, urlString, asset["digest"]))
         }
-        guard let chosen = candidates.first(where: { $0.name.lowercased().hasSuffix(".zip") })
+        guard let chosen = candidates.first(where: { $0.name.lowercased() == "ring.app.zip" })
+            ?? candidates.first(where: { $0.name.lowercased().hasSuffix(".zip") })
             ?? candidates.first(where: { $0.name.lowercased().hasSuffix(".dmg") }) else {
             throw UpdateError.noSupportedAsset
         }
-        guard isTrustedGitHubURL(chosen.url) else {
-            throw UpdateError.untrustedURL(chosen.url.absoluteString)
+        guard !chosen.name.contains("/"),
+              !chosen.name.contains("\\"),
+              !chosen.name.contains(".."),
+              !chosen.name.contains("\0") else {
+            throw UpdateError.invalidResponse("Release asset has an invalid filename")
+        }
+        guard let downloadURL = URL(string: chosen.urlString), isTrustedGitHubURL(downloadURL) else {
+            throw UpdateError.untrustedURL(chosen.urlString)
+        }
+        let sha256: String?
+        if let rawDigest = chosen.rawDigest, !(rawDigest is NSNull) {
+            guard let digestString = rawDigest as? String,
+                  let parsed = parseSHA256Digest(digestString) else {
+                throw UpdateError.invalidResponse("Release asset has an invalid SHA-256 digest")
+            }
+            sha256 = parsed
+        } else {
+            sha256 = nil
         }
         return RemoteRelease(
             tagName: tagName,
             version: version,
             releaseURL: releaseURL,
             assetName: chosen.name,
-            downloadURL: chosen.url,
-            sha256: chosen.sha256
+            downloadURL: downloadURL,
+            sha256: sha256
         )
     }
 
@@ -535,7 +664,7 @@ final class Updater {
         let prefix = "sha256:"
         guard lower.hasPrefix(prefix) else { return nil }
         let hex = String(lower.dropFirst(prefix.count))
-        guard hex.count == 64, hex.allSatisfy({ $0.isHexDigit }) else { return nil }
+        guard hex.count == 64, hex.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return nil }
         return hex
     }
 
@@ -551,13 +680,31 @@ final class Updater {
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
+    static func installTarget() -> Result<URL, UpdateError> {
+        installTarget(
+            bundleURL: Bundle.main.bundleURL,
+            executableURL: Bundle.main.executableURL,
+            bundleIdentifier: Bundle.main.bundleIdentifier
+        )
+    }
+
     static func installTarget(
-        bundleURL: URL = Bundle.main.bundleURL,
-        bundleIdentifier: String? = Bundle.main.bundleIdentifier,
+        bundleURL: URL,
+        executableURL: URL? = nil,
+        bundleIdentifier: String? = nil,
         isWritable: (String) -> Bool = { FileManager.default.isWritableFile(atPath: $0) }
     ) -> Result<URL, UpdateError> {
-        let resolved = bundleURL.resolvingSymlinksInPath()
-        guard resolved.pathExtension == "app", bundleIdentifier != nil else {
+        guard let resolved = resolvedAppBundleURL(bundleURL: bundleURL, executableURL: executableURL) else {
+            return .failure(.notInstalledAsApp("Automatic updates only work from an installed ring.app bundle"))
+        }
+        let infoURL = resolved.appendingPathComponent("Contents/Info.plist")
+        let identifier: String?
+        if FileManager.default.fileExists(atPath: infoURL.path) {
+            identifier = NSDictionary(contentsOf: infoURL)?["CFBundleIdentifier"] as? String
+        } else {
+            identifier = bundleIdentifier
+        }
+        guard identifier == Self.bundleIdentifier else {
             return .failure(.notInstalledAsApp("Automatic updates only work from an installed ring.app bundle"))
         }
         let path = resolved.path
@@ -578,59 +725,90 @@ final class Updater {
         _ = runProcess(lsregisterPath, ["-u", appURL.path])
     }
 
-    static func swapAndRelaunchArguments(oldPID: pid_t, targetApp: URL, stagedApp: URL, tempDir: URL) -> [String] {
+    static func swapAndRelaunchArguments(
+        oldPID: pid_t,
+        targetApp: URL,
+        stagedApp: URL,
+        tempDir: URL,
+        waitIterations: Int = 400,
+        openPath: String = "/usr/bin/open"
+    ) -> [String] {
         let script = """
-            trap '' HUP
+            trap '' HUP TERM
             old_pid="$1"
             target="$2"
             staged="$3"
             backup="$4"
             tmpdir="$5"
             lsreg="\(lsregisterPath)"
-            cleanup() {
+            open_bin="\(openPath)"
+            unregister() {
               if [ -x "$lsreg" ]; then
-                "$lsreg" -u "$staged" 2>/dev/null || true
-                "$lsreg" -u "$backup" 2>/dev/null || true
+                "$lsreg" -u "$1" 2>/dev/null || true
               fi
+            }
+            cleanup() {
+              unregister "$staged"
+              unregister "$backup"
               rm -rf "$tmpdir"
             }
             i=0
-            while kill -0 "$old_pid" 2>/dev/null && [ "$i" -lt 100 ]; do
+            while kill -0 "$old_pid" 2>/dev/null && [ "$i" -lt \(waitIterations) ]; do
               sleep 0.05
               i=$((i + 1))
             done
+            if kill -0 "$old_pid" 2>/dev/null; then
+              cleanup
+              exit 1
+            fi
             if [ -e "$target" ]; then
               if ! mv "$target" "$backup"; then
                 cleanup
-                /usr/bin/open -n "$target"
+                "$open_bin" -n "$target"
                 exit 1
               fi
             fi
             if ! mv "$staged" "$target"; then
               if [ -e "$backup" ]; then
-                mv "$backup" "$target" || exit 1
+                rm -rf "$target"
+                if ! mv "$backup" "$target"; then
+                  unregister "$staged"
+                  exit 1
+                fi
                 cleanup
-                /usr/bin/open -n "$target"
+                "$open_bin" -n "$target"
               else
                 cleanup
               fi
               exit 1
             fi
             cleanup
-            /usr/bin/open -n "$target"
+            "$open_bin" -n "$target"
             """
-        let backup = tempDir.appendingPathComponent("ring-backup.app")
+        let backup = tempDir.appendingPathComponent("ring-backup")
         return ["-c", script, "ring-updater", String(oldPID), targetApp.path, stagedApp.path, backup.path, tempDir.path]
     }
 
-    private static func fetchLatestRelease(userAgent: String, session: URLSession, completion: @escaping (Result<RemoteRelease, Error>) -> Void) {
+    static func fetchLatestRelease(
+        userAgent: String,
+        session: URLSession,
+        completion: @escaping (Result<RemoteRelease, Error>) -> Void
+    ) {
         var request = URLRequest(url: latestReleaseURL, timeoutInterval: 15)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
-        session.dataTask(with: request) { data, response, error in
+        let (trustedSession, redirectDelegate) = makeTrustedSession(basedOn: session, resourceTimeout: 30)
+        trustedSession.dataTask(with: request) { data, response, error in
+            defer { trustedSession.finishTasksAndInvalidate() }
+            if let rejectedURL = redirectDelegate.rejectedURL {
+                return completion(.failure(UpdateError.untrustedURL(rejectedURL)))
+            }
             if let error { return completion(.failure(error)) }
             guard let http = response as? HTTPURLResponse else {
                 return completion(.failure(UpdateError.invalidResponse("No HTTP response from GitHub")))
+            }
+            if let finalURL = http.url, !isTrustedGitHubURL(finalURL) {
+                return completion(.failure(UpdateError.untrustedURL(finalURL.absoluteString)))
             }
             guard http.statusCode == 200, let data else {
                 return completion(.failure(UpdateError.invalidResponse("GitHub returned HTTP \(http.statusCode)")))
@@ -654,17 +832,60 @@ final class Updater {
         return try outcome.get()
     }
 
-    private static func downloadAndStage(
+    static func stagedDownloadFilename(forAssetName assetName: String) -> String? {
+        let lower = assetName.lowercased()
+        if lower.hasSuffix(".dmg") { return "update.dmg" }
+        if lower.hasSuffix(".zip") { return "update.zip" }
+        return nil
+    }
+
+    private static func sweepStaleStagingDirectories(in parent: URL) {
+        let fm = FileManager.default
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey]
+        guard let entries = try? fm.contentsOfDirectory(
+            at: parent,
+            includingPropertiesForKeys: Array(keys),
+            options: []
+        ) else { return }
+        let cutoff = Date().addingTimeInterval(-600)
+        for entry in entries where entry.lastPathComponent.hasPrefix(".ring-update-") {
+            guard let values = try? entry.resourceValues(forKeys: keys),
+                  values.isSymbolicLink != true,
+                  values.isDirectory == true,
+                  let modified = values.contentModificationDate,
+                  modified < cutoff else { continue }
+            try? fm.removeItem(at: entry)
+        }
+    }
+
+    static func downloadAndStage(
         _ release: RemoteRelease,
         userAgent: String,
         session: URLSession,
+        targetApp: URL? = nil,
         onUnpacking: () -> Void
     ) throws -> (appURL: URL, tempDir: URL) {
+        guard let downloadFilename = stagedDownloadFilename(forAssetName: release.assetName) else {
+            throw UpdateError.noSupportedAsset
+        }
         let fm = FileManager.default
-        let tempDir = fm.temporaryDirectory.appendingPathComponent("ring-update-\(UUID().uuidString)")
-        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let stagingParent = targetApp?.deletingLastPathComponent()
+        if let stagingParent {
+            sweepStaleStagingDirectories(in: stagingParent)
+        }
+        let suffix = UUID().uuidString
+        let sibling = stagingParent?.appendingPathComponent(".ring-update-\(suffix)")
+        let tempDir: URL
+        if let sibling, (try? fm.createDirectory(at: sibling, withIntermediateDirectories: false)) != nil {
+            tempDir = sibling
+        } else {
+            let fallback = fm.temporaryDirectory.appendingPathComponent("ring-update-\(suffix)")
+            try fm.createDirectory(at: fallback, withIntermediateDirectories: true)
+            tempDir = fallback
+        }
+        let stagedApp = tempDir.appendingPathComponent("ring-staged")
         do {
-            let downloaded = tempDir.appendingPathComponent(release.assetName)
+            let downloaded = tempDir.appendingPathComponent(downloadFilename)
             try downloadFile(from: release.downloadURL, to: downloaded, userAgent: userAgent, session: session)
             if let expected = release.sha256 {
                 let actual = try sha256Hex(ofFile: downloaded)
@@ -672,32 +893,81 @@ final class Updater {
                     Log.error("update SHA-256 mismatch: expected \(expected), got \(actual)")
                     throw UpdateError.checksumMismatch
                 }
+            } else {
+                Log.warn("update asset \(release.assetName) has no SHA-256 digest; relying on HTTPS and bundle verification")
             }
             onUnpacking()
-            let stagedApp = tempDir.appendingPathComponent("ring.app")
-            if release.assetName.lowercased().hasSuffix(".dmg") {
+            if downloadFilename == "update.dmg" {
                 try extractFromDMG(downloaded, to: stagedApp, tempDir: tempDir)
             } else {
                 try extractFromZip(downloaded, to: stagedApp, tempDir: tempDir)
             }
-            try validateBundle(at: stagedApp)
+            let expectedTeamID = targetApp.flatMap(bundleTeamIdentifier(at:))
+            try validateBundle(at: stagedApp, expectedVersion: release.version, expectedTeamID: expectedTeamID)
             try? fm.removeItem(at: downloaded)
             return (stagedApp, tempDir)
         } catch {
-            unregisterFromLaunchServices(tempDir.appendingPathComponent("ring.app"))
+            unregisterFromLaunchServices(stagedApp)
             try? fm.removeItem(at: tempDir)
             throw error
         }
     }
 
-    private static func downloadFile(from url: URL, to destination: URL, userAgent: String, session: URLSession) throws {
+    private final class TrustedRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+        private let lock = NSLock()
+        private var _rejectedURL: String?
+
+        var rejectedURL: String? {
+            lock.lock()
+            defer { lock.unlock() }
+            return _rejectedURL
+        }
+
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest,
+            completionHandler: @escaping (URLRequest?) -> Void
+        ) {
+            guard let nextURL = request.url, Updater.isTrustedGitHubURL(nextURL) else {
+                let blocked = request.url?.absoluteString ?? ""
+                lock.lock()
+                if _rejectedURL == nil { _rejectedURL = blocked }
+                lock.unlock()
+                completionHandler(nil)
+                task.cancel()
+                return
+            }
+            completionHandler(request)
+        }
+    }
+
+    private static func makeTrustedSession(
+        basedOn session: URLSession,
+        resourceTimeout: TimeInterval
+    ) -> (session: URLSession, delegate: TrustedRedirectDelegate) {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = session.configuration.protocolClasses
+        configuration.timeoutIntervalForResource = resourceTimeout
+        let delegate = TrustedRedirectDelegate()
+        return (URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil), delegate)
+    }
+
+    static func downloadFile(from url: URL, to destination: URL, userAgent: String, session: URLSession) throws {
         guard isTrustedGitHubURL(url) else { throw UpdateError.untrustedURL(url.absoluteString) }
         var request = URLRequest(url: url, timeoutInterval: 120)
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        let (downloadSession, redirectDelegate) = makeTrustedSession(basedOn: session, resourceTimeout: 300)
+        defer { downloadSession.finishTasksAndInvalidate() }
         let semaphore = DispatchSemaphore(value: 0)
         var outcome: Result<Void, Error> = .failure(UpdateError.downloadFailed("Download did not finish"))
-        session.downloadTask(with: request) { fileURL, response, error in
+        downloadSession.downloadTask(with: request) { fileURL, response, error in
             defer { semaphore.signal() }
+            if let rejectedURL = redirectDelegate.rejectedURL {
+                outcome = .failure(UpdateError.untrustedURL(rejectedURL))
+                return
+            }
             if let error {
                 outcome = .failure(UpdateError.downloadFailed(error.localizedDescription))
                 return
@@ -762,11 +1032,42 @@ final class Updater {
         try FileManager.default.moveItem(at: sourceApp, to: stagedApp)
     }
 
-    static func validateBundle(at appURL: URL) throws {
+    private static func bundleTeamIdentifier(at appURL: URL) -> String? {
+        let inspect = runProcess("/usr/bin/codesign", ["-dv", appURL.path])
+        guard inspect.status == 0 else { return nil }
+        for line in inspect.output.split(whereSeparator: \.isNewline) {
+            let prefix = "TeamIdentifier="
+            guard line.hasPrefix(prefix) else { continue }
+            let value = line.dropFirst(prefix.count).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !value.isEmpty, value != "not set" else { return nil }
+            return value
+        }
+        return nil
+    }
+
+    static func validateBundle(
+        at appURL: URL,
+        expectedVersion: ReleaseVersion,
+        expectedTeamID: String? = nil
+    ) throws {
+        let unslashed = URL(fileURLWithPath: appURL.path, isDirectory: false)
+        let values = try? unslashed.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey])
+        guard values?.isSymbolicLink != true, values?.isDirectory == true else {
+            Log.error("update bundle is not a regular directory at \(appURL.path)")
+            throw UpdateError.invalidBundle("The update could not be verified. Your current version is unchanged.")
+        }
         let infoURL = appURL.appendingPathComponent("Contents/Info.plist")
         guard let info = NSDictionary(contentsOf: infoURL),
-              info["CFBundleIdentifier"] as? String == bundleIdentifier else {
-            Log.error("update bundle identifier mismatch at \(appURL.path)")
+              info["CFBundleIdentifier"] as? String == bundleIdentifier,
+              info["CFBundleExecutable"] as? String == "ring" else {
+            Log.error("update bundle metadata mismatch at \(appURL.path)")
+            throw UpdateError.invalidBundle("The update could not be verified. Your current version is unchanged.")
+        }
+        guard let shortVersion = info["CFBundleShortVersionString"] as? String,
+              shortVersion != "VERSION",
+              let bundleVersion = ReleaseVersion(shortVersion),
+              bundleVersion == expectedVersion else {
+            Log.error("update bundle version mismatch at \(appURL.path): expected \(expectedVersion)")
             throw UpdateError.invalidBundle("The update could not be verified. Your current version is unchanged.")
         }
         let executable = appURL.appendingPathComponent("Contents/MacOS/ring")
@@ -779,20 +1080,74 @@ final class Updater {
             Log.error("update codesign verification failed: \(verify.output)")
             throw UpdateError.invalidBundle("The update could not be verified. Your current version is unchanged.")
         }
+        if let expectedTeamID {
+            let actualTeamID = bundleTeamIdentifier(at: appURL)
+            guard actualTeamID == expectedTeamID else {
+                Log.error("update bundle team identifier mismatch at \(appURL.path): expected \(expectedTeamID), got \(actualTeamID ?? "none")")
+                throw UpdateError.invalidBundle("The update could not be verified. Your current version is unchanged.")
+            }
+        }
     }
 
-    private static func spawnSwapAndRelaunch(targetApp: URL, stagedApp: URL, tempDir: URL) throws {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = swapAndRelaunchArguments(oldPID: getpid(), targetApp: targetApp, stagedApp: stagedApp, tempDir: tempDir)
-        process.standardInput = FileHandle.nullDevice
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        do {
-            try process.run()
-        } catch {
-            throw UpdateError.swapFailed(error.localizedDescription)
+    static func isHelperAlive(_ pid: pid_t) -> Bool {
+        guard pid > 0 else { return false }
+        let waited = waitpid(pid, nil, WNOHANG)
+        if waited == pid { return false }
+        if waited == 0 { return true }
+        return kill(pid, 0) == 0
+    }
+
+    static func spawnSwapAndRelaunch(
+        targetApp: URL,
+        stagedApp: URL,
+        tempDir: URL,
+        waitIterations: Int = 400
+    ) throws -> pid_t {
+        let arguments = ["/bin/sh"] + swapAndRelaunchArguments(
+            oldPID: getpid(),
+            targetApp: targetApp,
+            stagedApp: stagedApp,
+            tempDir: tempDir,
+            waitIterations: waitIterations
+        )
+        var fileActions: posix_spawn_file_actions_t?
+        let initActionsStatus = posix_spawn_file_actions_init(&fileActions)
+        guard initActionsStatus == 0 else {
+            throw UpdateError.swapFailed(String(cString: strerror(initActionsStatus)))
         }
+        defer { posix_spawn_file_actions_destroy(&fileActions) }
+        for (fd, flags) in [(STDIN_FILENO, O_RDONLY), (STDOUT_FILENO, O_WRONLY), (STDERR_FILENO, O_WRONLY)] {
+            let status = posix_spawn_file_actions_addopen(&fileActions, fd, "/dev/null", flags, 0)
+            guard status == 0 else {
+                throw UpdateError.swapFailed(String(cString: strerror(status)))
+            }
+        }
+
+        var attr: posix_spawnattr_t?
+        let initAttrStatus = posix_spawnattr_init(&attr)
+        guard initAttrStatus == 0 else {
+            throw UpdateError.swapFailed(String(cString: strerror(initAttrStatus)))
+        }
+        defer { posix_spawnattr_destroy(&attr) }
+        let setFlagsStatus = posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT))
+        guard setFlagsStatus == 0 else {
+            throw UpdateError.swapFailed(String(cString: strerror(setFlagsStatus)))
+        }
+
+        var argv = arguments.map { strdup($0) }
+        argv.append(nil)
+        defer { for ptr in argv { free(ptr) } }
+
+        var envp = ProcessInfo.processInfo.environment.map { strdup("\($0.key)=\($0.value)") }
+        envp.append(nil)
+        defer { for ptr in envp { free(ptr) } }
+
+        var pid: pid_t = 0
+        let status = posix_spawn(&pid, "/bin/sh", &fileActions, &attr, &argv, &envp)
+        guard status == 0 else {
+            throw UpdateError.swapFailed(String(cString: strerror(status)))
+        }
+        return pid
     }
 
     private static func runProcess(_ path: String, _ arguments: [String]) -> (status: Int32, output: String) {

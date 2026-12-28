@@ -96,17 +96,17 @@ Key `ring.toml` options and sections:
 
 ## Hidden `agent` workspace (computer use)
 
-Ring holds Accessibility and Screen Recording permissions, so use `ring-msg` `agent` commands instead of AppleScript, System Events, `cliclick`, `CGEvent` scripts, or `screencapture`. Apps started with `agent launch` open on the hidden `agent` workspace while the user's pointer, front app, and visible workspace stay unchanged.
+Ring holds Accessibility and Screen Recording permissions, so use `ring-msg` `agent` commands instead of AppleScript, System Events, `cliclick`, `CGEvent` scripts, or `screencapture`. Apps started with `agent launch` open on the hidden `agent` workspace while the user's pointer, front app, and visible workspace stay unchanged. Ring lazily hosts hidden agent and borrowed windows on a dedicated off-screen virtual display so all browsers and apps (including Firefox/Zen and Chromium/Electron) stay active and repaint at 60 FPS off-screen without moving your cursor, and tears down that virtual display automatically after a 30-second idle grace window once the last session finishes and its windows clear the display.
 
 ### Core loop
 
 ```sh
-F='--disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling --disable-features=CalculateNativeWinOcclusion'
-
 $M 'agent launch Calculator'
-$M "agent launch Chromium -- --user-data-dir=/tmp/ring-agent/profile --no-first-run $F https://example.com"
+$M 'agent launch Chromium -- --user-data-dir=/tmp/ring-agent/profile --no-first-run https://example.com'
 $M 'agent windows'
 $M 'agent @<slot> launch Calculator'
+$M '[id=1234] agent borrow'
+$M '[id=1234] agent @<slot> borrow'
 $M 'agent @<slot> windows'
 $M 'agent sessions'
 $M '[id=1234] agent shot /tmp/agent-1.png'
@@ -125,14 +125,18 @@ $M '[id=1234] agent record stop'
 $M 'agent @<slot> release'
 $M 'agent release'
 $M 'agent release all'
+$M 'agent @<slot> done'
+$M 'agent done'
+$M 'agent all done'
 ```
 
 ### Practical rules
 
-- **Use `@<slot>` when running alongside other agents:** pass a unique slot tied to your thread or task ID (for example `@<short-thread-id>`, 1 to 48 characters of `A-Z`, `a-z`, `0-9`, `_`, or `-`) to `agent @<slot> launch`, `agent @<slot> windows`, and `agent @<slot> release`. Each slot isolates its apps on its own `agent-<slot>` workspace so concurrent agents never collide or split screen space, and a coordinator can inspect all active sessions (`slot`, `workspace`, `pids`, `window_ids`, `recording`, `visible`) with `$M 'agent sessions'`.
+- **Use `@<slot>` when running alongside other agents:** pass a unique slot tied to your thread or task ID (for example `@<short-thread-id>`, 1 to 48 characters of `A-Z`, `a-z`, `0-9`, `_`, or `-`) to `agent @<slot> launch`, `agent @<slot> borrow`, `agent @<slot> windows`, `agent @<slot> release`, and `agent @<slot> done`. Each slot isolates its apps on its own `agent-<slot>` workspace so concurrent agents never collide or split screen space, and a coordinator can inspect all active sessions (`slot`, `workspace`, `pids`, `borrowed_pids`, `window_ids`, `borrowed_window_ids`, `recording`, `visible`) with `$M 'agent sessions'`.
 - **Always launch via `agent [@<slot>] launch <app> [-- <args>]`**, passing an app name, bundle ID, or `.app` path (never `open` or a bare executable). Ring isolates only apps it launched; reuse one instance instead of relaunching in a loop.
+- **Borrowing a user-opened window:** if an app is already running (such as a single-instance browser), `agent launch` reports the handover and tells you to borrow a specific window with `[id=<w>] agent [@<slot>] borrow` instead. Only borrow a window the user agreed to share. One slot owns a borrowed window at a time, input is refused while the user works in another window of that app, and `agent [@<slot>] release` releases it when done (never terminate the user's app).
 - **Check `agent @<slot> windows` or `agent windows [pid]`** after launch to confirm every window reports `"visible": false`. Dialogs, sheets, dropdowns, and menus are separate windows (`level > 0`) with their own window IDs and local coordinates. Always target a single window with `[id=<w>]`.
-- **Chromium & Electron apps** always need the four occlusion flags in `$F` above; without them hidden windows stop painting, ignore scroll, and throttle timers. Always pass a throwaway `--user-data-dir=/tmp/...` profile; never touch the user's live profile.
+- **Browsers and Electron apps:** Ring's off-screen virtual display keeps all browsers and apps (including Firefox/Zen and Chromium/Electron) active and repainting at 60 FPS off-screen without moving your cursor. For launched Chromium or Electron browsers, always pass a throwaway `--user-data-dir=/tmp/...` profile so you never touch the user's live profile, and keep `--disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling --disable-features=CalculateNativeWinOcclusion` as recommended defense-in-depth (especially if "Displays have separate Spaces" is off and Ring falls back to hidden Spaces or corner parking).
 - **Resize hidden windows** if needed with `$M '[id=<w>] floating enable'` then `$M '[id=<w>] resize set <width> <height>'`.
 - **Key syntax:** modifiers first, joined with `+`, key last (`cmd+shift+p`, `alt+Tab`, `ctrl+alt+k`). Modifiers: `cmd` (`command`, `super`, `Mod4`), `ctrl`, `alt` (`option`), `shift`. Key names match `bindsym` (`Return`, `Escape`, `Tab`, `space`, `BackSpace`, `Delete`, `Left`, `Right`, `Up`, `Down`, `slash`, `comma`, `period`, `minus`, `equal`, or the character itself). Because `,` and `;` terminate a Ring command, use named keys (`cmd+comma`) or quote the argument (`agent key "cmd+,"`, `agent launch "MyApp -- --disable-features=A,B"`).
 - **Click before `type`:** `agent type` sends characters to whichever control has keyboard focus inside the window; use `agent key` for keybindings or when the app listens for key-up events.
@@ -145,13 +149,14 @@ $M 'agent release all'
   - `agent record /tmp/out.mov` records at up to 60 FPS (real-time paced) with a smooth virtual cursor synchronized to `click`, `move`, `drag`, and `scroll` (clicks wait for the cursor to arrive and land before firing).
   - `agent record raw /tmp/out.mov` records at up to 60 FPS (real-time paced) with no virtual cursor and instant pointer actions.
 - **Save files under `/tmp`** with absolute paths so macOS does not prompt for Desktop/Documents/Downloads access on Ring's behalf.
-- **Clean up when done:** run `$M 'agent @<slot> release'` (or `$M 'agent release'` for the default `agent` workspace, or `$M 'agent release all'` to release every session), terminate the PIDs you launched (unless asked to leave them open), and delete temporary profiles, screenshots, and recordings in `/tmp`.
+- **Clean up when done:** run `$M 'agent @<slot> done'` (or `$M 'agent done'` for the default slot, or `$M 'agent all done'` to finish every session) to cancel pending pointer work, stop active recordings, release borrowed windows, and terminate only the PIDs launched in that slot (leaving borrowed user apps running). Use `$M 'agent [@<slot>] release'` (or `$M 'agent release all'`) if you want to un-borrow windows and drop synthetic focus without terminating launched apps. Ring automatically tears down the virtual display after a 30-second idle grace window once the last session finishes (or its launched apps exit) and no windows remain on it. Delete temporary profiles, screenshots, and recordings in `/tmp`.
 
 ### Explicit limits & reporting
 
 - **No desktop-wide hotkeys or global monitors:** agent input is delivered to one process; `NSEvent` global monitors, event taps, and global shortcuts never see it.
 - **No hover:** `agent move` exists, but apps ignore synthetic hover (no tooltips or hover menus); click instead.
-- **No input to non-agent apps:** Ring refuses input to any app not started via `agent launch`.
-- **macOS 27.3+:** agent windows appear briefly before being corner-parked, and separate menu or popup windows can appear on screen.
+- **No input to unapproved user apps:** Ring refuses input to any app not started via `agent launch`, unless the target window was explicitly borrowed with `[id=<w>] agent [@<slot>] borrow`.
+- **Hidden browser painting:** with "Displays have separate Spaces" enabled (macOS default), Ring's off-screen virtual display keeps hidden agent and borrowed browsers repainting at 60 FPS off-screen. Only if separate Spaces are disabled and Ring falls back to hidden Spaces or corner parking may a browser pause painting while hidden.
+- **macOS 27.3+:** Ring still hosts hidden agent and borrowed windows on the off-screen virtual display when separate Spaces are enabled (falling back to corner parking if disabled), and separate menu or popup windows can appear on screen.
 - **`"success": true` only means the event was sent**, not that the UI responded. Wait briefly and verify every important step with a screenshot or app state check (e.g. `agent windows` title or CDP).
 - **Report synthetic input honestly:** describe actions as synthetic input sent to a hidden window (never as physical user input), and state any behavior that hidden-window automation could not verify.

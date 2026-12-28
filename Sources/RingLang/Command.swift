@@ -212,7 +212,9 @@ public enum AgentReleaseTarget: Sendable, Equatable {
 public enum AgentCommand: Sendable, Equatable, CustomStringConvertible {
     case launch(String, arguments: [String], slot: String? = nil)
     case windows(AgentWindowsFilter)
+    case borrow(slot: String? = nil)
     case release(AgentReleaseTarget)
+    case done(AgentReleaseTarget)
     case sessions
     case look(AgentLook)
     case act(AgentAction)
@@ -229,12 +231,20 @@ public enum AgentCommand: Sendable, Equatable, CustomStringConvertible {
             return "agent windows \(pid)"
         case .windows(.slot(let slot)):
             return "agent @\(slot) windows"
+        case .borrow(let slot):
+            return slot.map { "agent @\($0) borrow" } ?? "agent borrow"
         case .release(.defaultSlot):
             return "agent release"
         case .release(.slot(let slot)):
             return "agent @\(slot) release"
         case .release(.all):
             return "agent release all"
+        case .done(.defaultSlot):
+            return "agent done"
+        case .done(.slot(let slot)):
+            return "agent @\(slot) done"
+        case .done(.all):
+            return "agent all done"
         case .sessions:
             return "agent sessions"
         case .look(.shot(let path, let native)):

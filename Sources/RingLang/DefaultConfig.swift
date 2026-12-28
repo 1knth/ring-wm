@@ -41,7 +41,7 @@ floating_style = "none"
 "$mod+f" = "fullscreen toggle"
 "$mod+comma" = "layout toggle accordion tabbed"
 "$mod+slash" = "layout toggle split"
-"$mod+Shift+space" = "floating toggle"
+"$mod+Shift+f" = "floating toggle"
 "$mod+space" = "focus mode_toggle"
 "$mod+a" = "focus parent"
 
@@ -198,7 +198,7 @@ bindsym $mod+comma layout toggle accordion tabbed
 bindsym $mod+slash layout toggle split
 
 # toggle tiling / floating
-bindsym $mod+Shift+space floating toggle
+bindsym $mod+Shift+f floating toggle
 
 # change focus between tiling / floating windows
 bindsym $mod+space focus mode_toggle

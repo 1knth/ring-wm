@@ -226,3 +226,75 @@ import Testing
     #expect(sameInstant == 32)
     clock.recordFrame(sameInstant, at: 100.0 + 0.505)
 }
+
+@Test func recordingStartCompletionRunsWhenOnEndedDropsSlotFirstAndDoesNotLeak() {
+    let server = SkyLightServer(scheduler: VirtualScheduler())
+    weak var weakSlot: RecordingSlot?
+    var endedCount = 0
+    var startProblems: [String?] = []
+    var onEnded: ((String?) -> Void)?
+    var startCompletion: ((String?) -> Void)?
+
+    do {
+        let slot = RecordingSlot(showsCursor: true) { startProblems.append($0) }
+        weakSlot = slot
+        server.startRecording(42, slot: slot, onEnded: { endedCount += 1 }) { ended, started in
+            onEnded = ended
+            startCompletion = started
+        }
+    }
+
+    #expect(server.isRecording(42))
+    #expect(weakSlot != nil)
+
+    do {
+        let ended = onEnded
+        onEnded = nil
+        let startReply = startCompletion
+        startCompletion = nil
+
+        ended?("recording stopped")
+        #expect(endedCount == 1)
+        #expect(!server.isRecording(42))
+        #expect(weakSlot != nil)
+
+        startReply?("recording stopped")
+    }
+
+    #expect(startProblems == ["recording stopped"])
+    #expect(weakSlot == nil)
+
+    var successEndedCount = 0
+    var successStartProblems: [String?] = []
+    weak var weakRunningSlot: RecordingSlot?
+
+    do {
+        let slot = RecordingSlot(showsCursor: true) { successStartProblems.append($0) }
+        weakRunningSlot = slot
+        server.startRecording(43, slot: slot, onEnded: { successEndedCount += 1 }) { ended, started in
+            onEnded = ended
+            startCompletion = started
+        }
+    }
+
+    do {
+        let startReply = startCompletion
+        startCompletion = nil
+        startReply?(nil)
+    }
+
+    #expect(successStartProblems == [nil])
+    #expect(server.isRecording(43))
+    #expect(server.isRecordingWithCursor(43))
+    #expect(weakRunningSlot != nil)
+
+    do {
+        let ended = onEnded
+        onEnded = nil
+        ended?(nil)
+    }
+
+    #expect(successEndedCount == 1)
+    #expect(!server.isRecording(43))
+    #expect(weakRunningSlot == nil)
+}

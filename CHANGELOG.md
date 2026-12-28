@@ -4,6 +4,24 @@ All notable changes to `ring` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.5] - 2026-12-28
+
+### Added
+
+- `agent [@<slot>] borrow` to borrow an existing window into an agent slot for hidden background automation without disturbing your other windows or closing the app.
+- `agent [@<slot>|all] done` for one-command slot cleanup: stops recordings, releases borrowed windows, and quits only the apps launched in that slot.
+- Lazy off-screen virtual display hosting for hidden agent and borrowed windows so browsers and apps stay active and repaint at 60 FPS off-screen, tearing down automatically after 30 seconds idle.
+- Optional one-click **Install Skill** card on the onboarding shortcuts screen to install the bundled agent skill.
+
+### Changed
+
+- Changed the default floating toggle shortcut from `Alt + Shift + Space` to `Alt + Shift + f` in starter configs, docs, and the Keyboard Shortcuts guide.
+
+### Fixed
+
+- Preserved physical display resolutions, refresh rates, mirroring, and layout across virtual display setup, wake, teardown, and shutdown.
+- Hardened the self-updater (`ring update` and **Check for Updates…**): fixed version and app detection when invoked through a symlinked CLI, and added stricter download, SHA-256 checksum, bundle verification, and rollback checks.
+
 ## [0.4] - 2026-12-26
 
 ### Added
@@ -64,6 +82,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Initial universal (Apple silicon and Intel) macOS 15+ release of `ring`, an i3-compatible tiling window manager working with System Integrity Protection enabled.
 
+[0.5]: https://github.com/1knth/ring-wm/compare/v0.4...v0.5
 [0.4]: https://github.com/1knth/ring-wm/compare/v0.3...v0.4
 [0.3]: https://github.com/1knth/ring-wm/releases/tag/v0.3
 [0.2]: https://github.com/1knth/ring-wm/releases/tag/v0.2

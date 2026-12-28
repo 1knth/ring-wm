@@ -49,7 +49,7 @@ Application & Binaries
 | Live desktop tests | `just test-live` | `swift test --filter RingPrivateTests && swift test --filter RingAXTests && swift test --filter RingInputLiveTests` |
 | Tree invariant soak test | `just soak 200` | `RING_SOAK=200 swift test --filter everyOperationKeepsTheTreeSound` |
 | Run debug build attached to terminal | `just run` | `scripts/bundle.sh --debug && ./build/ring.app/Contents/MacOS/ring` |
-| Build local release bundle (native arch) | — | `UNIVERSAL=0 scripts/bundle.sh` |
+| Build local release bundle (native arch) | - | `UNIVERSAL=0 scripts/bundle.sh` |
 | Build universal release bundle | `just bundle` | `scripts/bundle.sh` |
 | Build + notarize release zip | `just package 0.1` | `scripts/package-release.sh 0.1` |
 | Build unnotarized universal DMG | `just dmg 0.2` | `scripts/package-dmg.sh 0.2` |
@@ -99,9 +99,9 @@ Once verified running (`ps -eo pid,lstart,command | grep ring.app` and `tail ~/L
 - **Verbose logs:** run `./build/ring.app/Contents/MacOS/ring -V` or set `RING_DEBUG=1`. Detached app launches log to `~/Library/Logs/ring.log`.
 - **Commit/input tracing:** set `RING_TRACE=1` to write per-stage timings (`tap`, `binding`, `command`, `render`, `place`, `focus`, `draw`, `events`) to stderr.
 - **Interactive dev tools:**
-  - `swift run InputProbe` — inspect raw `CGEventTap` keycodes, modifiers, and mouse events.
+  - `swift run InputProbe`: inspect raw `CGEventTap` keycodes, modifiers, and mouse events.
   - `swift run OverlayDemo`: inspect border rendering standalone.
-  - `swift run AXTestHost` — lightweight Cocoa window fixture used by `RingAXTests` and desktop benchmarks.
+  - `swift run AXTestHost`: lightweight Cocoa window fixture used by `RingAXTests` and desktop benchmarks.
 
 ## Release packaging
 

@@ -25,7 +25,7 @@
 `ring` includes a built-in updater backed by GitHub Releases:
 
 - **Menu bar:** click the `ring` icon → **Misc ▸ Check for Updates…** to check for a newer release, download it, and install it in place.
-- **CLI:** run `ring update --check` to see whether a newer release is available, or `ring update` to download and install it.
+- **CLI:** run `ring update --check` to see whether a newer release is available, or `ring update` to download and install it. This works both directly from `/Applications/ring.app/Contents/MacOS/ring` and through a symlinked CLI (such as `~/.local/bin/ring`), verifying release integrity before swapping the app bundle in place.
 
 Your config stays intact across updates.
 
@@ -100,7 +100,7 @@ macOS modifiers map onto i3 names as follows:
 | --- | --- | --- |
 | `Mod1` | `Alt`, `Option`, `Opt` | Option (`⌥`) |
 | `Mod4` | `Cmd`, `Command`, `Super`, `Win` | Command (`⌘`) |
-| `Shift` | — | Shift (`⇧`) |
+| `Shift` | - | Shift (`⇧`) |
 | `Control` | `Ctrl` | Control (`⌃`) |
 
 The default config sets `mod = "Alt"` (or `set $mod Alt` in i3 `config`).
@@ -116,7 +116,7 @@ The default config sets `mod = "Alt"` (or `set $mod Alt` in i3 `config`).
 | `$mod+b` / `$mod+v` | Split horizontal / vertical |
 | `$mod+f` | Toggle fullscreen |
 | `$mod+comma` / `$mod+slash` | Toggle accordion / tabbed, or tiled / toggle split layout |
-| `$mod+Shift+space` | Toggle floating |
+| `$mod+Shift+f` | Toggle floating |
 | `$mod+space` | Toggle focus between tiling and floating |
 | `$mod+a` | Focus parent container |
 | `$mod+1` .. `$mod+0` | Switch to workspace 1–10 (on the focused monitor with `workspace_scope output`) |
@@ -249,11 +249,12 @@ reserve top 0 bottom 30
 
 ### Isolated agent workspaces (`agent` commands)
 
-`ring` includes built-in `agent` commands for launching and driving apps off-screen without disturbing your active workspace or pointer. Install the bundled agent skill for coding assistants with `ring skill install` (or inspect it with `ring skill show`):
+`ring` includes built-in `agent` commands for launching and driving apps off-screen without disturbing your active workspace or pointer. When "Displays have separate Spaces" is enabled, `ring` lazily hosts hidden agent and borrowed windows on a dedicated off-screen virtual display so all browsers and apps (including Firefox/Zen and Chromium/Electron) stay active and repaint at 60 FPS off-screen without moving your cursor. Once the last agent or borrowed session finishes (or its launched apps exit) and no windows remain on the virtual display, `ring` tears down the virtual display automatically after a 30-second idle grace window while preserving your physical displays' modes, refresh rates, mirroring, and layout. If separate Spaces are disabled, `ring` falls back to hidden Spaces or corner parking (for launched Chromium or Electron browsers, passing `--disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling --disable-features=CalculateNativeWinOcclusion` remains recommended defense-in-depth). Input goes only to apps `agent launch` started, and to a window of your own that `[id=1234] agent [@<slot>] borrow` names, until `agent [@<slot>] release` (or `agent release all`) or `agent [@<slot>|all] done`. Input to a borrowed window is refused while you are working in another window of that app. Install the bundled agent skill for coding assistants with `ring skill install` (or inspect it with `ring skill show`):
 
 ```sh
 ring-msg 'agent launch com.apple.TextEdit'
 ring-msg 'agent windows'
+ring-msg '[id=1234] agent borrow'
 ring-msg '[id=1234] agent shot /tmp/window.png'
 ring-msg '[id=1234] agent record /tmp/window.mov'
 ring-msg '[id=1234] agent click 200 120'
@@ -261,19 +262,23 @@ ring-msg '[id=1234] agent type "hello"'
 ring-msg '[id=1234] agent record stop'
 ring-msg '[id=1234] agent record raw /tmp/window-raw.mov'
 ring-msg 'agent release'
+ring-msg 'agent done'
 ```
 
-For concurrent agents, add a `@<slot>` prefix (1 to 48 characters of `A-Z`, `a-z`, `0-9`, `_`, or `-`) so each session gets its own `agent-<slot>` workspace instead of splitting the shared `agent` workspace:
+For concurrent agents, add a `@<slot>` prefix (1 to 48 characters of `A-Z`, `a-z`, `0-9`, `_`, or `-`) so each session gets its own `agent-<slot>` workspace instead of splitting the shared `agent` workspace, and tracks ownership under that slot when borrowing user-opened windows:
 
 ```sh
 ring-msg 'agent @demo launch com.apple.Calculator'
+ring-msg '[id=1234] agent @demo borrow'
 ring-msg 'agent @demo windows'
 ring-msg 'agent sessions'
 ring-msg 'agent @demo release'
 ring-msg 'agent release all'
+ring-msg 'agent @demo done'
+ring-msg 'agent all done'
 ```
 
-`agent release` deactivates only apps in the default `agent` workspace, `agent @<slot> release` deactivates only apps in `agent-<slot>`, and `agent release all` deactivates every active agent app. `agent sessions` returns every active session with its `slot`, `workspace`, `pids`, `window_ids`, `recording`, and `visible` state.
+`agent release` drops synthetic focus and un-borrows borrowed windows in the default `agent` slot without terminating launched apps, `agent @<slot> release` does the same for `@<slot>`, and `agent release all` (or `agent all release`) releases every active session. `agent done`, `agent @<slot> done`, and `agent all done` (or `agent done all`) perform full slot cleanup: cancelling in-flight launches and pending pointer work, stopping active recordings on matching windows, dropping synthetic focus, un-borrowing matching borrowed windows, and terminating only the apps launched in that target (never apps whose windows were borrowed). When no active sessions, recordings, or windows (including minimized windows still assigned to the display) remain on the virtual display, `ring` tears down the virtual display automatically after a 30-second idle grace window. `agent sessions` returns every active session (including borrow-only slots) with its `slot`, `workspace`, `pids`, `borrowed_pids`, `window_ids`, `borrowed_window_ids`, `recording`, and `visible` state.
 
 `agent record <path>` writes a real-time paced up to 60 FPS QuickTime movie with a smooth virtual cursor synchronized to `click`, `move`, `drag`, and `scroll` actions. Use `agent record raw <path>` for up to 60 FPS recording without a virtual cursor or pointer glide delays.
 
@@ -283,7 +288,7 @@ macOS 27.3 blocks the private calls that move windows between Spaces, so `ring` 
 
 - **Keep one desktop per display.** `ring` cannot show windows on other desktops. Move them onto one desktop and remove the rest in Mission Control, including any an older `ring` left behind. `ring doctor` notes extra desktops, while the menu bar warns only when managed windows are stranded on another desktop.
 - **After a crash or force quit,** hidden apps stay hidden and corner-parked windows stay at the corner. Open `ring` again and switch back to their workspace (or quit `ring`) to bring them back.
-- **Agent windows** show for a moment before they are parked, and menus or popups that are windows of their own stay in front of you.
+- **Agent windows** are hosted on the off-screen virtual display when "Displays have separate Spaces" is enabled (falling back to corner parking if disabled), and separate menus or popups that are windows of their own can still appear on screen.
 
 ## Troubleshooting
 
