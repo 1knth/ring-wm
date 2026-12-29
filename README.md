@@ -23,6 +23,12 @@ A fast, i3-compatible tiling window manager for macOS 15+ that works with System
 - **Fast C `ring-msg` client**: standalone C binary with no Swift or AppKit startup overhead (~2 ms end-to-end CLI round-trip for status bars and scripts).
 - **Session persistence**: restarting `ring` (`ring restart` or `ring --replace`) restores your tiling tree, workspaces, and parked windows in place.
 
+## Status bar & Workspace dock
+
+Pair `ring` with [quickzsh](https://github.com/1knth/quickzsh) for a native macOS bar and **Workspace dock** that connects to `ring` automatically over `i3-ipc`—showing each monitor's workspaces, clickable app icons, `@agent` workspaces, and an **Arrange** menu for switching layouts and fullscreen, while keeping tiled windows clear of your bar.
+
+![QuickZsh Workspace dock paired with ring, showing per-monitor workspaces, an @web agent workspace, and the Arrange layout menu](docs/images/workspace-dock.webp)
+
 ## Benchmarks
 
 Measured on an **Apple M2 MacBook Air (macOS 15.7.7)** against upstream Dinky `0.31` and AeroSpace `0.21.3-Beta` (lower is faster / lighter):
