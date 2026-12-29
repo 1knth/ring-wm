@@ -4,7 +4,7 @@ A fast, i3-compatible tiling window manager for macOS 15+ that works with System
 
 <a href="https://x.com/CloudCe1l"><img src="docs/images/x.svg" width="24" align="absmiddle" alt="X"></a> [@CloudCe1l](https://x.com/CloudCe1l)
 
-![Browsing in one workspace while an agent tests a website in its own hidden workspace, captioned "Your agents work uninterrupted"](docs/images/agent-workspace.webp)
+![Animated demo of Ring running coding agents in hidden workspaces while you keep working](docs/images/ring-demo.webp)
 
 > **Note:** macOS 15 and macOS 27.3+ have been live-tested on hardware; macOS 26 has not been tested on a real Mac yet. Issues and PRs are appreciated.
 
@@ -17,11 +17,17 @@ A fast, i3-compatible tiling window manager for macOS 15+ that works with System
 - **Per-monitor workspaces & monitor leader mode**: `workspace_scope = "output"` gives each display its own numbered workspaces (`1`–`10`, `2:1`–`2:10`, …) with canonical 1-based monitor indexing, windows that join the same-numbered workspace when a monitor is unplugged, and a one-handed `` ⌥ ` `` leader mode.
 - **Built-in self-updater & diagnostics**: check and install GitHub Releases from **Misc ▸ Check for Updates…** or `ring update [--check]`, and verify live permissions, active `hide_method`, displays, and conflicting tilers with `ring doctor`.
 - **Horizontal Accordion & symmetric layouts**: toggle peeking Accordion and full-width Tabbed with `⌥ ,`, or horizontal and vertical splits with `⌥ /`, with configurable `accordion_padding`.
-- **Isolated `agent` workspaces, 60 FPS recording & bundled skill**: run multiple agents in parallel via `agent @<slot>` (`agent-<slot>`) with `agent borrow`, `agent done`, and `agent sessions`, host hidden agent and borrowed windows on a lazy off-screen virtual display so browsers and apps keep repainting at 60 FPS without moving your cursor, record at up to 60 FPS (real-time paced) with a synchronized smooth cursor (`agent record`), and install the bundled skill with `ring skill install`.
+- **Isolated `agent` workspaces, 60 FPS recording & bundled skill**: run parallel agents in `@<slot>` workspaces on a lazy off-screen virtual display with `agent borrow`, `agent record`, and `ring skill install` (see [below](#isolated-agent-workspaces)).
 - **Experimental Window Borders & Window Animations**: both off by default; open **Appearance ▸ Borders (Experimental)…** to live-edit border styles and colors, or toggle **Appearance ▸ Window Animations (Experimental)** (or set `animation_duration` in `ring.toml`) for smooth display-rate spring glides with flicker-free WindowServer border tracking.
 - **Built-in `join` command, `service` mode & automatic default binds**: merge windows into a neighbor's split with `⌥ ⇧ ;` then `H/J/K/L` (or `join left|right|up|down`), and automatically inherit new Ring default keybindings in `ring.toml` unless overridden or unbound with `= false`.
 - **Fast C `ring-msg` client**: standalone C binary with no Swift or AppKit startup overhead (~2 ms end-to-end CLI round-trip for status bars and scripts).
 - **Session persistence**: restarting `ring` (`ring restart` or `ring --replace`) restores your tiling tree, workspaces, and parked windows in place.
+
+## Isolated agent workspaces
+
+Give each coding agent its own `@<slot>` workspace (`agent @demo`, `agent @qa`, …) hosted on a lazy off-screen virtual display so browsers and native apps keep repainting at 60 FPS without moving your cursor. Input is scoped to launched apps or explicitly borrowed windows (`agent borrow`), with 60 FPS recording (`agent record`), full session cleanup (`agent done`), and a bundled skill for Claude Code and Codex (`ring skill install`).
+
+![Browsing in one workspace while an agent tests a website in its own hidden workspace, captioned "Your agents work uninterrupted"](docs/images/agent-workspace.webp)
 
 ## Status bar & Workspace dock
 
