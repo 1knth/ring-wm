@@ -142,7 +142,8 @@ private func gaps(top: Int) -> Gaps { Gaps(inner: 0, top: top, right: 0, bottom:
     #expect(preserved.path == tomlPath)
     #expect(preserved.text == custom)
     #expect(preserved.config.gaps.inner == 17)
-    #expect(preserved.config.bindings.map(\.keyDescription) == ["Mod4+w"])
+    #expect(preserved.config.bindings.first?.keyDescription == "Mod4+w")
+    #expect(preserved.config.bindings.contains { $0.keyDescription == "Mod4+Shift+semicolon" })
     #expect(try String(contentsOfFile: tomlPath, encoding: .utf8) == custom)
 }
 

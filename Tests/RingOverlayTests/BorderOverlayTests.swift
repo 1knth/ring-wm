@@ -327,7 +327,11 @@ private func makeOverlay(levels: [CGWindowID: Int] = [1: 0, 2: 0, 3: 0, 4: 0]) -
 
     let beforeMove = notifications
     overlay.move(2, to: frameB)
+    server.clearOrders()
     overlay.restack(2)
+    #expect(server.placements.isEmpty)
     server.changeDisplays(server.displays)
     #expect(notifications == beforeMove + 3)
+    overlay.move(2, to: .zero)
+    #expect(notifications == beforeMove + 4)
 }

@@ -55,8 +55,8 @@ struct Glide {
     mutating func recordSent(_ point: CGPoint) {
         lastSent = point
         sentOrigins.append(point)
-        if sentOrigins.count > 3 {
-            sentOrigins.removeFirst(sentOrigins.count - 3)
+        if sentOrigins.count > 48 {
+            sentOrigins.removeFirst(sentOrigins.count - 48)
         }
     }
 

@@ -313,3 +313,61 @@ private func sideBySide(duration: Int = 150, border: Int = 0) -> (Harness, left:
     #expect(h.desktop.frame(of: right) == rect(0, 0, 720, 900))
     h.expectSound()
 }
+
+
+@Test func joinCommandMergesWindowsInWindowManagerAndGlides() {
+    let h = Harness(config: "default_border pixel 0\n")
+    h.wm.loaded.config.animationDuration = 150
+    let app = h.desktop.launch("Ghostty")
+    let a = h.desktop.open(app, "a")
+    let b = h.desktop.open(app, "b")
+    let c = h.desktop.open(app, "c")
+    h.start()
+    h.wait(1)
+    h.run("focus left")
+    h.run("join left")
+    h.wait(0.45)
+    #expect(h.wm.glides.isEmpty)
+    #expect(h.desktop.frame(of: a) == rect(0, 0, 720, 450))
+    #expect(h.desktop.frame(of: b) == rect(0, 450, 720, 450))
+    #expect(h.desktop.frame(of: c) == rect(720, 0, 720, 900))
+    h.expectSound()
+}
+
+
+@Test func fullscreenChangeMidGlideClearsFrameLedgerInFlight() {
+    let (h, _, right) = sideBySide()
+    h.run("move left")
+    h.wait(0.03)
+    #expect(h.wm.glides[right] != nil)
+    h.desktop.enterNativeFullscreen(right)
+    h.wm.scheduleCommit()
+    h.settle()
+    #expect(h.wm.glides[right] == nil)
+    #expect(h.wm.ledger.sighted(right, at: rect(999, 999, 100, 100)) == .foreign)
+}
+
+@Test func clickWithDelayedGlideEchoDoesNotFalselyStartDrag() {
+    let (h, _, right) = sideBySide()
+    h.run("move left")
+    h.wait(0.02)
+    let earlyOrigin = h.desktop.frame(of: right)
+    h.wait(0.08)
+    #expect(h.wm.glides[right] != nil)
+    let current = h.desktop.frame(of: right)
+    let clickPoint = CGPoint(x: current.midX, y: current.midY)
+    h.desktop.isLeftMouseDown = true
+    h.desktop.cursor = clickPoint
+    h.wm.checkHold(pressedAt: clickPoint)
+
+    h.desktop.setFrame(right, earlyOrigin)
+    h.settle()
+    #expect(h.wm.glides[right] != nil)
+    #expect(h.wm.records[right]?.isDragged == false)
+
+    h.desktop.isLeftMouseDown = false
+    h.wm.checkHold(releasedAt: clickPoint)
+    h.wait(0.35)
+    #expect(h.wm.glides.isEmpty)
+    #expect(h.desktop.frame(of: right) == rect(0, 0, 720, 900))
+}

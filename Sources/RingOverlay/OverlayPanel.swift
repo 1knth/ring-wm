@@ -345,7 +345,7 @@ final class OverlayPanels<Content: NSView> {
             if slot.panel.level.rawValue != level {
                 slot.panel.level = NSWindow.Level(rawValue: level)
             }
-            if let origin = slot.topLeftOrigin {
+            if !slot.isShown, let origin = slot.topLeftOrigin {
                 server.placeWindow(slot.panel, topLeft: origin)
             }
             server.order(slot.panel, slot.stacking.orderingMode, relativeTo: slot.target)

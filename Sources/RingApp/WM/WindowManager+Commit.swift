@@ -221,9 +221,12 @@ extension WindowManager {
             }
         }
         for id in Array(glides.keys) where !onScreenTargets.contains(id) {
+            let target = glides[id]?.target
             cancelGlide(id)
             if let record = records[id], skipParkingPIDs.contains(record.pid) || ringHiddenPIDs.contains(record.pid) {
                 ledger.invalidate(id)
+            } else if let target {
+                ledger.failed(id, requested: target)
             }
         }
         releasedGlideStarts.removeAll()
@@ -346,8 +349,10 @@ extension WindowManager {
                     actual
                 }
                 let isCurrent = self.ledger.requested(id).map { FrameLedger.same($0, frame) } ?? false
-                let staleLanding = glideGeneration != nil && self.glides[id]?.generation != glideGeneration
-                if !staleLanding {
+                let staleWrite = glideGeneration != nil
+                    ? self.glides[id]?.generation != glideGeneration
+                    : self.glides[id] != nil
+                if !staleWrite {
                     self.ledger.wrote(id, requested: frame, actual: settled)
                 }
                 if let glideGeneration, self.glides[id]?.generation == glideGeneration {
@@ -355,7 +360,7 @@ extension WindowManager {
                     self.stopGlideLinkIfIdle()
                     self.scheduleCommit()
                 }
-                if staleLanding { return }
+                if staleWrite { return }
                 let activeAgentDisplay = self.usesSpaces ? nil : self.server.agentDisplay
                 let wasOnAgentDisplay = self.records[id].map {
                     self.isOnAgentDisplay(id, $0.facts, on: activeAgentDisplay)
@@ -402,8 +407,10 @@ extension WindowManager {
                     self.scheduleCommit()
                 }
             } else {
-                let staleLanding = glideGeneration != nil && self.glides[id]?.generation != glideGeneration
-                if !staleLanding {
+                let staleWrite = glideGeneration != nil
+                    ? self.glides[id]?.generation != glideGeneration
+                    : self.glides[id] != nil
+                if !staleWrite {
                     self.ledger.failed(id, requested: frame)
                 }
                 if let glideGeneration, self.glides[id]?.generation == glideGeneration {

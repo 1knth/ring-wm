@@ -689,3 +689,60 @@ private func menuBarDisplay(_ name: String, x: CGFloat = 0) -> OutputInfo {
         }
     }
 }
+
+
+@Test func joinMergesWindowIntoNeighbourSplitOrBranchAndKeepsFocus() throws {
+    let tree = oneOutput()
+    open(tree, "a")
+    open(tree, "b")
+    open(tree, "c")
+    #expect(tree.dump() == "A{>1:H[a b c*]}")
+
+    tree.activate(con(tree, "b"))
+    try tree.join(con(tree, "b"), .left)
+    #expect(tree.dump() == "A{>1:H[V[a b*] c]}")
+    #expect(tree.focused === con(tree, "b"))
+    expectSound(tree)
+
+    tree.activate(con(tree, "c"))
+    try tree.join(con(tree, "c"), .left)
+    #expect(tree.dump() == "A{>1:H[V[a b c*]]}")
+    #expect(tree.focused === con(tree, "c"))
+    expectSound(tree)
+
+    try tree.join(con(tree, "c"), .up)
+    #expect(tree.dump() == "A{>1:H[V[a H[b c*]]]}")
+    #expect(tree.focused === con(tree, "c"))
+    expectSound(tree)
+
+    try tree.join(con(tree, "c"), .right)
+    #expect(tree.dump() == "A{>1:H[V[a H[b c*]]]}")
+    expectSound(tree)
+
+    tree.activate(con(tree, "a"))
+    try tree.join(con(tree, "a"), .down)
+    #expect(tree.dump() == "A{>1:H[b c a*]}")
+    #expect(tree.focused === con(tree, "a"))
+    expectSound(tree)
+}
+
+@Test func joinOfTwoWindowsPromotesVerticalSplitAndRejectsWorkspace() throws {
+    let tree = oneOutput()
+    open(tree, "a")
+    open(tree, "b")
+    #expect(tree.dump() == "A{>1:H[a b*]}")
+
+    try tree.join(con(tree, "b"), .left)
+    #expect(tree.dump() == "A{>1:H[V[a b*]]}")
+    #expect(tree.focused === con(tree, "b"))
+    expectSound(tree)
+
+    tree.activate(con(tree, "a"))
+    try tree.join(con(tree, "a"), .down)
+    #expect(tree.dump() == "A{>1:H[a* b]}")
+    #expect(tree.focused === con(tree, "a"))
+    expectSound(tree)
+
+    let workspace = try #require(con(tree, "a").workspace)
+    #expect(throws: TreeError.self) { try tree.join(workspace, .left) }
+}

@@ -179,6 +179,7 @@ public final class BorderOverlay {
         spec.frame = frame
         guard let geometry = RingGeometry(spec: spec, scale: panels.server.displays.scale(for: frame)) else {
             remove(windowNumber)
+            onPanelsChanged?()
             return
         }
         reconcile(&entry, spec: spec, geometry: geometry)

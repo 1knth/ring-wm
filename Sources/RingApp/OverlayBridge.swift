@@ -6,6 +6,7 @@ final class OverlayBridge: Overlays {
     private var borders: BorderOverlay!
     private var hadBorders = false
     private var trackedWindows: Set<UInt32> = []
+    private var movedByWindowServer: Set<UInt32> = []
 
     init() {
         MainActor.assumeIsolated {
@@ -36,7 +37,7 @@ final class OverlayBridge: Overlays {
 
     func show(borders drawings: [BorderDrawing], restack: Bool) {
         MainActor.assumeIsolated {
-            let moved = takeMovedBorders()
+            drainMovedBorders()
             trackedWindows = Set(drawings.lazy.filter(\.isGliding).map(\.window))
             if !drawings.isEmpty || hadBorders {
                 hadBorders = !drawings.isEmpty
@@ -48,17 +49,23 @@ final class OverlayBridge: Overlays {
                                                   bottom: color(drawing.colors[2]), left: color(drawing.colors[3])),
                                cornerRadius: drawing.radius, stacking: .below, isOnScreen: drawing.isOnScreen)
                 }, restack: restack)
-                if !moved.isEmpty { borders.syncOrigins(for: moved) }
+                let toSync = movedByWindowServer.subtracting(trackedWindows)
+                if !toSync.isEmpty {
+                    movedByWindowServer.subtract(toSync)
+                    borders.syncOrigins(for: toSync)
+                }
             }
         }
     }
 
     func follow(_ window: UInt32, to frame: CGRect) {
         MainActor.assumeIsolated {
-            let moved = takeMovedBorders()
+            drainMovedBorders()
             trackedWindows.remove(window)
             borders.move(window, to: frame)
-            if !moved.isEmpty { borders.syncOrigins(for: moved) }
+            if movedByWindowServer.remove(window) != nil {
+                borders.syncOrigins(for: [window])
+            }
         }
     }
 
@@ -71,6 +78,7 @@ final class OverlayBridge: Overlays {
     func setHidden(_ hidden: Bool) {
         MainActor.assumeIsolated {
             if hidden {
+                drainMovedBorders()
                 rn_border_track_sync(nil, 0)
                 borders.hideAll()
             } else {
@@ -83,23 +91,25 @@ final class OverlayBridge: Overlays {
         MainActor.assumeIsolated {
             hadBorders = false
             trackedWindows.removeAll()
+            movedByWindowServer.removeAll()
             rn_border_track_sync(nil, 0)
             borders.removeAll()
         }
     }
 
     @MainActor
-    private func takeMovedBorders() -> Set<UInt32> {
+    private func drainMovedBorders() {
         var moved = [UInt32](repeating: 0, count: 256)
         let count = moved.withUnsafeMutableBufferPointer { buffer in
             rn_border_track_take_moved(buffer.baseAddress, buffer.count)
         }
-        guard count > 0 else { return [] }
-        return Set(moved.prefix(min(count, moved.count)))
+        guard count > 0 else { return }
+        movedByWindowServer.formUnion(moved.prefix(min(count, moved.count)))
     }
 
     @MainActor
     private func syncTrackedBorders() {
+        drainMovedBorders()
         guard !borders.isHidden, !trackedWindows.isEmpty else {
             rn_border_track_sync(nil, 0)
             return

@@ -300,6 +300,7 @@ public enum Command: Sendable, Equatable {
     case focus(FocusTarget)
     /// `move left|right|up|down [<amount> [px|ppt]]`. A nil amount is i3's default of 10 px.
     case moveDirection(Direction, MoveAmount?)
+    case join(Direction)
     case moveToWorkspace(WorkspaceTarget, noAutoBackAndForth: Bool)
     case moveToOutput([OutputTarget])
     case moveToMark(String)
@@ -440,6 +441,8 @@ extension Command: CustomStringConvertible {
         case .moveDirection(let direction, let amount):
             guard let amount else { return "move \(direction.rawValue)" }
             return "move \(direction.rawValue) \(amount)"
+        case .join(let direction):
+            return "join \(direction.rawValue)"
         case .moveToWorkspace(let target, let noAutoBackAndForth):
             let flag = noAutoBackAndForth ? "--no-auto-back-and-forth " : ""
             let literals = ["to ", "next_on_output", "prev_on_output", "next", "prev", "current", "back_and_forth",
