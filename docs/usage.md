@@ -44,7 +44,8 @@ Apply edits live:
 
 - **Reload config:** `ring reload` (default `$mod+Shift+c`)
 - **Restart in place (preserves layout):** `ring restart` (default `$mod+Shift+r`)
-- **Menu bar panel:** Window borders are experimental and off by default in the starter config (`style = "none"`, `floating_style = "none"`). Click the `ring` menu bar icon → **Appearance** → **Borders (Experimental)…** (or set `style = "pixel"` and `width = 2` under `[borders]` in `ring.toml`) to open the **Basic** / **Advanced** panel with an **Enable Borders** switch, `1–4 pt` width chips, 1-click accent presets, floating/edge/smart rules, and **Undo**, **Reset**, and **Done** controls; changes patch your active config (`ring.toml` or `config`) in place without disturbing comments or bindings.
+- **Menu bar Appearance controls:** Window borders and window move animations are experimental and off by default. Click the `ring` menu bar icon → **Appearance** → **Borders (Experimental)…** (or set `style = "pixel"` and `width = 2` under `[borders]` in `ring.toml`) to open the **Basic** / **Advanced** panel with an **Enable Borders** switch, `1–4 pt` width chips, 1-click accent presets, floating/edge/smart rules, and **Undo**, **Reset**, and **Done** controls. Toggle **Appearance** → **Window Animations (Experimental)** (or set `animation_duration = 160` in `ring.toml` / `config`) to glide moved and dropped tiled windows smoothly at your display refresh rate with flicker-free border tracking. Both controls patch your active config in place without disturbing comments or bindings.
+- **Default keybinding inheritance (`ring.toml`):** Every `ring.toml` automatically unions Ring's built-in `[keys]` and `[mode.*]` defaults (resolved to your `mod`) with your own bindings so new defaults like `service` mode work immediately on updates. Override any chord normally, unbind a default key with `= false` (for example `"$mod+Shift+q" = false`), disable a default mode with `monitor = false` under `[mode]`, or opt out completely with `inherit_default_keys = false`. Legacy i3 `config` files remain strictly explicit.
 
 ### Example `ring.toml`
 
@@ -126,6 +127,7 @@ The default config sets `mod = "Alt"` (or `set $mod Alt` in i3 `config`).
 | `$mod+Shift+minus` / `$mod+minus` | Move to / toggle scratchpad |
 | `$mod+r` | Enter `resize` mode (`h/j/k/l` or arrows; `Enter`/`Esc` to exit) |
 | `$mod+grave` (`Alt+\``) | Enter `monitor` mode (`1`–`4` focus monitor, `Shift+1`–`4` move window to monitor, `Tab` next monitor, `Shift+Tab` move workspace to next monitor, `h/j/k/l` or arrows + `Shift` for directional monitor focus/move; `Enter`/`Esc`/`$mod+grave` to exit) |
+| `$mod+Shift+semicolon` (`Alt+Shift+;`) | Enter `service` mode (`h/j/k/l`, arrows, or `$mod+Shift+h/j/k/l` to `join` with a neighbor, `r` to flatten the workspace, `Esc` to reload config, `Enter`/`$mod+Shift+semicolon` to exit) |
 | `$mod+Shift+c` | Reload config |
 | `$mod+Shift+r` | Restart `ring` in place |
 | `$mod+Shift+e` | Exit `ring` (restores windows cleanly) |
@@ -148,6 +150,10 @@ workspace_scope output
 # Horizontal peeking strip width (in points) for `layout accordion` (and `workspace_layout accordion`).
 # Default is 30; set to 0 to hide peeking neighbors.
 accordion_padding 30
+
+# Experimental smooth window move glide duration in milliseconds (0-1000, default 0).
+# Plain resizes, workspace switches, cross-monitor moves, and macOS Reduce Motion stay instant.
+animation_duration 0
 
 # Start ring automatically at macOS login.
 start_at_login yes
@@ -291,7 +297,8 @@ macOS 27.3 blocks the private calls that move windows between Spaces, so `ring` 
 
 - **Keep one desktop per display.** `ring` cannot show windows on other desktops. Move them onto one desktop and remove the rest in Mission Control, including any an older `ring` left behind. `ring doctor` notes extra desktops, while the menu bar warns only when managed windows are stranded on another desktop.
 - **After a crash or force quit,** hidden apps stay hidden and corner-parked windows stay at the corner. Open `ring` again and switch back to their workspace (or quit `ring`) to bring them back.
-- **Agent windows** are hosted on the off-screen virtual display when "Displays have separate Spaces" is enabled (falling back to corner parking if disabled), and separate menus or popups that are windows of their own can still appear on screen.
+- **Apps that ignore `hide()` and slow unhides:** `ring` verifies that hidden apps actually hid and falls back to corner parking for any app that refuses, and keeps focus tracking active while an app finishes unhiding from `Cmd+Tab` or the Dock.
+- **Agent windows** (including newly appeared and stray unmanaged popups) are immediately hosted on the off-screen virtual display when "Displays have separate Spaces" is enabled (falling back to corner parking if disabled) and restored when you visit the agent workspace or release the session.
 
 ## Troubleshooting
 
