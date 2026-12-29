@@ -315,18 +315,56 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         Log.info("ready: socket \(ipc.path)")
     }
 
-    /// `agent launch`: a new instance of an app, started without becoming the front app.
+    static func isValidAppBundle(at url: URL) -> Bool {
+        let resolved = url.resolvingSymlinksInPath()
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: resolved.path, isDirectory: &isDirectory),
+              isDirectory.boolValue,
+              resolved.pathExtension.lowercased() == "app" else { return false }
+        let plistPath = resolved.appendingPathComponent("Contents/Info.plist").path
+        var plistIsDirectory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: plistPath, isDirectory: &plistIsDirectory) && !plistIsDirectory.boolValue
+    }
+
+    static func resolveLaunchAppURL(
+        _ app: String,
+        searchFolders: [String] = [
+            "/Applications",
+            "/System/Applications",
+            "/System/Applications/Utilities",
+            NSHomeDirectory() + "/Applications",
+        ],
+        bundleLookup: (String) -> URL? = { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }
+    ) -> (url: URL?, error: String?) {
+        let trimmed = app.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return (nil, "No app named \"\(app)\"") }
+        if trimmed.contains("/") || trimmed.hasPrefix("~") {
+            let expanded = URL(fileURLWithPath: NSString(string: trimmed).expandingTildeInPath).standardizedFileURL
+            let resolved = expanded.resolvingSymlinksInPath()
+            guard FileManager.default.fileExists(atPath: resolved.path) else {
+                return (nil, "No app at \"\(app)\"")
+            }
+            guard isValidAppBundle(at: resolved) else {
+                return (nil, "\"\(app)\" is not a macOS application bundle (.app)")
+            }
+            return (expanded, nil)
+        }
+        let name = trimmed.hasSuffix(".app") ? trimmed : trimmed + ".app"
+        if let byBundle = bundleLookup(trimmed), isValidAppBundle(at: byBundle) {
+            return (byBundle, nil)
+        }
+        if let found = searchFolders
+            .map({ URL(fileURLWithPath: $0).appendingPathComponent(name) })
+            .first(where: { isValidAppBundle(at: $0) }) {
+            return (found, nil)
+        }
+        return (nil, "No app named \"\(app)\"")
+    }
+
     private static func launchInBackground(_ app: String, _ arguments: [String],
                                            _ done: @escaping (Int32?, String?) -> Void) {
-        let name = app.hasSuffix(".app") ? app : app + ".app"
-        let folders = ["/Applications", "/System/Applications", "/System/Applications/Utilities",
-                       NSHomeDirectory() + "/Applications"]
-        let found = app.contains("/")
-            ? URL(fileURLWithPath: NSString(string: app).expandingTildeInPath)
-            : NSWorkspace.shared.urlForApplication(withBundleIdentifier: app)
-                ?? folders.map { URL(fileURLWithPath: $0).appendingPathComponent(name) }
-                    .first { FileManager.default.fileExists(atPath: $0.path) }
-        guard let found else { return done(nil, "No app named \"\(app)\"") }
+        let resolved = resolveLaunchAppURL(app)
+        guard let found = resolved.url else { return done(nil, resolved.error ?? "No app named \"\(app)\"") }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = false
         configuration.createsNewApplicationInstance = true

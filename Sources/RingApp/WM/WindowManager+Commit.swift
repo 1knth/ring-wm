@@ -21,9 +21,23 @@ extension WindowManager {
         let skipParkingPIDs: Set<Int32>
         if usesSpaces {
             deferredHidePIDs.removeAll()
+            hideVerifyTimer?.cancel()
+            hideVerifyTimer = nil
+            hideVerifyDeadlines.removeAll()
+            hideRefusedPIDs.removeAll()
             if !ringHiddenPIDs.isEmpty { unhideRingHiddenPIDs() }
             skipParkingPIDs = []
         } else {
+            if !hideRefusedPIDs.isEmpty {
+                var managedPIDs: Set<Int32> = []
+                var visiblePIDs: Set<Int32> = []
+                for placement in result.windows {
+                    guard let record = records[placement.window], record.stage == .managed else { continue }
+                    managedPIDs.insert(record.pid)
+                    if placement.isVisible { visiblePIDs.insert(record.pid) }
+                }
+                hideRefusedPIDs = hideRefusedPIDs.filter { managedPIDs.contains($0) && !visiblePIDs.contains($0) }
+            }
             let (toHide, deferred) = ringHiddenCandidates(in: result, activeAgentDisplay: activeAgentDisplay)
             let now = scheduler.now
             let focusedPID = result.focusedWindow.flatMap { records[$0]?.pid }
@@ -44,6 +58,8 @@ extension WindowManager {
         Trace.mark("focus")
         if !usesSpaces {
             hideHiddenApps(in: result, activeAgentDisplay: activeAgentDisplay)
+            restoreVisibleAgentStrays()
+            hideStrayAgentWindows()
         }
         draw(result, activeAgentDisplay: activeAgentDisplay)
         Trace.mark("draw")
@@ -188,17 +204,36 @@ extension WindowManager {
     private func hideHiddenApps(in result: RenderResult, activeAgentDisplay: AgentDisplayInfo?) {
         let (toHide, deferred) = ringHiddenCandidates(in: result, activeAgentDisplay: activeAgentDisplay)
         deferredHidePIDs = deferred
+        let now = scheduler.now
         var failed = false
+        var addedVerification = false
         for pid in toHide.subtracting(ringHiddenPIDs).sorted() {
             unhidingPIDs[pid] = nil
             if apps.setHidden(true, for: pid) {
                 ringHiddenPIDs.insert(pid)
+                hideVerifyDeadlines[pid] = now + Self.hideVerifyDelay
+                addedVerification = true
             } else {
+                hideRefusedPIDs.insert(pid)
                 failed = true
             }
         }
+        if addedVerification { scheduleHideVerification() }
         if failed {
             place(result, skipParkingPIDs: ringHiddenPIDs.union(deferred), activeAgentDisplay: activeAgentDisplay)
+        }
+    }
+
+    func scheduleHideVerification() {
+        hideVerifyTimer?.cancel()
+        hideVerifyTimer = nil
+        guard isRunning, !isPausedForPermission, let earliest = hideVerifyDeadlines.values.min() else { return }
+        let delay = max(earliest - scheduler.now, 0) + 0.01
+        hideVerifyTimer = scheduler.after(delay) { [weak self] in
+            guard let self else { return }
+            self.hideVerifyTimer = nil
+            guard self.isRunning, !self.isPausedForPermission, !self.hideVerifyDeadlines.isEmpty else { return }
+            self.scheduleSync()
         }
     }
 
@@ -219,13 +254,14 @@ extension WindowManager {
         let dragPID = modifierDrag.flatMap { records[$0.window]?.pid }
         let desktopPID = server.desktopPID()
         let frontPID = server.frontPID()
-        let focusInFlight = pendingFocus.map { scheduler.now - $0.at < FocusPolicy.grace } ?? false
+        let now = scheduler.now
+        let focusInFlight = pendingFocus.map { now - $0.at < FocusPolicy.grace } ?? false
         let borrowedPIDs = Set(borrowedWindows.values.map(\.pid))
         var hide: Set<Int32> = []
         var deferred: Set<Int32> = []
         for (pid, placements) in placementsByPID {
             guard pid > 0, pid != ownPID, pid != desktopPID, agents[pid] == nil,
-                  !borrowedPIDs.contains(pid),
+                  !borrowedPIDs.contains(pid), !hideRefusedPIDs.contains(pid),
                   pid != focusedPID, pid != dragPID,
                   placements.allSatisfy({ !$0.isVisible }) else { continue }
             let placedIDs = Set(placements.map(\.window))
@@ -245,7 +281,7 @@ extension WindowManager {
                 }
             }
             guard eligible, !hasVisibleUnmanagedWindow(pid: pid) else { continue }
-            if (focusCheckScheduled || inFlightFocusPID == pid || focusInFlight) && frontPID == pid {
+            if (focusCheckScheduled || inFlightFocusPID == pid || focusInFlight || isUnhiding(pid, at: now)) && frontPID == pid {
                 deferred.insert(pid)
             } else {
                 hide.insert(pid)

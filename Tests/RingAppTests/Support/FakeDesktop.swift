@@ -176,6 +176,7 @@ final class FakeDesktop {
     var ignoresAssignments = false
     var announcesNewWindows = true
     var refuseHidePIDs: Set<Int32> = []
+    var ignoreHidePIDs: Set<Int32> = []
     var hideDelay: TimeInterval = 0
     var unhideDelay: TimeInterval = 0
     var focusDelay: TimeInterval = 0
@@ -523,10 +524,26 @@ final class FakeDesktop {
         focusChanged(pid)
     }
 
+    func activateWhileUnhiding(_ pid: Int32, unhideAfter delay: TimeInterval) {
+        let savedKey = apps[pid]?.keyWindow
+        apps[pid]?.keyWindow = nil
+        activate(pid)
+        focusChanged(pid)
+        scheduler.after(delay) { [weak self] in
+            guard let self, self.apps[pid] != nil else { return }
+            self.apps[pid]?.hidden = false
+            self.apps[pid]?.keyWindow = savedKey
+            self.emit(.windowsChanged)
+            self.emit(.appUnhidden(pid: pid))
+            if self.frontPID == pid { self.focusChanged(pid) }
+        }
+    }
+
     fileprivate func setAppHidden(_ hidden: Bool, pid: Int32) -> Bool {
         guard apps[pid] != nil else { return false }
         record(hidden ? "hide app \(pid)" : "unhide app \(pid)")
         if hidden, refuseHidePIDs.contains(pid) { return false }
+        if hidden, ignoreHidePIDs.contains(pid) { return true }
         let apply = { [weak self] in
             guard let self, self.apps[pid] != nil else { return }
             self.apps[pid]?.hidden = hidden

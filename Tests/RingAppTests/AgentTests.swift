@@ -1142,13 +1142,24 @@ private let noSpaceCapabilities = ServerCapabilities(
     #expect(listed(h, selfCycle) == (nil, false))
     #expect(listed(h, orphanChild) == (nil, false))
 
-    let realPopup = popup(h, pidA)
+    let movablePopup = popup(h, pidA)
     h.wait(0.5)
-    #expect(listed(h, realPopup) == (nil, true))
+    #expect(listed(h, movablePopup) == (nil, false))
+    #expect(try session("agent-a")["visible"] as? Bool == false)
+    h.desktop.close(movablePopup)
+    h.wait(0.5)
+
+    let unmovablePopup = h.desktop.open(pidA, frame: CGRect(x: 300, y: 200, width: 134, height: 98), inBackground: true) {
+        $0.level = 101
+        $0.isDocument = false
+        $0.movable = false
+    }
+    h.wait(0.5)
+    #expect(listed(h, unmovablePopup) == (nil, true))
     #expect(try session("agent-a")["visible"] as? Bool == true)
     #expect(try session("agent-b")["visible"] as? Bool == false)
 
-    h.desktop.close(realPopup)
+    h.desktop.close(unmovablePopup)
     h.wait(0.5)
     #expect(try session("agent-a")["visible"] as? Bool == false)
 
@@ -3078,4 +3089,161 @@ private let noSpaceCapabilities = ServerCapabilities(
     #expect(idle.desktop.agentDisplay == nil)
     #expect(idle.desktop.hasPendingVirtualDisplayRestore)
     #expect(abs((idle.scheduler.now - beforeIdleTeardown) - WindowManager.agentDisplayIdleTeardownDelay) < 1e-6)
+}
+
+@Test func newAgentWindowsAndStrayPopupsMoveToVirtualDisplayImmediatelyWithoutSpaces() throws {
+    let h = Harness(config: plain)
+    h.desktop.capabilities = noSpaceCapabilities
+    h.desktop.supportsAgentDisplay = true
+    let terminal = h.desktop.launch("Ghostty")
+    let t = h.desktop.open(terminal, "t")
+    h.start()
+
+    let pid = Int32(try #require(h.reply(to: "agent launch Calculator")[0]["pid"] as? Int))
+    let ad = try #require(h.desktop.agentDisplay)
+    let originalFloat = CGRect(x: 210, y: 140, width: 260, height: 340)
+
+    h.desktop.accessibility.answerDelay = 0.2
+    let w = h.desktop.open(pid, "calc", frame: originalFloat, inBackground: true) { $0.resizable = false }
+    h.wait(0.05)
+    #expect(h.wm.records[w]?.stage == .describing)
+    #expect(h.wm.hiddenAgentFrames[w] == originalFloat)
+    #expect(h.wm.inFlightAgentStrayMoves.contains(w))
+    h.wait(0.25)
+    #expect(h.wm.records[w]?.stage == .managed)
+    #expect(h.wm.hiddenAgentFrames[w] == nil)
+    #expect(ad.frame.contains(h.desktop.frame(of: w)))
+    #expect(h.tree.focused === h.con(t))
+    #expect(h.desktop.keyWindow == t)
+
+    h.desktop.accessibility.answerDelay = 0
+    let popupFrame = CGRect(x: 320, y: 180, width: 150, height: 110)
+    let p = h.desktop.open(pid, frame: popupFrame, inBackground: true) {
+        $0.level = 101
+        $0.isDocument = false
+    }
+    h.wait(0.2)
+    #expect(ad.frame.contains(h.desktop.frame(of: p)))
+    #expect(listed(h, p) == (nil, false))
+
+    #expect(h.run("workspace agent"))
+    h.wait(0.5)
+    #expect(h.desktop.frame(of: w) == originalFloat)
+    #expect(h.desktop.frame(of: p) == popupFrame)
+    #expect(listed(h, p) == (nil, true))
+
+    #expect(h.run("workspace 1"))
+    h.wait(0.5)
+    #expect(ad.frame.contains(h.desktop.frame(of: w)))
+    #expect(ad.frame.contains(h.desktop.frame(of: p)))
+    #expect(listed(h, p) == (nil, false))
+
+    h.wm.stop()
+    #expect(h.desktop.frame(of: p) == popupFrame)
+}
+
+@Test func strayAgentWindowsCornerParkAndRestoreWithoutVirtualDisplayOrSpaces() throws {
+    let h = Harness(config: plain)
+    h.desktop.capabilities = noSpaceCapabilities
+    h.desktop.supportsAgentDisplay = false
+    let terminal = h.desktop.launch("Ghostty")
+    let t = h.desktop.open(terminal, "t")
+    h.start()
+
+    let pid = Int32(try #require(h.reply(to: "agent launch Calculator")[0]["pid"] as? Int))
+    let originalFloat = CGRect(x: 180, y: 120, width: 280, height: 320)
+    let w = h.desktop.open(pid, "calc", frame: originalFloat, inBackground: true) { $0.resizable = false }
+    h.wait(0.5)
+    #expect(h.wm.cornerParked.contains(w))
+    #expect(h.tree.focused === h.con(t))
+
+    let popupFrame = CGRect(x: 300, y: 200, width: 134, height: 98)
+    let p = h.desktop.open(pid, frame: popupFrame, inBackground: true) {
+        $0.level = 101
+        $0.isDocument = false
+    }
+    let stuck = h.desktop.open(pid, frame: CGRect(x: 420, y: 240, width: 140, height: 90), inBackground: true) {
+        $0.level = 101
+        $0.isDocument = false
+        $0.movable = false
+    }
+    h.wait(0.5)
+    #expect(h.desktop.frame(of: p).origin == CGPoint(x: 1439, y: 899))
+    #expect(listed(h, p) == (nil, false))
+    #expect(listed(h, stuck) == (nil, true))
+
+    h.desktop.clearLog()
+    h.wm.sync()
+    h.wait(0.2)
+    #expect(!h.desktop.log.contains { $0.hasPrefix("frame \(stuck) ") })
+
+    #expect(h.run("workspace agent"))
+    h.wait(0.5)
+    #expect(h.desktop.frame(of: w) == originalFloat)
+    #expect(h.desktop.frame(of: p) == popupFrame)
+    #expect(listed(h, p) == (nil, true))
+
+    #expect(h.run("workspace 1"))
+    h.wait(0.5)
+    #expect(h.desktop.frame(of: p).origin == CGPoint(x: 1439, y: 899))
+
+    var released = false
+    h.wm.release { released = true }
+    h.wait(1)
+    #expect(released)
+    #expect(h.desktop.frame(of: p) == popupFrame)
+}
+
+@Test func resolveLaunchAppURLRejectsNonAppTargetsAndAcceptsValidBundles() throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent("ring-launch-target-\(UUID().uuidString)")
+    try fm.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: root) }
+
+    let validApp = root.appendingPathComponent("Demo.app")
+    let contentsDir = validApp.appendingPathComponent("Contents")
+    try fm.createDirectory(at: contentsDir, withIntermediateDirectories: true)
+    try Data("{}".utf8).write(to: contentsDir.appendingPathComponent("Info.plist"))
+
+    let linkedApp = root.appendingPathComponent("Linked.app")
+    try fm.createSymbolicLink(at: linkedApp, withDestinationURL: validApp)
+
+    let emptyAppDir = root.appendingPathComponent("Fake.app")
+    try fm.createDirectory(at: emptyAppDir, withIntermediateDirectories: true)
+
+    let plainFile = root.appendingPathComponent("script")
+    try Data("#!/bin/sh\n".utf8).write(to: plainFile)
+
+    let plainDir = root.appendingPathComponent("folder")
+    try fm.createDirectory(at: plainDir, withIntermediateDirectories: true)
+
+    let byPath = Ring.resolveLaunchAppURL(validApp.path, searchFolders: [], bundleLookup: { _ in nil })
+    #expect(byPath.url == validApp.standardizedFileURL)
+    #expect(byPath.error == nil)
+
+    let bySymlink = Ring.resolveLaunchAppURL(linkedApp.path, searchFolders: [], bundleLookup: { _ in nil })
+    #expect(bySymlink.url == linkedApp.standardizedFileURL)
+    #expect(bySymlink.error == nil)
+
+    let byFolder = Ring.resolveLaunchAppURL("Demo", searchFolders: [root.path], bundleLookup: { _ in nil })
+    #expect(byFolder.url == validApp)
+    #expect(byFolder.error == nil)
+
+    let byBundleID = Ring.resolveLaunchAppURL("com.example.demo", searchFolders: [], bundleLookup: { _ in validApp })
+    #expect(byBundleID.url == validApp)
+    #expect(byBundleID.error == nil)
+
+    let missing = Ring.resolveLaunchAppURL(root.appendingPathComponent("Missing.app").path, searchFolders: [], bundleLookup: { _ in nil })
+    #expect(missing.url == nil)
+    #expect(missing.error?.contains("No app at") == true)
+
+    for invalid in [plainFile.path, plainDir.path, emptyAppDir.path, "/usr/bin/true"] {
+        let result = Ring.resolveLaunchAppURL(invalid, searchFolders: [], bundleLookup: { _ in nil })
+        #expect(result.url == nil, "\(invalid)")
+        #expect(result.error?.contains("not a macOS application bundle") == true, "\(invalid)")
+    }
+
+    let missingName = Ring.resolveLaunchAppURL("Nowhere", searchFolders: [root.path], bundleLookup: { _ in nil })
+    #expect(missingName.url == nil)
+    #expect(missingName.error == "No app named \"Nowhere\"")
 }

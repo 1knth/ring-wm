@@ -95,10 +95,19 @@ final class WindowManager {
     var wantedSpaces: [UInt32: UInt64] = [:]
     static let unhideGraceMin: TimeInterval = 0.15
     static let unhideGraceMax: TimeInterval = 2.0
+    static let hideVerifyDelay: TimeInterval = 0.6
     var cornerParked: Set<UInt32> = []
     var ringHiddenPIDs: Set<Int32> = []
+    var hideVerifyDeadlines: [Int32: TimeInterval] = [:]
+    var hideVerifyTimer: ScheduledWork?
+    var hideRefusedPIDs: Set<Int32> = []
     var unhidingPIDs: [Int32: UnhideGrace] = [:]
     var deferredHidePIDs: Set<Int32> = []
+    var pendingUserActivation: (pid: Int32, deadline: TimeInterval)?
+    var hiddenAgentFrames: [UInt32: CGRect] = [:]
+    var parkedAgentStrays: Set<UInt32> = []
+    var unmovableAgentStrays: Set<UInt32> = []
+    var inFlightAgentStrayMoves: Set<UInt32> = []
     var overlayPlaces: [UInt32: OverlayPlace] = [:]
     var overlayCheck: ScheduledWork?
     var overlayChecks = 0
@@ -143,7 +152,12 @@ final class WindowManager {
                 focusRecheck?.cancel()
                 focusRecheck = nil
                 inFlightFocusPID = nil
+                hideVerifyTimer?.cancel()
+                hideVerifyTimer = nil
+                hideVerifyDeadlines.removeAll()
+                hideRefusedPIDs.removeAll()
                 deferredHidePIDs.removeAll()
+                pendingUserActivation = nil
                 unhideRingHiddenPIDs()
             } else {
                 resumeAfterPermission()
@@ -322,6 +336,11 @@ final class WindowManager {
         missionControlCheck?.cancel()
         focusRecheck?.cancel()
         focusRecheck = nil
+        hideVerifyTimer?.cancel()
+        hideVerifyTimer = nil
+        hideVerifyDeadlines.removeAll()
+        hideRefusedPIDs.removeAll()
+        pendingUserActivation = nil
         for work in trailingReasserts.values { work.cancel() }
         trailingReasserts.removeAll()
         trailingRejected.removeAll()
@@ -329,6 +348,10 @@ final class WindowManager {
         cancelAgentDisplayTeardown()
         unhideRingHiddenPIDs()
         evacuateAgentDisplay()
+        hiddenAgentFrames.removeAll()
+        parkedAgentStrays.removeAll()
+        unmovableAgentStrays.removeAll()
+        inFlightAgentStrayMoves.removeAll()
         unhidingPIDs.removeAll()
         deferredHidePIDs.removeAll()
         cornerParked.removeAll()
@@ -491,6 +514,8 @@ final class WindowManager {
     }
 
     func beginUnhide(_ pid: Int32, at now: TimeInterval) {
+        hideVerifyDeadlines[pid] = nil
+        hideRefusedPIDs.remove(pid)
         unhidingPIDs[pid] = UnhideGrace(
             earliestClear: now + Self.unhideGraceMin,
             deadline: now + Self.unhideGraceMax
@@ -505,6 +530,7 @@ final class WindowManager {
     func unhideRingHiddenPIDs() {
         let hidden = ringHiddenPIDs.sorted()
         ringHiddenPIDs.removeAll()
+        hideVerifyDeadlines.removeAll()
         let now = scheduler.now
         for pid in hidden {
             beginUnhide(pid, at: now)
@@ -512,8 +538,17 @@ final class WindowManager {
     }
 
     func appActivated(_ pid: Int32) {
+        let now = scheduler.now
         if server.frontPID() == pid, ringHiddenPIDs.remove(pid) != nil {
-            beginUnhide(pid, at: scheduler.now)
+            if input.userActedRecently {
+                pendingUserActivation = (pid, now + Self.unhideGraceMax + FocusPolicy.grace)
+            }
+            beginUnhide(pid, at: now)
+            scheduleFocusCheck()
+        } else if server.frontPID() == pid, isUnhiding(pid, at: now) {
+            if input.userActedRecently {
+                pendingUserActivation = (pid, now + Self.unhideGraceMax + FocusPolicy.grace)
+            }
             scheduleFocusCheck()
         } else {
             scheduleFocusCheck(appLevel: true)
@@ -521,13 +556,16 @@ final class WindowManager {
     }
 
     func appUnhidden(_ pid: Int32) {
+        let isFront = server.frontPID() == pid
         if ringHiddenPIDs.remove(pid) != nil {
             beginUnhide(pid, at: scheduler.now)
-            if server.frontPID() == pid {
+            if isFront {
                 scheduleFocusCheck()
             } else {
                 scheduleCommit()
             }
+        } else if isFront, records.values.contains(where: { $0.pid == pid && $0.stage == .managed }) {
+            scheduleFocusCheck()
         }
         if let render = lastRender {
             var needsCommit = false
@@ -545,7 +583,11 @@ final class WindowManager {
         switch event {
         case .focusChanged(let pid, let window, let appLevel):
             if server.frontPID() == pid, ringHiddenPIDs.remove(pid) != nil {
-                beginUnhide(pid, at: scheduler.now)
+                let now = scheduler.now
+                if input.userActedRecently {
+                    pendingUserActivation = (pid, now + Self.unhideGraceMax + FocusPolicy.grace)
+                }
+                beginUnhide(pid, at: now)
             }
             if let window, window != 0, isRunning, !isPausedForPermission, !isStartingUp, !isMissionControlActive,
                server.frontPID() == pid {

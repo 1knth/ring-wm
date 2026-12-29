@@ -35,10 +35,33 @@ extension WindowManager {
                            observedFocus != .visible(focused) || pendingFocus?.window == focused {
                             mustApplyFocus = true
                         }
+                        if server.frontPID() == pid,
+                           render.focusedWindow.flatMap({ records[$0]?.pid }) != pid {
+                            scheduleFocusCheck()
+                        }
                         _ = noteVisiblePIDUnhidden(pid, in: render)
                     }
                 }
             }
+        }
+        if !hideVerifyDeadlines.isEmpty {
+            let now = scheduler.now
+            for (pid, deadline) in hideVerifyDeadlines {
+                guard ringHiddenPIDs.contains(pid) else {
+                    hideVerifyDeadlines[pid] = nil
+                    continue
+                }
+                let managed = records.values.filter { $0.pid == pid && $0.stage == .managed }
+                if managed.isEmpty || managed.allSatisfy({ seen[$0.id].map { $0.isAppHidden || !$0.isVisible } ?? true }) {
+                    hideVerifyDeadlines[pid] = nil
+                } else if now >= deadline {
+                    hideVerifyDeadlines[pid] = nil
+                    ringHiddenPIDs.remove(pid)
+                    hideRefusedPIDs.insert(pid)
+                    needsCommit = true
+                }
+            }
+            scheduleHideVerification()
         }
         checkHold()
         if noteOverlaySpaces(decorations, in: seen) { needsCommit = true }
@@ -117,9 +140,11 @@ extension WindowManager {
     }
 
     private func pruneRingHiddenPID(_ pid: Int32) {
-        guard ringHiddenPIDs.contains(pid),
-              !records.values.contains(where: { $0.pid == pid && $0.stage == .managed }) else { return }
-        ringHiddenPIDs.remove(pid)
+        let hasManaged = records.values.contains { $0.pid == pid && $0.stage == .managed }
+        guard !hasManaged else { return }
+        hideVerifyDeadlines[pid] = nil
+        hideRefusedPIDs.remove(pid)
+        guard ringHiddenPIDs.remove(pid) != nil else { return }
         unhidingPIDs[pid] = nil
         if processStart(pid) != nil { apps.setHidden(false, for: pid) }
     }
@@ -227,6 +252,10 @@ extension WindowManager {
         clearTrailingReassert(record.id)
         dragged.remove(record.id)
         borrowedWindows[record.id] = nil
+        hiddenAgentFrames[record.id] = nil
+        parkedAgentStrays.remove(record.id)
+        unmovableAgentStrays.remove(record.id)
+        inFlightAgentStrayMoves.remove(record.id)
         apps.forget(record.id, pid: record.pid)
         records[record.id] = nil
         pruneRingHiddenPID(record.pid)
@@ -429,6 +458,9 @@ extension WindowManager {
         con.window = record.info
         con.name = record.info.title
         record.stage = .managed
+        hiddenAgentFrames[record.id] = nil
+        parkedAgentStrays.remove(record.id)
+        unmovableAgentStrays.remove(record.id)
         ledger.invalidate(record.id)
         tree.events.append(.window(.title, container: con))
     }
@@ -475,7 +507,10 @@ extension WindowManager {
             && tree.focusedWorkspace.map { !$0.nodes.isEmpty || !$0.floatingNodes.isEmpty } == true
         let takesFocus = !isStartingUp && hint?.hadFocus != false && server.frontPID() == record.pid && !denied
         let screens = tree.outputs.compactMap(\.output).map { ScreenArea(frame: $0.frame, visibleFrame: $0.visibleFrame) }
-        let geometry = Placement.rescueFloatingFrame(record.facts.frame, on: screens)
+        let sourceFrame = hiddenAgentFrames.removeValue(forKey: record.id) ?? record.facts.frame
+        parkedAgentStrays.remove(record.id)
+        unmovableAgentStrays.remove(record.id)
+        let geometry = Placement.rescueFloatingFrame(sourceFrame, on: screens)
         guard let con = treeManage(info, geometry: geometry, floating: record.floats, workspace: workspace,
                                    output: output, hint: hint, atEnd: isStartingUp, focus: takesFocus) else {
             Log.warn("window \(record.id) of \(record.appName) could not be placed in the tree")
