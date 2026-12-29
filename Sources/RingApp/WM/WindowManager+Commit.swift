@@ -21,10 +21,7 @@ extension WindowManager {
         let skipParkingPIDs: Set<Int32>
         if usesSpaces {
             deferredHidePIDs.removeAll()
-            hideVerifyTimer?.cancel()
-            hideVerifyTimer = nil
-            hideVerifyDeadlines.removeAll()
-            hideRefusedPIDs.removeAll()
+            clearHideVerification()
             if !ringHiddenPIDs.isEmpty { unhideRingHiddenPIDs() }
             skipParkingPIDs = []
         } else {

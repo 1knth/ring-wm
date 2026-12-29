@@ -152,10 +152,7 @@ final class WindowManager {
                 focusRecheck?.cancel()
                 focusRecheck = nil
                 inFlightFocusPID = nil
-                hideVerifyTimer?.cancel()
-                hideVerifyTimer = nil
-                hideVerifyDeadlines.removeAll()
-                hideRefusedPIDs.removeAll()
+                clearHideVerification()
                 deferredHidePIDs.removeAll()
                 pendingUserActivation = nil
                 unhideRingHiddenPIDs()
@@ -336,10 +333,7 @@ final class WindowManager {
         missionControlCheck?.cancel()
         focusRecheck?.cancel()
         focusRecheck = nil
-        hideVerifyTimer?.cancel()
-        hideVerifyTimer = nil
-        hideVerifyDeadlines.removeAll()
-        hideRefusedPIDs.removeAll()
+        clearHideVerification()
         pendingUserActivation = nil
         for work in trailingReasserts.values { work.cancel() }
         trailingReasserts.removeAll()
@@ -537,22 +531,23 @@ final class WindowManager {
         }
     }
 
+    func clearHideVerification() {
+        hideVerifyTimer?.cancel()
+        hideVerifyTimer = nil
+        hideVerifyDeadlines.removeAll()
+        hideRefusedPIDs.removeAll()
+    }
+
     func appActivated(_ pid: Int32) {
         let now = scheduler.now
-        if server.frontPID() == pid, ringHiddenPIDs.remove(pid) != nil {
-            if input.userActedRecently {
-                pendingUserActivation = (pid, now + Self.unhideGraceMax + FocusPolicy.grace)
-            }
-            beginUnhide(pid, at: now)
-            scheduleFocusCheck()
-        } else if server.frontPID() == pid, isUnhiding(pid, at: now) {
-            if input.userActedRecently {
-                pendingUserActivation = (pid, now + Self.unhideGraceMax + FocusPolicy.grace)
-            }
-            scheduleFocusCheck()
-        } else {
-            scheduleFocusCheck(appLevel: true)
+        guard server.frontPID() == pid else { return scheduleFocusCheck(appLevel: true) }
+        let wasHidden = ringHiddenPIDs.remove(pid) != nil
+        guard wasHidden || isUnhiding(pid, at: now) else { return scheduleFocusCheck(appLevel: true) }
+        if input.userActedRecently {
+            pendingUserActivation = (pid, now + Self.unhideGraceMax + FocusPolicy.grace)
         }
+        if wasHidden { beginUnhide(pid, at: now) }
+        scheduleFocusCheck()
     }
 
     func appUnhidden(_ pid: Int32) {

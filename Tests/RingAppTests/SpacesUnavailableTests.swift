@@ -1188,6 +1188,14 @@ func workspacesHideAppsOrParkFallbackWindowsWhereMacOSRefusesSpaceCalls(hideMeth
     h.wait(2)
 
     #expect(h.tree.workspaces.map(\.name) == ["1", "2"])
+    #expect(h.wm.hasWindowsOnOtherDesktops)
+    #expect(h.wm.cornerParked.contains(g2))
+    #expect(h.desktop.frame(of: g2).origin == CGPoint(x: 1469, y: 955))
+
+    h.desktop.removeSpace(2)
+    h.wait(1)
+    #expect(!h.wm.hasWindowsOnOtherDesktops)
+
     h.press("Mod1+1")
     h.wait(1)
     #expect(h.wm.cornerParked.contains(g2))

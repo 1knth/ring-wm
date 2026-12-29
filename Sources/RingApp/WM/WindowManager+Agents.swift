@@ -455,12 +455,7 @@ extension WindowManager {
     func restoreVisibleAgentStrays() {
         guard !usesSpaces, !hiddenAgentFrames.isEmpty, apps.isTrusted else { return }
         for id in hiddenAgentFrames.keys.sorted() {
-            guard records[id]?.stage != .managed else {
-                hiddenAgentFrames[id] = nil
-                parkedAgentStrays.remove(id)
-                continue
-            }
-            guard let facts = server.facts(id) else {
+            guard records[id]?.stage != .managed, let facts = server.facts(id) else {
                 hiddenAgentFrames[id] = nil
                 parkedAgentStrays.remove(id)
                 continue
@@ -477,14 +472,12 @@ extension WindowManager {
         }
     }
 
-    private func isAgentWorkspaceVisible(for pid: Int32) -> Bool {
-        guard let workspaceName = agents[pid]?.workspace,
-              let workspace = tree.existingWorkspace(named: workspaceName) else { return false }
-        return tree.isVisible(workspace: workspace)
-    }
-
     private func shouldHideAgentStraysWithoutSpaces(for pid: Int32) -> Bool {
-        guard !isAgentWorkspaceVisible(for: pid) else { return false }
+        if let workspaceName = agents[pid]?.workspace,
+           let workspace = tree.existingWorkspace(named: workspaceName),
+           tree.isVisible(workspace: workspace) {
+            return false
+        }
         if let render = lastRender {
             let hasVisibleManaged = render.windows.contains { placement in
                 placement.isVisible && records[placement.window]?.stage == .managed && records[placement.window]?.pid == pid
@@ -547,19 +540,14 @@ extension WindowManager {
             guard let self else { return }
             self.inFlightAgentStrayMoves.remove(window)
             guard self.isRunning, self.records[window]?.stage != .managed else { return }
-            guard let actual else {
-                self.unmovableAgentStrays.insert(window)
-                self.hiddenAgentFrames[window] = nil
-                self.parkedAgentStrays.remove(window)
-                return
-            }
-            let movedOff: Bool
-            if let ad = self.server.agentDisplay {
-                movedOff = ad.frame.contains(CGPoint(x: actual.midX, y: actual.midY))
-            } else {
-                movedOff = self.isOffPhysicalScreens(actual)
-            }
-            if movedOff {
+            let movedOff = actual.map { actual in
+                if let ad = self.server.agentDisplay {
+                    ad.frame.contains(CGPoint(x: actual.midX, y: actual.midY))
+                } else {
+                    self.isOffPhysicalScreens(actual)
+                }
+            } ?? false
+            if let actual, movedOff {
                 self.records[window]?.facts.frame = actual
                 if self.server.agentDisplay == nil {
                     self.parkedAgentStrays.insert(window)

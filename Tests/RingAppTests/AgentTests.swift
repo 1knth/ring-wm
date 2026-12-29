@@ -3218,19 +3218,19 @@ private let noSpaceCapabilities = ServerCapabilities(
     try fm.createDirectory(at: plainDir, withIntermediateDirectories: true)
 
     let byPath = Ring.resolveLaunchAppURL(validApp.path, searchFolders: [], bundleLookup: { _ in nil })
-    #expect(byPath.url == validApp.standardizedFileURL)
+    #expect(byPath.url?.path == validApp.path)
     #expect(byPath.error == nil)
 
     let bySymlink = Ring.resolveLaunchAppURL(linkedApp.path, searchFolders: [], bundleLookup: { _ in nil })
-    #expect(bySymlink.url == linkedApp.standardizedFileURL)
+    #expect(bySymlink.url?.path == linkedApp.path)
     #expect(bySymlink.error == nil)
 
     let byFolder = Ring.resolveLaunchAppURL("Demo", searchFolders: [root.path], bundleLookup: { _ in nil })
-    #expect(byFolder.url == validApp)
+    #expect(byFolder.url?.path == validApp.path)
     #expect(byFolder.error == nil)
 
     let byBundleID = Ring.resolveLaunchAppURL("com.example.demo", searchFolders: [], bundleLookup: { _ in validApp })
-    #expect(byBundleID.url == validApp)
+    #expect(byBundleID.url?.path == validApp.path)
     #expect(byBundleID.error == nil)
 
     let missing = Ring.resolveLaunchAppURL(root.appendingPathComponent("Missing.app").path, searchFolders: [], bundleLookup: { _ in nil })
