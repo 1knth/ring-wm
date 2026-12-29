@@ -3,6 +3,7 @@ import CoreGraphics
 enum WriteTarget: Equatable {
     case frame(CGRect, current: CGRect? = nil)
     case position(CGPoint)
+    case glide(CGPoint)
 }
 
 /// The frame and position writes an app's worker has not got to yet: at most one per window, the newest.

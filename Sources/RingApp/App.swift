@@ -272,6 +272,7 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
                                return (app?.localizedName ?? "", app?.bundleIdentifier ?? "")
                            },
                            processStart: Session.processStart)
+        wm.reducesMotion = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
         if let only = ProcessInfo.processInfo.environment["RING_ONLY"] {
             wm.onlyApps = Set(only.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) })
             Log.warn("RING_ONLY is set: managing only windows of \(only.isEmpty ? "no app" : only)")

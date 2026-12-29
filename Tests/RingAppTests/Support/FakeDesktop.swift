@@ -1306,6 +1306,13 @@ final class FakeAccessibility: Accessibility {
         }
     }
 
+    func glide(_ window: UInt32, pid: Int32, to origin: CGPoint) {
+        ask(pid, { (_: CGRect?) in }) { [desktop] in
+            guard let size = desktop.windows[window]?.frame.size else { return nil }
+            return desktop.write(frame: CGRect(origin: origin, size: size), to: window)
+        }
+    }
+
     func raise(_ window: UInt32, pid: Int32) { desktop.raise(window) }
 
     func close(_ window: UInt32, pid: Int32, completion: @escaping (Bool) -> Void) {

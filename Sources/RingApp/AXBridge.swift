@@ -151,6 +151,10 @@ final class AXBridge: Accessibility {
         }
     }
 
+    func glide(_ window: UInt32, pid: Int32, to origin: CGPoint) {
+        app(pid).glide(origin, of: window)
+    }
+
     func raise(_ window: UInt32, pid: Int32) {
         app(pid).raise(window)
     }

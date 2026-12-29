@@ -1,5 +1,6 @@
 import AppKit
 import RingOverlay
+import RingPrivate
 
 final class OverlayBridge: Overlays {
     private var borders: BorderOverlay!
@@ -43,6 +44,7 @@ final class OverlayBridge: Overlays {
                                                   bottom: color(drawing.colors[2]), left: color(drawing.colors[3])),
                                cornerRadius: drawing.radius, stacking: .below, isOnScreen: drawing.isOnScreen)
                 }, restack: restack)
+                syncTrackedBorders()
             }
         }
     }
@@ -64,6 +66,7 @@ final class OverlayBridge: Overlays {
             } else {
                 borders.showAll()
             }
+            syncTrackedBorders()
         }
     }
 
@@ -71,6 +74,21 @@ final class OverlayBridge: Overlays {
         MainActor.assumeIsolated {
             hadBorders = false
             borders.removeAll()
+            rn_border_track_sync(nil, 0)
+        }
+    }
+
+    @MainActor
+    private func syncTrackedBorders() {
+        guard !borders.isHidden else {
+            rn_border_track_sync(nil, 0)
+            return
+        }
+        let entries = borders.panelOffsets.map { target, info in
+            RNBorderTrackEntry(targetWID: target, panelWID: info.panel, offsetX: info.offset.x, offsetY: info.offset.y)
+        }
+        entries.withUnsafeBufferPointer { buffer in
+            rn_border_track_sync(buffer.baseAddress, buffer.count)
         }
     }
 

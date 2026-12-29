@@ -53,6 +53,61 @@ static pid_t window_owner_pid(uint32_t windowID)
     return rn_connection_pid(owner);
 }
 
+typedef struct {
+    uint32_t targetWID;
+    uint32_t panelWID;
+    double offsetX;
+    double offsetY;
+} RNBorderTrack;
+
+static os_unfair_lock borderTrackLock = OS_UNFAIR_LOCK_INIT;
+static RNBorderTrack borderTracks[64];
+static size_t borderTrackCount = 0;
+
+void rn_border_track_sync(const RNBorderTrackEntry *entries, size_t count)
+{
+    if (count > 64) count = 64;
+    os_unfair_lock_lock(&borderTrackLock);
+    borderTrackCount = 0;
+    for (size_t i = 0; i < count; i++) {
+        if (!entries[i].targetWID || !entries[i].panelWID) continue;
+        borderTracks[borderTrackCount++] = (RNBorderTrack){
+            .targetWID = entries[i].targetWID,
+            .panelWID = entries[i].panelWID,
+            .offsetX = entries[i].offsetX,
+            .offsetY = entries[i].offsetY,
+        };
+    }
+    os_unfair_lock_unlock(&borderTrackLock);
+}
+
+static void sync_tracked_border(uint32_t targetWID)
+{
+    uint32_t panelWID = 0;
+    double ox = 0;
+    double oy = 0;
+    os_unfair_lock_lock(&borderTrackLock);
+    for (size_t i = 0; i < borderTrackCount; i++) {
+        if (borderTracks[i].targetWID == targetWID) {
+            panelWID = borderTracks[i].panelWID;
+            ox = borderTracks[i].offsetX;
+            oy = borderTracks[i].offsetY;
+            break;
+        }
+    }
+    os_unfair_lock_unlock(&borderTrackLock);
+    if (!panelWID) return;
+    const RNFunctions *f = rn_fn();
+    const RNOptionalFunctions *opt = rn_opt_fn();
+    int32_t cid = rn_main_connection();
+    if (!cid || !f->SLSGetWindowBounds || !opt->SLSMoveWindow) return;
+    CGRect frame = CGRectNull;
+    if (f->SLSGetWindowBounds(cid, targetWID, &frame) == kCGErrorSuccess && !CGRectIsNull(frame)) {
+        CGPoint origin = {frame.origin.x + ox, frame.origin.y + oy};
+        opt->SLSMoveWindow(cid, panelWID, &origin);
+    }
+}
+
 static void notify_handler(uint32_t type, void *data, size_t length, void *context)
 {
     (void)context;
@@ -92,6 +147,7 @@ static void notify_handler(uint32_t type, void *data, size_t length, void *conte
         // The per-window kinds: uint32 window id at 0.
         if (!data || length < 4) return;
         memcpy(&event.windowID, data, sizeof(uint32_t));
+        if (type == RNEventKindWindowMove) sync_tracked_border(event.windowID);
         break;
     }
     deliver(event);
@@ -189,6 +245,7 @@ RNStatus rn_events_start(RNEventCallback callback, void *context)
 
 void rn_events_stop(void)
 {
+    rn_border_track_sync(NULL, 0);
     os_unfair_lock_lock(&callbackLock);
     eventCallback = NULL;
     eventContext = NULL;

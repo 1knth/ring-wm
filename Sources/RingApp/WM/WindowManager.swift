@@ -113,6 +113,10 @@ final class WindowManager {
     var overlayChecks = 0
     var drawnStacking: [ConID: [UInt32]] = [:]
     var ledger = FrameLedger()
+    var glides: [UInt32: Glide] = [:]
+    var glideLink: ScheduledWork?
+    var releasedGlideStarts: [UInt32: CGRect] = [:]
+    var reducesMotion: () -> Bool = { false }
     var windowMinSizes: [UInt32: CGSize] = [:]
     var trailingReasserts: [UInt32: ScheduledWork] = [:]
     var trailingRejected: [UInt32: CGRect] = [:]
@@ -338,6 +342,11 @@ final class WindowManager {
         for work in trailingReasserts.values { work.cancel() }
         trailingReasserts.removeAll()
         trailingRejected.removeAll()
+        glideLink?.cancel()
+        glideLink = nil
+        for id in glides.keys { ledger.invalidate(id) }
+        glides.removeAll()
+        releasedGlideStarts.removeAll()
         agentDisplayNeedsReposition = false
         cancelAgentDisplayTeardown()
         unhideRingHiddenPIDs()

@@ -82,6 +82,20 @@ public final class BorderOverlay {
         return numbers
     }
 
+    public var panelOffsets: [CGWindowID: (panel: CGWindowID, offset: CGPoint)] {
+        var offsets: [CGWindowID: (CGWindowID, CGPoint)] = [:]
+        for (window, entry) in entries where entry.slot.isShown {
+            if let number = CGWindowID(exactly: entry.slot.panel.windowNumber), number != 0 {
+                let offset = CGPoint(
+                    x: entry.geometry.panelFrame.minX - entry.spec.frame.minX,
+                    y: entry.geometry.panelFrame.minY - entry.spec.frame.minY
+                )
+                offsets[window] = (number, offset)
+            }
+        }
+        return offsets
+    }
+
     /// The spec a window's ring was last given, with the frame of the latest move.
     public func spec(for windowNumber: CGWindowID) -> BorderSpec? {
         entries[windowNumber]?.spec

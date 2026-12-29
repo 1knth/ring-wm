@@ -77,6 +77,14 @@ private struct TomlConfigCompiler {
                         report(entry.value.location, "accordion_padding must be a non-negative integer")
                     }
                 }
+            case "animation_duration":
+                if let value = expectInt(entry.value, key: entry.key) {
+                    if (0...1000).contains(value) {
+                        config.animationDuration = value
+                    } else {
+                        report(entry.value.location, "animation_duration must be between 0 and 1000 milliseconds")
+                    }
+                }
             case "default_orientation":
                 if let raw = expectString(entry.value, key: entry.key) {
                     if let orientation = TreeSettings.DefaultOrientation(rawValue: raw.lowercased()) {

@@ -372,3 +372,9 @@ import Testing
     #expect(wrongType.errors[0].message.contains("integer"))
     #expect(wrongType.config.accordionPadding == 30)
 }
+
+@Test func tomlConfigReadsTheAnimationDuration() {
+    #expect(TomlConfigParser.parse("").config.animationDuration == 0)
+    #expect(TomlConfigParser.parse("animation_duration = 150").config.animationDuration == 150)
+    #expect(TomlConfigParser.parse("animation_duration = -1").errors.count == 1)
+}

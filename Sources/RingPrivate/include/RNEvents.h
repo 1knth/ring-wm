@@ -80,6 +80,15 @@ void rn_events_stop(void);
 /// previous list; an empty list stops them.
 RNStatus rn_events_watch_windows(const uint32_t *_Nullable windowIDs, size_t count);
 
+typedef struct RNBorderTrackEntry {
+    uint32_t targetWID;
+    uint32_t panelWID;
+    double offsetX;
+    double offsetY;
+} RNBorderTrackEntry;
+
+void rn_border_track_sync(const RNBorderTrackEntry *_Nullable entries, size_t count);
+
 bool rn_mission_control_is_showing(void);
 
 CF_ASSUME_NONNULL_END

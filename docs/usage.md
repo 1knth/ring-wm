@@ -54,6 +54,7 @@ floating_modifier = "$mod"
 focus_follows_mouse = false
 workspace_scope = "output"
 accordion_padding = 30
+animation_duration = 0   # try 150: milliseconds a moved window takes to glide; 0 jumps
 start_at_login = true
 hide_method = "auto"
 

@@ -232,7 +232,7 @@ extension WindowManager {
             if !record.isDragged, !facts.isChangingFullscreen, modifierDrag?.window != id,
                ledger.reconcile(id, at: facts.frame) { return true }
             if facts.isChangingFullscreen != previous.isChangingFullscreen { return true }
-            if facts.spaceID != previous.spaceID || facts.frame != previous.frame { return true }
+            if facts.spaceID != previous.spaceID || (glides[id] == nil && facts.frame != previous.frame) { return true }
             if let wanted = wantedSpaces[id], facts.spaceID != wanted { return true }
         }
         return false
@@ -248,6 +248,8 @@ extension WindowManager {
         suspendHints[record.id] = nil
         tabs.forget(record.id)
         ledger.forget(record.id)
+        cancelGlide(record.id)
+        releasedGlideStarts[record.id] = nil
         windowMinSizes[record.id] = nil
         clearTrailingReassert(record.id)
         dragged.remove(record.id)
@@ -544,6 +546,8 @@ extension WindowManager {
         record.isDragged = false
         dragged.remove(id)
         ledger.forget(id)
+        cancelGlide(id)
+        releasedGlideStarts[id] = nil
         windowMinSizes[id] = nil
         clearTrailingReassert(id)
         pruneRingHiddenPID(record.pid)
@@ -569,6 +573,8 @@ extension WindowManager {
         record.stage = .suspended(reason)
         record.isDragged = false
         dragged.remove(record.id)
+        cancelGlide(record.id)
+        releasedGlideStarts[record.id] = nil
         clearTrailingReassert(record.id)
         guard let con = tree.con(window: record.id) else { return }
         park(con, window: record.id)
