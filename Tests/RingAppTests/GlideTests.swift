@@ -131,3 +131,23 @@ private func sideBySide(duration: Int = 150, border: Int = 0) -> (Harness, left:
     #expect(left)
     #expect(h.desktop.frame(of: right) == rect(0, 0, 720, 900))
 }
+
+@Test func focusingOverlappingWindowRestacksBorderAfterRaiseAndReorder() {
+    let h = Harness(config: "default_border pixel 3\n")
+    h.wm.loaded.config.animationDuration = 150
+    let appA = h.desktop.launch("Spotify")
+    let appB = h.desktop.launch("Zen")
+    _ = h.desktop.open(appA, "left") { $0.minSize = CGSize(width: 900, height: 400) }
+    let right = h.desktop.open(appB, "right")
+    h.start()
+    h.wait(1)
+    h.run("focus left")
+    h.wait(0.1)
+    let beforeCount = h.overlays.restackedWindows.count
+    h.run("focus right")
+    h.settle()
+    #expect(h.overlays.restackedWindows.dropFirst(beforeCount).filter { $0 == right }.count >= 2)
+    let afterFocus = h.overlays.restackedWindows.count
+    h.wm.server.onEvent?(.windowReordered(right))
+    #expect(h.overlays.restackedWindows.dropFirst(afterFocus).contains(right))
+}

@@ -507,6 +507,8 @@ final class WindowManager {
             scheduleSync()
         case .frameChanged(let window):
             frameChanged(window)
+        case .windowReordered(let window):
+            if records[window]?.stage == .managed { overlays.restack(window) }
         case .spacesChanged:
             handleSpacesChanged()
         case .frontAppChanged:

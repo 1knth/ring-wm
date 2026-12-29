@@ -24,6 +24,7 @@ enum ServerEvent: Equatable {
     /// A window came up on a Space: opened, shown again, or moved there.
     case windowAppeared(UInt32, pid: Int32)
     case frameChanged(UInt32)
+    case windowReordered(UInt32)
     /// A display shows another Space, or a Space was added or removed.
     case spacesChanged
     case frontAppChanged
@@ -193,7 +194,7 @@ protocol Accessibility: AnyObject {
     func setFrame(_ window: UInt32, pid: Int32, to frame: CGRect, current: CGRect?,
                   completion: @escaping (CGRect?) -> Void)
     func glide(_ window: UInt32, pid: Int32, to origin: CGPoint)
-    func raise(_ window: UInt32, pid: Int32)
+    func raise(_ window: UInt32, pid: Int32, completion: (() -> Void)?)
     /// Presses the window's close button. False when it has none.
     func close(_ window: UInt32, pid: Int32, completion: @escaping (Bool) -> Void)
     func setMinimized(_ window: UInt32, pid: Int32, _ minimized: Bool)
@@ -221,6 +222,10 @@ extension Accessibility {
     func setFrame(_ window: UInt32, pid: Int32, to frame: CGRect, current: CGRect?,
                   completion: @escaping (CGRect?) -> Void) {
         setFrame(window, pid: pid, to: frame, completion: completion)
+    }
+
+    func raise(_ window: UInt32, pid: Int32) {
+        raise(window, pid: pid, completion: nil)
     }
 }
 

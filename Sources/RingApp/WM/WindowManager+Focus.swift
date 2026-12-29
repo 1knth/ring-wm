@@ -47,7 +47,7 @@ extension WindowManager {
             for sibling in siblings {
                 guard let siblingRecord = records[sibling] else { continue }
                 server.focus(sibling, pid: siblingRecord.pid, raise: true, previous: nil)
-                apps.raise(sibling, pid: siblingRecord.pid)
+                apps.raise(sibling, pid: siblingRecord.pid) { [weak self] in self?.overlays.restack(sibling) }
                 overlays.restack(sibling)
             }
         }
@@ -62,7 +62,7 @@ extension WindowManager {
                 raiseSiblings(pendingSiblings)
             }
             server.focus(window, pid: record.pid, raise: true, previous: nil)
-            apps.raise(window, pid: record.pid)
+            apps.raise(window, pid: record.pid) { [weak self] in self?.overlays.restack(window) }
             overlays.restack(window)
             raisedAbove = (window, overlapSiblings, overlapPeers)
         }
@@ -109,7 +109,7 @@ extension WindowManager {
         server.focus(wanted, pid: record.pid, raise: raise, previous: previous)
         // Where a window cannot be made key by itself, raising it within its app is what makes it the key one.
         if raise || !server.capabilities.focus {
-            apps.raise(wanted, pid: record.pid)
+            apps.raise(wanted, pid: record.pid) { [weak self] in self?.overlays.restack(wanted) }
             overlays.restack(wanted)
             if raise, !overlapPeers.isEmpty { raisedAbove = (wanted, overlapSiblings, overlapPeers) }
         }

@@ -155,8 +155,8 @@ final class AXBridge: Accessibility {
         app(pid).glide(origin, of: window)
     }
 
-    func raise(_ window: UInt32, pid: Int32) {
-        app(pid).raise(window)
+    func raise(_ window: UInt32, pid: Int32, completion: (() -> Void)?) {
+        app(pid).raise(window, completion: completion.map { done in { _ in done() } })
     }
 
     func close(_ window: UInt32, pid: Int32, completion: @escaping (Bool) -> Void) {

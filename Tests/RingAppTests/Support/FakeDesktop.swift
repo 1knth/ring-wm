@@ -1313,7 +1313,10 @@ final class FakeAccessibility: Accessibility {
         }
     }
 
-    func raise(_ window: UInt32, pid: Int32) { desktop.raise(window) }
+    func raise(_ window: UInt32, pid: Int32, completion: (() -> Void)?) {
+        desktop.raise(window)
+        if let completion { desktop.scheduler.soon(completion) }
+    }
 
     func close(_ window: UInt32, pid: Int32, completion: @escaping (Bool) -> Void) {
         ask(pid, { completion($0 ?? false) }) { [desktop] in desktop.pressCloseButton(window) }
@@ -1365,7 +1368,8 @@ final class FakeOverlays: Overlays {
     }
 
     func follow(_ window: UInt32, to frame: CGRect) { followed[window] = frame }
-    func restack(_ window: UInt32) {}
+    private(set) var restackedWindows: [UInt32] = []
+    func restack(_ window: UInt32) { restackedWindows.append(window) }
     func setHidden(_ hidden: Bool) { isHidden = hidden }
 }
 
