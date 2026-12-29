@@ -257,7 +257,7 @@ extension WindowManager {
         hiddenAgentFrames[record.id] = nil
         parkedAgentStrays.remove(record.id)
         unmovableAgentStrays.remove(record.id)
-        inFlightAgentStrayMoves.remove(record.id)
+        inFlightAgentStrayMoves[record.id] = nil
         apps.forget(record.id, pid: record.pid)
         records[record.id] = nil
         pruneRingHiddenPID(record.pid)

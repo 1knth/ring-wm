@@ -88,6 +88,7 @@ typedef struct RNBorderTrackEntry {
 } RNBorderTrackEntry;
 
 void rn_border_track_sync(const RNBorderTrackEntry *_Nullable entries, size_t count);
+size_t rn_border_track_take_moved(uint32_t *_Nullable out, size_t capacity);
 
 bool rn_mission_control_is_showing(void);
 

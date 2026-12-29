@@ -20,22 +20,27 @@ struct SpringAxis {
 }
 
 struct Glide {
+    var generation: UInt64
     var x: SpringAxis
     var y: SpringAxis
     var size: CGSize
     var target: CGRect
     var lastSent: CGPoint
+    var sentOrigins: [CGPoint]
     var age: TimeInterval = 0
     var needsShrink: Bool
+    var shrinkPending = false
     var isLanding = false
 
-    init(from start: CGRect, to target: CGRect) {
+    init(generation: UInt64, from start: CGRect, to target: CGRect) {
         let glideSize = CGSize(width: min(start.width, target.width), height: min(start.height, target.height))
+        self.generation = generation
         x = SpringAxis(position: Double(start.minX))
         y = SpringAxis(position: Double(start.minY))
         size = glideSize
         self.target = target
         lastSent = start.origin
+        sentOrigins = [start.origin]
         needsShrink = abs(glideSize.width - start.width) > 1 || abs(glideSize.height - start.height) > 1
     }
 
@@ -47,10 +52,24 @@ struct Glide {
         CGRect(origin: origin, size: size)
     }
 
-    mutating func retarget(_ newTarget: CGRect) {
-        let nextSize = CGSize(width: min(size.width, newTarget.width), height: min(size.height, newTarget.height))
-        needsShrink = needsShrink || abs(nextSize.width - size.width) > 1 || abs(nextSize.height - size.height) > 1
+    mutating func recordSent(_ point: CGPoint) {
+        lastSent = point
+        sentOrigins.append(point)
+        if sentOrigins.count > 3 {
+            sentOrigins.removeFirst(sentOrigins.count - 3)
+        }
+    }
+
+    func matchesSent(_ point: CGPoint) -> Bool {
+        sentOrigins.contains { abs($0.x - point.x) <= 2 && abs($0.y - point.y) <= 2 }
+    }
+
+    mutating func retarget(_ newTarget: CGRect, generation: UInt64, currentSize: CGSize) {
+        let nextSize = CGSize(width: min(currentSize.width, newTarget.width), height: min(currentSize.height, newTarget.height))
+        self.generation = generation
         size = nextSize
+        needsShrink = abs(nextSize.width - currentSize.width) > 1 || abs(nextSize.height - currentSize.height) > 1
+        shrinkPending = false
         target = newTarget
         age = 0
         isLanding = false
@@ -77,10 +96,14 @@ extension WindowManager {
     }
 
     func enqueueGlide(_ window: UInt32, from start: CGRect, to target: CGRect) {
+        nextGlideGeneration &+= 1
+        let generation = nextGlideGeneration
         if glides[window] != nil {
-            glides[window]?.retarget(target)
+            let currentSize = records[window]?.facts.frame.size
+            let liveSize = currentSize.flatMap { $0.width >= 1 && $0.height >= 1 ? $0 : nil } ?? start.size
+            glides[window]?.retarget(target, generation: generation, currentSize: liveSize)
         } else {
-            glides[window] = Glide(from: start, to: target)
+            glides[window] = Glide(generation: generation, from: start, to: target)
         }
     }
 
@@ -92,6 +115,14 @@ extension WindowManager {
     func cancelGlide(_ window: UInt32) {
         guard glides.removeValue(forKey: window) != nil else { return }
         stopGlideLinkIfIdle()
+    }
+
+    func cancelAllGlides() {
+        glideLink?.cancel()
+        glideLink = nil
+        for id in glides.keys { ledger.invalidate(id) }
+        glides.removeAll()
+        releasedGlideStarts.removeAll()
     }
 
     func stopGlideLinkIfIdle() {
@@ -109,33 +140,49 @@ extension WindowManager {
             guard let record = records[id], record.stage == .managed, !record.isDragged,
                   !record.facts.isChangingFullscreen, modifierDrag?.window != id,
                   !isMissionControlActive, !isPausedForPermission,
+                  !ringHiddenPIDs.contains(record.pid), !isUnhiding(record.pid, at: scheduler.now),
+                  !cornerParked.contains(id),
                   ledger.requested(id).map({ FrameLedger.same($0, glide.target) }) == true else {
                 glides[id] = nil
                 ledger.failed(id, requested: glide.target)
                 continue
             }
             if glide.step(omega: omega, dt: dt, timeout: timeout) {
+                let previous = CGRect(origin: glide.lastSent, size: glide.size)
                 glide.isLanding = true
+                glide.shrinkPending = false
+                glide.recordSent(glide.target.origin)
                 glides[id] = glide
-                write(glide.target, to: record, current: CGRect(origin: glide.lastSent, size: glide.size))
+                write(glide.target, to: record, current: previous, glideGeneration: glide.generation)
                 continue
             }
             let nextOrigin = glide.origin
             if glide.needsShrink {
                 glide.needsShrink = false
-                glide.lastSent = nextOrigin
+                glide.shrinkPending = true
+                glide.recordSent(nextOrigin)
                 let shrunk = CGRect(origin: nextOrigin, size: glide.size)
+                let generation = glide.generation
                 glides[id] = glide
                 apps.setFrame(id, pid: record.pid, to: shrunk, current: record.facts.frame) { [weak self] actual in
-                    guard let self, let actual else { return }
-                    self.glides[id]?.size = actual.size
+                    guard let self, var current = self.glides[id], current.generation == generation else { return }
+                    current.shrinkPending = false
+                    if let actual {
+                        current.size = actual.size
+                        self.records[id]?.facts.frame = actual
+                    }
+                    self.glides[id] = current
                     self.scheduleCommit()
                 }
                 continue
             }
+            if glide.shrinkPending {
+                glides[id] = glide
+                continue
+            }
             if nextOrigin != glide.lastSent {
                 apps.glide(id, pid: record.pid, to: nextOrigin)
-                glide.lastSent = nextOrigin
+                glide.recordSent(nextOrigin)
             }
             glides[id] = glide
         }

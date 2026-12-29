@@ -356,7 +356,7 @@ struct ConfigReader {
         "ipc_socket", "ipc-socket", "ipc_kill_timeout", "restart_state", "popup_during_fullscreen", "tiling_drag",
         "exec_always", "exec", "client.background", "client.focused_inactive", "client.focused_tab_title",
         "client.focused", "client.unfocused", "client.urgent", "client.placeholder", "gaps", "smart_borders",
-        "smart_gaps", "output", "on", "start_at_login", "hide_method", "tab_bars", "accordion_padding")
+        "smart_gaps", "output", "on", "start_at_login", "hide_method", "tab_bars", "accordion_padding", "animation_duration")
 
     /// One top-level directive. Returns whether the line is done (an end token was read).
     private mutating func initial(_ s: inout Scanner, _ line: LineContext,
@@ -537,6 +537,16 @@ struct ConfigReader {
                 config.accordionPadding = value
             } else {
                 report(line, column: column(s, start), "accordion_padding must be a non-negative integer")
+            }
+            return true
+        case "animation_duration":
+            let value = try number(&s)
+            let start = s.tokenStart
+            _ = try s.next(.end)
+            if (0...1000).contains(value) {
+                config.animationDuration = value
+            } else {
+                report(line, column: column(s, start), "animation_duration must be between 0 and 1000 milliseconds")
             }
             return true
         default: // hide_method

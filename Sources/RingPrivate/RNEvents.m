@@ -33,12 +33,16 @@ static void call(RNEvent event)
     if (callback) callback(&event, context);
 }
 
+static void sync_tracked_border(uint32_t targetWID);
+
 static void deliver(RNEvent event)
 {
     if (pthread_main_np()) {
+        if (event.kind == RNEventKindWindowMove) sync_tracked_border(event.windowID);
         call(event);
     } else {
         dispatch_async(dispatch_get_main_queue(), ^{
+            if (event.kind == RNEventKindWindowMove) sync_tracked_border(event.windowID);
             call(event);
         });
     }
@@ -58,15 +62,17 @@ typedef struct {
     uint32_t panelWID;
     double offsetX;
     double offsetY;
+    bool moved;
 } RNBorderTrack;
 
 static os_unfair_lock borderTrackLock = OS_UNFAIR_LOCK_INIT;
-static RNBorderTrack borderTracks[64];
+static RNBorderTrack borderTracks[256];
 static size_t borderTrackCount = 0;
 
 void rn_border_track_sync(const RNBorderTrackEntry *entries, size_t count)
 {
-    if (count > 64) count = 64;
+    if (!entries) count = 0;
+    if (count > 256) count = 256;
     os_unfair_lock_lock(&borderTrackLock);
     borderTrackCount = 0;
     for (size_t i = 0; i < count; i++) {
@@ -76,9 +82,24 @@ void rn_border_track_sync(const RNBorderTrackEntry *entries, size_t count)
             .panelWID = entries[i].panelWID,
             .offsetX = entries[i].offsetX,
             .offsetY = entries[i].offsetY,
+            .moved = false,
         };
     }
     os_unfair_lock_unlock(&borderTrackLock);
+}
+
+size_t rn_border_track_take_moved(uint32_t *out, size_t capacity)
+{
+    size_t written = 0;
+    os_unfair_lock_lock(&borderTrackLock);
+    for (size_t i = 0; i < borderTrackCount; i++) {
+        if (!borderTracks[i].moved) continue;
+        borderTracks[i].moved = false;
+        if (out && written < capacity) out[written] = borderTracks[i].targetWID;
+        written++;
+    }
+    os_unfair_lock_unlock(&borderTrackLock);
+    return written;
 }
 
 static void sync_tracked_border(uint32_t targetWID)
@@ -92,6 +113,7 @@ static void sync_tracked_border(uint32_t targetWID)
             panelWID = borderTracks[i].panelWID;
             ox = borderTracks[i].offsetX;
             oy = borderTracks[i].offsetY;
+            borderTracks[i].moved = true;
             break;
         }
     }
@@ -147,7 +169,6 @@ static void notify_handler(uint32_t type, void *data, size_t length, void *conte
         // The per-window kinds: uint32 window id at 0.
         if (!data || length < 4) return;
         memcpy(&event.windowID, data, sizeof(uint32_t));
-        if (type == RNEventKindWindowMove) sync_tracked_border(event.windowID);
         break;
     }
     deliver(event);

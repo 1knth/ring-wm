@@ -57,7 +57,7 @@ extension AXApplication {
         }
         if more {
             queue.async { [self] in drainOne() }
-        } else if isGlide {
+        } else if isGlide, lock.withLock({ phase == .running }) {
             scheduleDeferredEnhancedUIRestore()
             scheduleHousekeepingIfPending()
         } else {

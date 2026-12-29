@@ -376,5 +376,8 @@ import Testing
 @Test func tomlConfigReadsTheAnimationDuration() {
     #expect(TomlConfigParser.parse("").config.animationDuration == 0)
     #expect(TomlConfigParser.parse("animation_duration = 150").config.animationDuration == 150)
+    #expect(TomlConfigParser.parse("animation_duration = 1000").config.animationDuration == 1000)
+    #expect(TomlConfigParser.parse("animation_duration = 1001").errors.count == 1)
     #expect(TomlConfigParser.parse("animation_duration = -1").errors.count == 1)
+    #expect(TomlConfigParser.parse("animation_duration = \"150\"").errors.count == 1)
 }

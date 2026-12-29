@@ -46,6 +46,7 @@ public final class BorderOverlay {
     /// showing them; `showAll()` puts them back.
     public private(set) var isHidden = false
     public private(set) var statistics = Statistics()
+    public var onPanelsChanged: (() -> Void)?
 
     /// A border overlay on the live window system.
     public convenience init() {
@@ -157,6 +158,15 @@ public final class BorderOverlay {
         if !isHidden {
             stack(toStack)
         }
+        onPanelsChanged?()
+    }
+
+    public func syncOrigins(for windows: Set<CGWindowID>) {
+        assertMainThread()
+        for window in windows {
+            guard let entry = entries[window], entry.slot.isShown else { continue }
+            panels.syncOrigin(entry.slot)
+        }
     }
 
     /// Moves a window's ring to follow the window to `frame` (top-left global points), for
@@ -173,6 +183,7 @@ public final class BorderOverlay {
         }
         reconcile(&entry, spec: spec, geometry: geometry)
         entries[windowNumber] = entry
+        onPanelsChanged?()
     }
 
     /// Orders a window's ring directly below or above it again, for when the window was raised.
@@ -180,6 +191,7 @@ public final class BorderOverlay {
         assertMainThread()
         guard !isHidden, let entry = entries[windowNumber] else { return }
         stack([entry.slot])
+        onPanelsChanged?()
     }
 
     /// Takes down every ring and closes all panels, for when the overlay is disabled.
@@ -189,6 +201,7 @@ public final class BorderOverlay {
             remove(window)
         }
         panels.drain()
+        onPanelsChanged?()
     }
 
     /// Hides every ring, for example while Mission Control is up.
@@ -198,6 +211,7 @@ public final class BorderOverlay {
         for entry in entries.values {
             panels.hide(entry.slot)
         }
+        onPanelsChanged?()
     }
 
     /// Shows the rings again after `hideAll()`, stacked against their targets.
@@ -207,6 +221,7 @@ public final class BorderOverlay {
         isHidden = false
         // The ring of a window that is not on screen comes back when its window does.
         stack(entries.values.filter(\.spec.isOnScreen).map(\.slot))
+        onPanelsChanged?()
     }
 
     // MARK: - Internals
@@ -263,5 +278,6 @@ public final class BorderOverlay {
             reconcile(&entry, spec: entry.spec, geometry: geometry)
             entries[window] = entry
         }
+        onPanelsChanged?()
     }
 }

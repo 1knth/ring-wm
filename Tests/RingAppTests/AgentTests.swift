@@ -3108,7 +3108,7 @@ private let noSpaceCapabilities = ServerCapabilities(
     h.wait(0.05)
     #expect(h.wm.records[w]?.stage == .describing)
     #expect(h.wm.hiddenAgentFrames[w] == originalFloat)
-    #expect(h.wm.inFlightAgentStrayMoves.contains(w))
+    #expect(h.wm.inFlightAgentStrayMoves[w] != nil)
     h.wait(0.25)
     #expect(h.wm.records[w]?.stage == .managed)
     #expect(h.wm.hiddenAgentFrames[w] == nil)
@@ -3246,4 +3246,70 @@ private let noSpaceCapabilities = ServerCapabilities(
     let missingName = Ring.resolveLaunchAppURL("Nowhere", searchFolders: [root.path], bundleLookup: { _ in nil })
     #expect(missingName.url == nil)
     #expect(missingName.error == "No app named \"Nowhere\"")
+}
+
+
+@Test func restoringAgentStrayWhileHideIsInFlightDoesNotStrandOrReParkIt() throws {
+    let h = Harness(config: plain)
+    h.desktop.capabilities = noSpaceCapabilities
+    h.desktop.supportsAgentDisplay = true
+    let terminal = h.desktop.launch("Ghostty")
+    _ = h.desktop.open(terminal, "t")
+    h.start()
+
+    let pid = Int32(try #require(h.reply(to: "agent launch Calculator")[0]["pid"] as? Int))
+    let ad = try #require(h.desktop.agentDisplay)
+    let popupFrame = CGRect(x: 300, y: 180, width: 160, height: 110)
+
+    h.desktop.accessibility.answerDelay = 0.2
+    let p = h.desktop.open(pid, frame: popupFrame, inBackground: true) {
+        $0.level = 101
+        $0.isDocument = false
+    }
+    h.wait(0.05)
+    #expect(h.wm.inFlightAgentStrayMoves[p] != nil)
+
+    #expect(h.run("workspace agent"))
+    h.wait(0.3)
+    #expect(h.wm.inFlightAgentStrayMoves[p] == nil)
+    #expect(!h.wm.parkedAgentStrays.contains(p))
+    #expect(h.desktop.frame(of: p) == popupFrame)
+
+    h.desktop.accessibility.answerDelay = 0
+    #expect(h.run("workspace 1"))
+    h.wait(0.2)
+    #expect(ad.frame.contains(h.desktop.frame(of: p)))
+
+    h.desktop.close(p)
+    h.wm.scheduleCommit()
+    h.wait(0.1)
+    #expect(!h.wm.parkedAgentStrays.contains(p))
+    #expect(h.wm.hiddenAgentFrames[p] == nil)
+    #expect(!h.wm.unmovableAgentStrays.contains(p))
+    #expect(h.wm.inFlightAgentStrayMoves[p] == nil)
+}
+
+@Test func parkedAgentStrayReturnedToPhysicalScreenIsReHiddenWithoutSpaces() throws {
+    let h = Harness(config: plain)
+    h.desktop.capabilities = noSpaceCapabilities
+    h.desktop.supportsAgentDisplay = false
+    let terminal = h.desktop.launch("Ghostty")
+    _ = h.desktop.open(terminal, "t")
+    h.start()
+
+    let pid = Int32(try #require(h.reply(to: "agent launch Calculator")[0]["pid"] as? Int))
+    let popupFrame = CGRect(x: 320, y: 180, width: 150, height: 110)
+    let p = h.desktop.open(pid, frame: popupFrame, inBackground: true) {
+        $0.level = 101
+        $0.isDocument = false
+    }
+    h.wait(0.2)
+    #expect(h.wm.parkedAgentStrays.contains(p))
+    #expect(h.desktop.frame(of: p).minX >= 1432 && h.desktop.frame(of: p).minY >= 892)
+
+    h.desktop.setFrame(p, popupFrame)
+    h.wm.scheduleCommit()
+    h.wait(0.2)
+    #expect(h.wm.parkedAgentStrays.contains(p))
+    #expect(h.desktop.frame(of: p).minX >= 1432 && h.desktop.frame(of: p).minY >= 892)
 }

@@ -1254,6 +1254,7 @@ final class FakeAccessibility: Accessibility {
     var frameCallbackDelay: TimeInterval = 0
     var setFrameOverride: ((UInt32, CGRect) -> CGRect?)?
     var dropFocusedWindowForPIDs: Set<Int32> = []
+    private var pendingWrites: [UInt32: ScheduledWork] = [:]
 
     /// Answers a turn of the run loop later, or with nothing after the timeout when the app is hung.
     private func ask<T>(_ pid: Int32, _ completion: @escaping (T?) -> Void, _ answer: @escaping () -> T?) {
@@ -1290,6 +1291,36 @@ final class FakeAccessibility: Accessibility {
         ask(pid, completion) { [desktop] in desktop.apps[pid]?.keyWindow }
     }
 
+    private func enqueueWrite(_ window: UInt32, pid: Int32, perform: @escaping () -> CGRect?,
+                              completion: @escaping (CGRect?) -> Void) {
+        pendingWrites[window]?.cancel()
+        let work = ScheduledWork()
+        pendingWrites[window] = work
+        let deliver: (CGRect?) -> Void = { [desktop] actual in
+            if self.frameCallbackDelay > 0, desktop.apps[pid]?.hung != true {
+                desktop.scheduler.after(self.frameCallbackDelay) { completion(actual) }
+            } else {
+                completion(actual)
+            }
+        }
+        let finish: () -> Void = {
+            guard !work.isCancelled else { return }
+            if self.pendingWrites[window] === work { self.pendingWrites[window] = nil }
+            deliver(perform())
+        }
+        if desktop.apps[pid]?.hung == true {
+            desktop.scheduler.after(Self.timeout) {
+                guard !work.isCancelled else { return }
+                if self.pendingWrites[window] === work { self.pendingWrites[window] = nil }
+                completion(nil)
+            }
+        } else if answerDelay > 0 {
+            desktop.scheduler.after(answerDelay, finish)
+        } else {
+            desktop.scheduler.soon(finish)
+        }
+    }
+
     func setFrame(_ window: UInt32, pid: Int32, to frame: CGRect, completion: @escaping (CGRect?) -> Void) {
         let perform: () -> CGRect? = { [desktop] in
             if let override = self.setFrameOverride {
@@ -1297,20 +1328,14 @@ final class FakeAccessibility: Accessibility {
             }
             return desktop.write(frame: frame, to: window)
         }
-        if frameCallbackDelay > 0, desktop.apps[pid]?.hung != true {
-            ask(pid, { [desktop] actual in
-                desktop.scheduler.after(self.frameCallbackDelay) { completion(actual) }
-            }, perform)
-        } else {
-            ask(pid, completion, perform)
-        }
+        enqueueWrite(window, pid: pid, perform: perform, completion: completion)
     }
 
     func glide(_ window: UInt32, pid: Int32, to origin: CGPoint) {
-        ask(pid, { (_: CGRect?) in }) { [desktop] in
+        enqueueWrite(window, pid: pid, perform: { [desktop] in
             guard let size = desktop.windows[window]?.frame.size else { return nil }
             return desktop.write(frame: CGRect(origin: origin, size: size), to: window)
-        }
+        }, completion: { _ in })
     }
 
     func raise(_ window: UInt32, pid: Int32, completion: (() -> Void)?) {

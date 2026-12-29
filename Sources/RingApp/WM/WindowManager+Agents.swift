@@ -366,6 +366,7 @@ extension WindowManager {
             if apps.isTrusted {
                 var pendingWrites = 0
                 for entry in frameWrites {
+                    cancelGlide(entry.id)
                     ledger.invalidate(entry.id)
                     pendingWrites += 1
                     apps.setFrame(entry.id, pid: entry.pid, to: entry.frame) { _ in
@@ -430,8 +431,25 @@ extension WindowManager {
             return
         }
         guard !isPausedForPermission else { return }
+        var liveWindows: Set<UInt32> = []
+        var windowsByPID: [Int32: [UInt32: ServerFacts]] = [:]
+        for pid in agents.keys.sorted() {
+            let windows = server.windows(of: pid)
+            windowsByPID[pid] = windows
+            liveWindows.formUnion(windows.keys)
+        }
+        let tracked = Set(hiddenAgentFrames.keys)
+            .union(parkedAgentStrays)
+            .union(unmovableAgentStrays)
+            .union(inFlightAgentStrayMoves.keys)
+        for id in tracked where !liveWindows.contains(id) && server.facts(id) == nil {
+            hiddenAgentFrames[id] = nil
+            parkedAgentStrays.remove(id)
+            unmovableAgentStrays.remove(id)
+            inFlightAgentStrayMoves[id] = nil
+        }
         for pid in agents.keys.sorted() where shouldHideAgentStraysWithoutSpaces(for: pid) {
-            for (window, facts) in server.windows(of: pid).sorted(by: { $0.key < $1.key }) {
+            for (window, facts) in (windowsByPID[pid] ?? [:]).sorted(by: { $0.key < $1.key }) {
                 guard isStrayWithoutSpaces(window, facts) else { continue }
                 hideAgentWindowWithoutSpaces(window, pid: pid, facts: facts)
             }
@@ -465,6 +483,7 @@ extension WindowManager {
             }
             guard let saved = hiddenAgentFrames.removeValue(forKey: id) else { continue }
             parkedAgentStrays.remove(id)
+            inFlightAgentStrayMoves[id] = nil
             apps.setFrame(id, pid: facts.pid, to: saved, current: facts.frame) { [weak self] actual in
                 guard let self, let actual, self.records[id]?.stage != .managed else { return }
                 self.records[id]?.facts.frame = actual
@@ -489,7 +508,7 @@ extension WindowManager {
 
     private func isStrayWithoutSpaces(_ window: UInt32, _ facts: ServerFacts, includeDescribing: Bool = false) -> Bool {
         guard isVisibleUnmanagedWindow(facts),
-              !inFlightAgentStrayMoves.contains(window),
+              inFlightAgentStrayMoves[window] == nil,
               !unmovableAgentStrays.contains(window) else { return false }
         if let record = records[window] {
             if record.stage == .managed { return false }
@@ -499,7 +518,9 @@ extension WindowManager {
         if let ad = server.agentDisplay {
             return !isOnAgentDisplayGeometry(facts, on: ad)
         }
-        return !parkedAgentStrays.contains(window) && !isOffPhysicalScreens(facts.frame)
+        if isOffPhysicalScreens(facts.frame) { return false }
+        parkedAgentStrays.remove(window)
+        return true
     }
 
     private func physicalScreenAreas() -> [ScreenArea] {
@@ -535,10 +556,12 @@ extension WindowManager {
         if hiddenAgentFrames[window] == nil, !isOffPhysicalScreens(facts.frame) {
             hiddenAgentFrames[window] = facts.frame
         }
-        inFlightAgentStrayMoves.insert(window)
+        nextAgentStrayMoveGeneration &+= 1
+        let generation = nextAgentStrayMoveGeneration
+        inFlightAgentStrayMoves[window] = generation
         apps.setFrame(window, pid: pid, to: targetFrame, current: facts.frame) { [weak self] actual in
-            guard let self else { return }
-            self.inFlightAgentStrayMoves.remove(window)
+            guard let self, self.inFlightAgentStrayMoves[window] == generation else { return }
+            self.inFlightAgentStrayMoves[window] = nil
             guard self.isRunning, self.records[window]?.stage != .managed else { return }
             let movedOff = actual.map { actual in
                 if let ad = self.server.agentDisplay {
@@ -606,7 +629,7 @@ extension WindowManager {
         if isOnAgentDisplay(window, facts, on: server.agentDisplay) { return false }
         guard usesSpaces else {
             guard !facts.isMinimized, !facts.isAppHidden else { return false }
-            if parkedAgentStrays.contains(window) { return false }
+            if parkedAgentStrays.contains(window), isOffPhysicalScreens(facts.frame) { return false }
             if let placement = lastRender?.placement(of: window) { return placement.isVisible }
             var current = facts
             var visited: Set<UInt32> = [window]

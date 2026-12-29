@@ -590,3 +590,12 @@ func parseConfig(_ text: String, files: [String: String] = [:],
     #expect(result.errors[7].message == "Duplicate bar binding for button4")
     #expect(result.config.bars.count == 1)
 }
+
+
+@Test func legacyConfigReadsAndValidatesAnimationDuration() {
+    #expect(ConfigParser.parse("").config.animationDuration == 0)
+    #expect(ConfigParser.parse("animation_duration 150\n").config.animationDuration == 150)
+    #expect(ConfigParser.parse("animation_duration 1000\n").config.animationDuration == 1000)
+    #expect(ConfigParser.parse("animation_duration 1001\n").errors.count == 1)
+    #expect(ConfigParser.parse("animation_duration -1\n").errors.count == 1)
+}

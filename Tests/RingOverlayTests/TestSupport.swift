@@ -15,7 +15,13 @@ final class FakeWindowServer: OverlayWindowServer {
     var displaysChanged: (() -> Void)?
     /// The level of every window the fake window server knows.
     var levels: [CGWindowID: Int]
+    struct Placement: Equatable {
+        var panel: ObjectIdentifier
+        var origin: CGPoint
+    }
+
     private(set) var orders: [Order] = []
+    private(set) var placements: [Placement] = []
     private(set) var levelQueries = 0
 
     init(
@@ -38,8 +44,13 @@ final class FakeWindowServer: OverlayWindowServer {
         orders.append(Order(panel: ObjectIdentifier(panel), mode: mode, target: window))
     }
 
+    func placeWindow(_ panel: NSWindow, topLeft origin: CGPoint) {
+        placements.append(Placement(panel: ObjectIdentifier(panel), origin: origin))
+    }
+
     func clearOrders() {
         orders.removeAll()
+        placements.removeAll()
     }
 
     func changeDisplays(_ layout: DisplayLayout) {

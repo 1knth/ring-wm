@@ -107,13 +107,15 @@ final class WindowManager {
     var hiddenAgentFrames: [UInt32: CGRect] = [:]
     var parkedAgentStrays: Set<UInt32> = []
     var unmovableAgentStrays: Set<UInt32> = []
-    var inFlightAgentStrayMoves: Set<UInt32> = []
+    var inFlightAgentStrayMoves: [UInt32: UInt64] = [:]
+    var nextAgentStrayMoveGeneration: UInt64 = 0
     var overlayPlaces: [UInt32: OverlayPlace] = [:]
     var overlayCheck: ScheduledWork?
     var overlayChecks = 0
     var drawnStacking: [ConID: [UInt32]] = [:]
     var ledger = FrameLedger()
     var glides: [UInt32: Glide] = [:]
+    var nextGlideGeneration: UInt64 = 0
     var glideLink: ScheduledWork?
     var releasedGlideStarts: [UInt32: CGRect] = [:]
     var reducesMotion: () -> Bool = { false }
@@ -159,6 +161,7 @@ final class WindowManager {
                 clearHideVerification()
                 deferredHidePIDs.removeAll()
                 pendingUserActivation = nil
+                cancelAllGlides()
                 unhideRingHiddenPIDs()
             } else {
                 resumeAfterPermission()
@@ -342,10 +345,7 @@ final class WindowManager {
         for work in trailingReasserts.values { work.cancel() }
         trailingReasserts.removeAll()
         trailingRejected.removeAll()
-        glideLink?.cancel()
-        glideLink = nil
-        for id in glides.keys { ledger.invalidate(id) }
-        glides.removeAll()
+        cancelAllGlides()
         releasedGlideStarts.removeAll()
         agentDisplayNeedsReposition = false
         cancelAgentDisplayTeardown()

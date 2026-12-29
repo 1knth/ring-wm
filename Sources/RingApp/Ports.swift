@@ -242,6 +242,7 @@ struct BorderDrawing: Equatable {
     var colors: [RGBA]
     var radius: CGFloat
     var isOnScreen = true
+    var isGliding = false
 }
 
 struct OverlayWindow: Equatable {
@@ -362,16 +363,28 @@ extension Scheduler {
     }
 }
 
-private final class DisplayLinkDriver: NSObject {
+private final class DisplayLinkProxy: NSObject {
+    weak var owner: DisplayLinkDriver?
+
+    init(owner: DisplayLinkDriver) {
+        self.owner = owner
+    }
+
+    @objc func step(_ link: CADisplayLink) {
+        owner?.step(link)
+    }
+}
+
+private final class DisplayLinkDriver {
     private var link: CADisplayLink?
     private var screenObserver: NSObjectProtocol?
     private var watchdog: Timer?
     private var lastTimestamp: CFTimeInterval?
     private var lastWallTick = CACurrentMediaTime()
     private var activeTick: ((TimeInterval) -> Void)?
+    private var activeToken: UInt64 = 0
 
-    override init() {
-        super.init()
+    init() {
         screenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
             object: nil,
@@ -388,20 +401,25 @@ private final class DisplayLinkDriver: NSObject {
         if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
     }
 
-    func start(_ tick: @escaping (TimeInterval) -> Void) {
+    func start(_ tick: @escaping (TimeInterval) -> Void) -> UInt64 {
+        activeToken &+= 1
         activeTick = tick
         lastTimestamp = nil
         lastWallTick = CACurrentMediaTime()
         if link == nil { rebuildLink() }
         link?.isPaused = false
         if watchdog == nil {
-            watchdog = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
                 self?.checkStalled()
             }
+            RunLoop.main.add(timer, forMode: .common)
+            watchdog = timer
         }
+        return activeToken
     }
 
-    func stop() {
+    func stop(token: UInt64) {
+        guard token == activeToken else { return }
         activeTick = nil
         lastTimestamp = nil
         link?.isPaused = true
@@ -418,7 +436,8 @@ private final class DisplayLinkDriver: NSObject {
     private func rebuildLink() {
         let running = activeTick != nil
         link?.invalidate()
-        link = preferredScreen?.displayLink(target: self, selector: #selector(step(_:)))
+        let proxy = DisplayLinkProxy(owner: self)
+        link = preferredScreen?.displayLink(target: proxy, selector: #selector(DisplayLinkProxy.step(_:)))
         link?.isPaused = !running
         link?.add(to: .main, forMode: .common)
         lastTimestamp = nil
@@ -434,7 +453,7 @@ private final class DisplayLinkDriver: NSObject {
         tick(1.0 / 30)
     }
 
-    @objc private func step(_ link: CADisplayLink) {
+    func step(_ link: CADisplayLink) {
         guard let tick = activeTick else {
             link.isPaused = true
             return
@@ -468,8 +487,8 @@ final class MainScheduler: Scheduler {
     }
 
     func displayLink(_ tick: @escaping (TimeInterval) -> Void) -> ScheduledWork {
-        linkDriver.start(tick)
-        return ScheduledWork { [weak self] in self?.linkDriver.stop() }
+        let token = linkDriver.start(tick)
+        return ScheduledWork { [weak self] in self?.linkDriver.stop(token: token) }
     }
 
     func pump(until done: () -> Bool, timeout: TimeInterval) {

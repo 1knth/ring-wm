@@ -188,25 +188,42 @@ extension WindowManager {
         }
         if usesSpaces { directStages(directions) }
         Trace.mark("stages")
+        func displayFrame(containing rect: CGRect) -> CGRect? {
+            let center = CGPoint(x: rect.midX, y: rect.midY)
+            return orderedScreens.first { $0.frame.contains(center) }?.frame
+        }
+        var onScreenTargets: Set<UInt32> = []
         var startedGlide = false
         for target in targets {
             guard let record = records[target.id], !record.isDragged, !record.facts.isChangingFullscreen,
                   modifierDrag?.window != target.id, let frame = plan.frames[target.id] else { continue }
             let start = glides[target.id]?.frame ?? ledger.settled(target.id) ?? releasedGlideStarts.removeValue(forKey: target.id)
+            let wasOnAgent = activeAgentDisplay.map { isOnAgentDisplay(target.id, server.facts(target.id) ?? record.facts, on: $0) } ?? false
+            let sameScreen = start.flatMap { displayFrame(containing: $0) }.map { $0 == displayFrame(containing: frame) } ?? false
+            let staysOnScreen = target.visible && hostedIndices[target.id] == nil && !wasOnAgent
+                && !plan.parked.contains(target.id) && !previouslyParked.contains(target.id)
+                && !ringHiddenPIDs.contains(record.pid) && !isUnhiding(record.pid, at: scheduler.now)
+                && (target.space == nil || target.space == spaces[target.id])
+            if staysOnScreen { onScreenTargets.insert(target.id) }
             if ledger.want(target.id, frame) {
                 clearTrailingReassert(target.id)
                 Log.debug("window \(target.id) (\(record.appName)) to \(frame)")
-                let staysOnScreen = target.visible && hostedIndices[target.id] == nil
-                    && !plan.parked.contains(target.id) && !previouslyParked.contains(target.id)
-                    && !ringHiddenPIDs.contains(record.pid) && !isUnhiding(record.pid, at: scheduler.now)
-                    && (target.space == nil || target.space == spaces[target.id])
-                if let start, staysOnScreen, canGlide(from: start, to: frame) {
+                if let start, staysOnScreen, sameScreen, canGlide(from: start, to: frame) {
                     enqueueGlide(target.id, from: start, to: frame)
                     startedGlide = true
                 } else {
                     cancelGlide(target.id)
                     write(frame, to: record)
                 }
+            } else if !staysOnScreen, glides[target.id] != nil {
+                cancelGlide(target.id)
+                write(frame, to: record)
+            }
+        }
+        for id in Array(glides.keys) where !onScreenTargets.contains(id) {
+            cancelGlide(id)
+            if let record = records[id], skipParkingPIDs.contains(record.pid) || ringHiddenPIDs.contains(record.pid) {
+                ledger.invalidate(id)
             }
         }
         releasedGlideStarts.removeAll()
@@ -316,7 +333,7 @@ extension WindowManager {
         }
     }
 
-    func write(_ frame: CGRect, to record: WindowRecord, current: CGRect? = nil) {
+    func write(_ frame: CGRect, to record: WindowRecord, current: CGRect? = nil, glideGeneration: UInt64? = nil) {
         let id = record.id
         apps.setFrame(id, pid: record.pid, to: frame, current: current ?? record.facts.frame) { [weak self] actual in
             guard let self else { return }
@@ -329,11 +346,16 @@ extension WindowManager {
                     actual
                 }
                 let isCurrent = self.ledger.requested(id).map { FrameLedger.same($0, frame) } ?? false
-                self.ledger.wrote(id, requested: frame, actual: settled)
-                if isCurrent, self.glides.removeValue(forKey: id) != nil {
+                let staleLanding = glideGeneration != nil && self.glides[id]?.generation != glideGeneration
+                if !staleLanding {
+                    self.ledger.wrote(id, requested: frame, actual: settled)
+                }
+                if let glideGeneration, self.glides[id]?.generation == glideGeneration {
+                    self.glides.removeValue(forKey: id)
                     self.stopGlideLinkIfIdle()
                     self.scheduleCommit()
                 }
+                if staleLanding { return }
                 let activeAgentDisplay = self.usesSpaces ? nil : self.server.agentDisplay
                 let wasOnAgentDisplay = self.records[id].map {
                     self.isOnAgentDisplay(id, $0.facts, on: activeAgentDisplay)
@@ -380,8 +402,11 @@ extension WindowManager {
                     self.scheduleCommit()
                 }
             } else {
-                self.ledger.failed(id, requested: frame)
-                if let glide = self.glides[id], FrameLedger.same(glide.target, frame) {
+                let staleLanding = glideGeneration != nil && self.glides[id]?.generation != glideGeneration
+                if !staleLanding {
+                    self.ledger.failed(id, requested: frame)
+                }
+                if let glideGeneration, self.glides[id]?.generation == glideGeneration {
                     self.cancelGlide(id)
                     self.scheduleCommit()
                 }
@@ -437,6 +462,7 @@ extension WindowManager {
                 let window = borders[index].window
                 if let glide = glides[window] {
                     borders[index].frame = server.facts(window)?.frame ?? glide.frame
+                    borders[index].isGliding = true
                 } else if let actual = ledger.settled(window) {
                     borders[index].frame = actual
                 }
@@ -584,6 +610,18 @@ extension WindowManager {
            relaxMinSize(for: id, observed: frame.size) {
             scheduleCommit()
         }
+        if let glide = glides[id], !glide.matchesSent(frame.origin) {
+            checkHold()
+            if held?.contains(id) == true {
+                clearTrailingReassert(id)
+                cancelGlide(id)
+                ledger.invalidate(id)
+                record.isDragged = true
+                dragged.insert(id)
+                overlays.follow(id, to: frame)
+                return
+            }
+        }
         switch ledger.sighted(id, at: frame) {
         case .expected:
             if ledger.reconcile(id, at: frame) { scheduleCommit() }
@@ -597,7 +635,6 @@ extension WindowManager {
         checkHold()
         if held?.contains(id) == true {
             clearTrailingReassert(id)
-            cancelGlide(id)
             record.isDragged = true
             dragged.insert(id)
             overlays.follow(id, to: frame)
@@ -620,7 +657,8 @@ extension WindowManager {
         var found: Set<UInt32> = []
         for placement in lastRender?.windows ?? [] where placement.isVisible {
             guard let record = records[placement.window], record.stage == .managed else { continue }
-            let frame = record.facts.frame.isEmpty ? placement.frame : record.facts.frame
+            let live = glides[placement.window] != nil ? server.facts(placement.window)?.frame : nil
+            let frame = live ?? (record.facts.frame.isEmpty ? placement.frame : record.facts.frame)
             let reach = frame.insetBy(dx: -Self.grabMargin, dy: -Self.grabMargin)
             if reach.contains(point) { found.insert(placement.window) }
         }
@@ -637,9 +675,14 @@ extension WindowManager {
         if let releasePoint {
             for id in held ?? [] where !dragged.contains(id) {
                 guard let record = records[id], record.stage == .managed,
-                      let live = server.facts(id)?.frame,
-                      ledger.sighted(id, at: live) == .foreign else { continue }
+                      let live = server.facts(id)?.frame else { continue }
+                let movedOffGlide = glides[id].map { !$0.matchesSent(live.origin) } ?? false
+                guard ledger.sighted(id, at: live) == .foreign || movedOffGlide else { continue }
                 clearTrailingReassert(id)
+                if movedOffGlide {
+                    cancelGlide(id)
+                    ledger.invalidate(id)
+                }
                 record.isDragged = true
                 dragged.insert(id)
             }
@@ -772,16 +815,17 @@ extension WindowManager {
             return
         }
         let reference = ledger.settled(record.id) ?? ledger.requested(record.id) ?? frame
+        var resizedTiled = false
         if config.tilingDrag.contains(.titlebar), let point,
            let output = lastRender?.output(at: point), output.con != con.outputCon?.id {
             drop(con, at: point)
         } else if abs(frame.width - reference.width) > 2 || abs(frame.height - reference.height) > 2 {
             treeResizeTiled(con, toWindowFrame: frame)
+            resizedTiled = true
         } else if config.tilingDrag.contains(.titlebar), let point {
             drop(con, at: point)
         }
-        // Whatever came of it, the layout's frame is written again.
-        releasedGlideStarts[record.id] = frame
+        if !resizedTiled { releasedGlideStarts[record.id] = frame }
         ledger.invalidate(record.id)
         scheduleCommit()
     }
@@ -847,7 +891,7 @@ extension WindowManager {
             let requested = ledger.requested(drag.window)
             floatingWindow(con, record, movedTo: requested ?? record.facts.frame, adopt: requested == nil)
         } else {
-            releasedGlideStarts[drag.window] = ledger.requested(drag.window) ?? server.facts(drag.window)?.frame ?? record.facts.frame
+            releasedGlideStarts[drag.window] = server.facts(drag.window)?.frame ?? record.facts.frame
             drop(con, at: point)
             ledger.invalidate(drag.window)
             scheduleCommit()

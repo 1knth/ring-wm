@@ -84,6 +84,11 @@ protocol OverlayWindowServer: AnyObject {
     func windowLevels(_ windows: [CGWindowID]) -> [CGWindowID: Int]
     /// Orders a panel directly above or below another window, showing it if it was hidden.
     func order(_ panel: NSWindow, _ mode: NSWindow.OrderingMode, relativeTo window: CGWindowID)
+    func placeWindow(_ panel: NSWindow, topLeft origin: CGPoint)
+}
+
+extension OverlayWindowServer {
+    func placeWindow(_ panel: NSWindow, topLeft origin: CGPoint) {}
 }
 
 /// Removes a notification observer when released.
@@ -141,6 +146,7 @@ final class LiveWindowServer: OverlayWindowServer {
 
     private typealias MainConnectionFn = @convention(c) () -> Int32
     private typealias WindowLevelFn = @convention(c) (Int32, UInt32, UnsafeMutablePointer<Int32>) -> CGError
+    private typealias MoveWindowFn = @convention(c) (Int32, UInt32, UnsafePointer<CGPoint>) -> CGError
 
     private static let slsMainConnection: MainConnectionFn? = {
         guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "SLSMainConnectionID") else { return nil }
@@ -150,6 +156,11 @@ final class LiveWindowServer: OverlayWindowServer {
     private static let slsGetWindowLevel: WindowLevelFn? = {
         guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "SLSGetWindowLevel") else { return nil }
         return unsafeBitCast(sym, to: WindowLevelFn.self)
+    }()
+
+    private static let slsMoveWindow: MoveWindowFn? = {
+        guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "SLSMoveWindow") else { return nil }
+        return unsafeBitCast(sym, to: MoveWindowFn.self)
     }()
 
     func windowLevels(_ windows: [CGWindowID]) -> [CGWindowID: Int] {
@@ -188,6 +199,15 @@ final class LiveWindowServer: OverlayWindowServer {
     func order(_ panel: NSWindow, _ mode: NSWindow.OrderingMode, relativeTo window: CGWindowID) {
         panel.order(mode, relativeTo: Int(window))
     }
+
+    func placeWindow(_ panel: NSWindow, topLeft origin: CGPoint) {
+        guard let getMain = Self.slsMainConnection, let move = Self.slsMoveWindow,
+              let wid = CGWindowID(exactly: panel.windowNumber), wid != 0 else { return }
+        let cid = getMain()
+        guard cid != 0 else { return }
+        var point = origin
+        _ = move(cid, wid, &point)
+    }
 }
 
 /// One overlay panel, its content view, and the window it is stacked against.
@@ -201,6 +221,7 @@ final class OverlaySlot<Content: NSView> {
     var isShown = false
     /// The frame last given to the panel, in AppKit coordinates.
     var appKitFrame: CGRect?
+    var topLeftOrigin: CGPoint?
 
     init(panel: OverlayPanel, content: Content, target: CGWindowID, stacking: StackingOrder) {
         self.panel = panel
@@ -255,6 +276,8 @@ final class OverlayPanels<Content: NSView> {
         if let slot = spares.popLast() {
             slot.target = target
             slot.stacking = stacking
+            slot.appKitFrame = nil
+            slot.topLeftOrigin = nil
             return slot
         }
         let panel = OverlayPanel()
@@ -289,6 +312,7 @@ final class OverlayPanels<Content: NSView> {
     /// Gives the panel `frame` (top-left global points); returns whether it changed.
     @discardableResult
     func place(_ slot: OverlaySlot<Content>, topLeft frame: CGRect) -> Bool {
+        slot.topLeftOrigin = frame.origin
         let rect = OverlayGeometry.appKitRect(fromTopLeft: frame, primaryHeight: server.displays.primaryHeight)
         guard rect != slot.appKitFrame else { return false }
         if let current = slot.appKitFrame, current.size == rect.size {
@@ -298,6 +322,11 @@ final class OverlayPanels<Content: NSView> {
         }
         slot.appKitFrame = rect
         return true
+    }
+
+    func syncOrigin(_ slot: OverlaySlot<Content>) {
+        guard let origin = slot.topLeftOrigin else { return }
+        server.placeWindow(slot.panel, topLeft: origin)
     }
 
     /// Gives each panel its target's window level and orders it directly above or below the
@@ -315,6 +344,9 @@ final class OverlayPanels<Content: NSView> {
             }
             if slot.panel.level.rawValue != level {
                 slot.panel.level = NSWindow.Level(rawValue: level)
+            }
+            if let origin = slot.topLeftOrigin {
+                server.placeWindow(slot.panel, topLeft: origin)
             }
             server.order(slot.panel, slot.stacking.orderingMode, relativeTo: slot.target)
             if !slot.isShown { fresh.append(slot.panel) }
