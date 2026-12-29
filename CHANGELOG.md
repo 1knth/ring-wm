@@ -4,6 +4,12 @@ All notable changes to `ring` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.6.1] - 2026-12-29
+
+### Changed
+
+- Updated the bundled Ring agent skill (`skills/ring/SKILL.md` and `ring skill install`) to use plain `ring agent @<slot> ...` commands instead of `$M` / `$R` shell variables so coding agent chat histories clearly show launched apps and isolated workspaces.
+
 ## [0.6] - 2026-12-29
 
 ### Added
@@ -103,6 +109,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Initial universal (Apple silicon and Intel) macOS 15+ release of `ring`, an i3-compatible tiling window manager working with System Integrity Protection enabled.
 
+[0.6.1]: https://github.com/1knth/ring-wm/compare/v0.6...v0.6.1
 [0.6]: https://github.com/1knth/ring-wm/compare/v0.5.1...v0.6
 [0.5.1]: https://github.com/1knth/ring-wm/compare/v0.5...v0.5.1
 [0.5]: https://github.com/1knth/ring-wm/compare/v0.4...v0.5
