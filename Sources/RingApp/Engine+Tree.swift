@@ -105,6 +105,8 @@ extension Engine {
                 move = .position(x: x.value, xIsPPT: x.unit == .ppt, y: y.value, yIsPPT: y.unit == .ppt, absolute: absolute)
             }
             try each(targets) { con throws(TreeError) in try tree.moveFloating(con, move) }
+        case .join(let direction):
+            try each(targets) { con throws(TreeError) in try tree.join(con, direction) }
         case .swap(let target):
             let other: Con?
             switch target {

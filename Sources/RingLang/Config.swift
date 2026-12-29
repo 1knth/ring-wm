@@ -456,6 +456,7 @@ public struct Config: Sendable, Equatable {
     /// ring's `tab_bars`.
     public var tabBars = false
     public var accordionPadding: Int = 30
+    public var animationDuration = 0
     /// Every file read, the main one first: what a config watcher should watch.
     public var files: [String] = []
 

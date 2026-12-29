@@ -62,6 +62,7 @@ public final class AXApplication: @unchecked Sendable {
     var owesEnhancedUI = false
     var enhancedUICheckedInBurst = false
     var enhancedUIRetryScheduled = false
+    var enhancedUIRestoreWork: DispatchWorkItem?
     /// An observer that is being registered, kept between attempts.
     var candidateObserver: AXObserver?
     var isRegisteringObserver = false
@@ -265,6 +266,10 @@ public final class AXApplication: @unchecked Sendable {
     /// wins, whichever kind it is.
     public func setPosition(_ origin: CGPoint, of window: CGWindowID, completion: Completion<AXFrameResult>? = nil) {
         enqueue(.position(origin), for: window, completion)
+    }
+
+    public func glide(_ origin: CGPoint, of window: CGWindowID) {
+        enqueue(.glide(origin), for: window, nil)
     }
 
     // MARK: Window actions

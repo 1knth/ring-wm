@@ -8,16 +8,37 @@ public enum TomlConfigParser {
     }
 }
 
+private struct NormalizedChord: Hashable {
+    var modifiers: ModifierSet
+    var trigger: Binding.Trigger
+
+    init(modifiers: ModifierSet, trigger: Binding.Trigger) {
+        self.modifiers = modifiers
+        switch trigger {
+        case .keysym(let name): self.trigger = .keysym(name.lowercased())
+        case .keycode, .button: self.trigger = trigger
+        }
+    }
+}
+
 private struct TomlConfigCompiler {
     let path: String
     let parsed: TomlParseResult
+    let applyDefaults: Bool
+    let modOverride: String?
     var config = Config()
     var errors: [ConfigDiagnostic] = []
     var variables = ConfigVariables()
+    var resolvedMod: String?
+    var inheritDefaultKeys = true
+    var userChordsByMode: [String: Set<NormalizedChord>] = [:]
+    var disabledModes: Set<String> = []
 
-    init(text: String, path: String) {
+    init(text: String, path: String, applyDefaults: Bool = true, modOverride: String? = nil) {
         self.path = path
         self.parsed = TomlParser.parse(text)
+        self.applyDefaults = applyDefaults
+        self.modOverride = modOverride
     }
 
     mutating func compile() -> ConfigParseResult {
@@ -26,7 +47,10 @@ private struct TomlConfigCompiler {
             report(TomlLocation(line: error.line, column: error.column), error.message)
         }
 
-        if let modEntry = parsed.root.entries.first(where: { $0.key == "mod" }) {
+        if let modOverride {
+            variables.set("$mod", modOverride)
+            resolvedMod = modOverride
+        } else if let modEntry = parsed.root.entries.first(where: { $0.key == "mod" }) {
             compileMod(modEntry.value)
         }
 
@@ -38,6 +62,8 @@ private struct TomlConfigCompiler {
                 if let value = expectBool(entry.value, key: entry.key) { config.startAtLogin = value }
             case "focus_follows_mouse":
                 if let value = expectBool(entry.value, key: entry.key) { config.focusFollowsMouse = value }
+            case "inherit_default_keys":
+                if let value = expectBool(entry.value, key: entry.key) { inheritDefaultKeys = value }
             case "workspace_auto_back_and_forth":
                 if let value = expectBool(entry.value, key: entry.key) { config.workspaceAutoBackAndForth = value }
             case "workspace_scope":
@@ -75,6 +101,14 @@ private struct TomlConfigCompiler {
                         config.accordionPadding = value
                     } else {
                         report(entry.value.location, "accordion_padding must be a non-negative integer")
+                    }
+                }
+            case "animation_duration":
+                if let value = expectInt(entry.value, key: entry.key) {
+                    if (0...1000).contains(value) {
+                        config.animationDuration = value
+                    } else {
+                        report(entry.value.location, "animation_duration must be between 0 and 1000 milliseconds")
                     }
                 }
             case "default_orientation":
@@ -136,6 +170,9 @@ private struct TomlConfigCompiler {
             },
             errors: &errors
         )
+        if applyDefaults && inheritDefaultKeys {
+            mergeDefaultBindings()
+        }
         return ConfigParseResult(config: config, errors: errors, warnings: [])
     }
 
@@ -148,7 +185,9 @@ private struct TomlConfigCompiler {
         }
         do {
             _ = try ConfigParser.parseModifiers(names)
-            variables.set("$mod", names.joined(separator: "+"))
+            let joined = names.joined(separator: "+")
+            variables.set("$mod", joined)
+            resolvedMod = joined
         } catch {
             report(value.location, error.message)
         }
@@ -501,11 +540,15 @@ private struct TomlConfigCompiler {
     private mutating func compileModes(_ table: TomlTable) {
         for entry in table.entries {
             let name = entry.key
-            guard let modeTable = expectTable(entry.value, key: "mode.\(name)") else { continue }
             guard name != BindingMode.defaultName else {
                 report(entry.keyLocation, "You cannot use the name \(name) for your mode")
                 continue
             }
+            if case .bool(false, _) = entry.value {
+                disabledModes.insert(name)
+                continue
+            }
+            guard let modeTable = expectTable(entry.value, key: "mode.\(name)") else { continue }
             let modeIndex: Int
             if let existing = config.modes.firstIndex(where: { $0.name == name }) {
                 modeIndex = existing
@@ -518,6 +561,7 @@ private struct TomlConfigCompiler {
     }
 
     private mutating func compileBindings(_ table: TomlTable, modeIndex: Int) {
+        let modeName = config.modes[modeIndex].name
         for entry in table.entries {
             let chord = variables.substitute(entry.key)
             let parsedChord: (modifiers: ModifierSet, trigger: Binding.Trigger)
@@ -525,6 +569,12 @@ private struct TomlConfigCompiler {
                 parsedChord = try ConfigParser.parseChord(chord)
             } catch {
                 report(entry.keyLocation, error.message)
+                continue
+            }
+            userChordsByMode[modeName, default: []].insert(
+                NormalizedChord(modifiers: parsedChord.modifiers, trigger: parsedChord.trigger)
+            )
+            if case .bool(false, _) = entry.value {
                 continue
             }
             guard let commandText = parseCommandValue(entry.value, key: entry.key),
@@ -541,6 +591,33 @@ private struct TomlConfigCompiler {
                     location: sourceLocation(entry.keyLocation)
                 )
             )
+        }
+    }
+
+    private mutating func mergeDefaultBindings() {
+        var defaultCompiler = TomlConfigCompiler(
+            text: defaultTomlConfig,
+            path: path,
+            applyDefaults: false,
+            modOverride: resolvedMod
+        )
+        let defaults = defaultCompiler.compile().config
+        for defaultMode in defaults.modes {
+            if disabledModes.contains(defaultMode.name) { continue }
+            let modeIndex: Int
+            if let existing = config.modes.firstIndex(where: { $0.name == defaultMode.name }) {
+                modeIndex = existing
+            } else {
+                config.modes.append(BindingMode(name: defaultMode.name))
+                modeIndex = config.modes.count - 1
+            }
+            let overridden = userChordsByMode[defaultMode.name] ?? []
+            for binding in defaultMode.bindings {
+                let chord = NormalizedChord(modifiers: binding.modifiers, trigger: binding.trigger)
+                if !overridden.contains(chord) {
+                    config.modes[modeIndex].bindings.append(binding)
+                }
+            }
         }
     }
 

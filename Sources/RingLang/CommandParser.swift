@@ -60,7 +60,7 @@ struct CommandReader {
         "move", "exec", "exit", "restart", "reload", "shmlog", "debuglog", "border", "layout", "append_layout",
         "workspace", "focus", "kill", "open", "fullscreen", "sticky", "split", "floating", "mark", "unmark",
         "resize", "rename", "reserve", "nop", "scratchpad", "swap", "title_format", "title_window_icon", "mode", "bar",
-        "gaps", "agent",
+        "gaps", "agent", "join",
     ]
     static let initial: [Token] = [.end, .literal("[")] + Token.literals(commandKeywords)
 
@@ -74,6 +74,7 @@ struct CommandReader {
     private static let pxOrPptOrEndTokens: [Token] = Token.literals("px", "ppt") + [.end]
     private static let toggleTokens: [Token] = Token.literals("enable", "disable", "toggle")
     private static let splitTokens: [Token] = Token.literals("horizontal", "vertical", "toggle", "v", "h", "t")
+    private static let directionTokens: [Token] = Token.literals("left", "right", "up", "down")
     private static let killTokens: [Token] = Token.literals("window", "client") + [.end]
     private static let borderTokens: [Token] = Token.literals("normal", "pixel", "toggle", "none", "1pixel")
     private static let layoutTokens: [Token] = Token.literals("default", "stacked", "stacking", "tabbed", "accordion", "splitv", "splith", "toggle")
@@ -214,6 +215,7 @@ struct CommandReader {
             _ = try self.keyword(Self.showTokens)
             return .scratchpadShow
         case "swap": return try swap()
+        case "join": return .join(direction(try self.keyword(Self.directionTokens) ?? ""))
         case "title_format": return .titleFormat(try string())
         case "title_window_icon": return try titleWindowIcon()
         case "mode": return .mode(try string())

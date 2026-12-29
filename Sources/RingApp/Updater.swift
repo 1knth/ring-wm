@@ -722,7 +722,11 @@ final class Updater {
 
     private static func unregisterFromLaunchServices(_ appURL: URL) {
         guard FileManager.default.isExecutableFile(atPath: lsregisterPath) else { return }
-        _ = runProcess(lsregisterPath, ["-u", appURL.path])
+        let resolved = appURL.resolvingSymlinksInPath().path
+        _ = runProcess(lsregisterPath, ["-u", resolved])
+        if resolved != appURL.path {
+            _ = runProcess(lsregisterPath, ["-u", appURL.path])
+        }
     }
 
     static func swapAndRelaunchArguments(
@@ -785,8 +789,9 @@ final class Updater {
             cleanup
             "$open_bin" -n "$target"
             """
-        let backup = tempDir.appendingPathComponent("ring-backup")
-        return ["-c", script, "ring-updater", String(oldPID), targetApp.path, stagedApp.path, backup.path, tempDir.path]
+        let resolvedTempDir = tempDir.resolvingSymlinksInPath()
+        let backup = resolvedTempDir.appendingPathComponent("ring-backup")
+        return ["-c", script, "ring-updater", String(oldPID), targetApp.resolvingSymlinksInPath().path, stagedApp.resolvingSymlinksInPath().path, backup.path, resolvedTempDir.path]
     }
 
     static func fetchLatestRelease(
@@ -1003,8 +1008,11 @@ final class Updater {
             Log.error("hdiutil attach failed: \(attach.output)")
             throw UpdateError.extractionFailed("The update could not be unpacked. Your current version is unchanged.")
         }
-        defer { _ = runProcess("/usr/bin/hdiutil", ["detach", mountDir.path, "-force"]) }
         let sourceApp = mountDir.appendingPathComponent("ring.app")
+        defer {
+            unregisterFromLaunchServices(sourceApp)
+            _ = runProcess("/usr/bin/hdiutil", ["detach", mountDir.path, "-force"])
+        }
         guard FileManager.default.fileExists(atPath: sourceApp.path) else {
             Log.error("DMG does not contain ring.app")
             throw UpdateError.invalidBundle("The update could not be verified. Your current version is unchanged.")
@@ -1025,6 +1033,7 @@ final class Updater {
             throw UpdateError.extractionFailed("The update could not be unpacked. Your current version is unchanged.")
         }
         let sourceApp = unpackDir.appendingPathComponent("ring.app")
+        defer { unregisterFromLaunchServices(sourceApp) }
         guard FileManager.default.fileExists(atPath: sourceApp.path) else {
             Log.error("archive does not contain ring.app")
             throw UpdateError.invalidBundle("The update could not be verified. Your current version is unchanged.")

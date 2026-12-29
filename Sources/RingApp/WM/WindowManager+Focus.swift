@@ -47,7 +47,7 @@ extension WindowManager {
             for sibling in siblings {
                 guard let siblingRecord = records[sibling] else { continue }
                 server.focus(sibling, pid: siblingRecord.pid, raise: true, previous: nil)
-                apps.raise(sibling, pid: siblingRecord.pid)
+                apps.raise(sibling, pid: siblingRecord.pid) { [weak self] in self?.overlays.restack(sibling) }
                 overlays.restack(sibling)
             }
         }
@@ -62,7 +62,7 @@ extension WindowManager {
                 raiseSiblings(pendingSiblings)
             }
             server.focus(window, pid: record.pid, raise: true, previous: nil)
-            apps.raise(window, pid: record.pid)
+            apps.raise(window, pid: record.pid) { [weak self] in self?.overlays.restack(window) }
             overlays.restack(window)
             raisedAbove = (window, overlapSiblings, overlapPeers)
         }
@@ -109,7 +109,7 @@ extension WindowManager {
         server.focus(wanted, pid: record.pid, raise: raise, previous: previous)
         // Where a window cannot be made key by itself, raising it within its app is what makes it the key one.
         if raise || !server.capabilities.focus {
-            apps.raise(wanted, pid: record.pid)
+            apps.raise(wanted, pid: record.pid) { [weak self] in self?.overlays.restack(wanted) }
             overlays.restack(wanted)
             if raise, !overlapPeers.isEmpty { raisedAbove = (wanted, overlapSiblings, overlapPeers) }
         }
@@ -327,6 +327,13 @@ extension WindowManager {
             }
         }
 
+        let front = server.frontPID()
+        if focus == .unmanaged, let grace = unhidingPIDs[front], scheduler.now < grace.deadline,
+           records.values.contains(where: { $0.pid == front && $0.stage == .managed }) {
+            recheckFocus(after: FocusPolicy.grace)
+            return
+        }
+
         if case .hidden(let window) = focus, window == keyWhenHidden {
             // Still the window ring hid, not an activation. The request made for its successor gets its time,
             // then focus is put where the tree wants it.
@@ -376,10 +383,20 @@ extension WindowManager {
 
         // A click after the focused window went away is the user choosing, not macOS picking a successor.
         let wentAway = focusedWindowWentAway && !input.mousePressed(since: focusedWindowWentAwayAt)
+        let activatedUnhide: Bool
+        if let pending = pendingUserActivation {
+            if scheduler.now >= pending.deadline || (front != 0 && front != pending.pid) {
+                pendingUserActivation = nil
+                activatedUnhide = false
+            } else {
+                activatedUnhide = pending.pid == front
+            }
+        } else {
+            activatedUnhide = false
+        }
         let situation = FocusSituation(observed: focus, wanted: wanted,
-                                       // The desktop is asked for as "no window"; 0 is no window's number.
                                        pending: pendingFocus.map { $0.window ?? 0 }, pendingAge: pendingAge,
-                                       previousFocusGone: wentAway, userActed: input.userActedRecently,
+                                       previousFocusGone: wentAway, userActed: input.userActedRecently || activatedUnhide,
                                        policy: activationPolicy)
         switch FocusPolicy.decide(situation) {
         case .nothing:
@@ -430,18 +447,18 @@ extension WindowManager {
         pendingFocus = nil
         focusedWindowWentAway = false
         reassertions = 0
+        pendingUserActivation = nil
         if !deferredHidePIDs.isEmpty {
             deferredHidePIDs.removeAll()
             scheduleCommit()
         }
     }
 
-    /// Puts focus back where the tree wants it. If macOS does not come round after a few tries (an app that
-    /// does not answer, a system dialog holding the keyboard), it is left as it is until the tree's focus changes.
     private func reassert() {
         guard reassertions < 3 else {
             pendingFocus = nil
             focusedWindowWentAway = false
+            pendingUserActivation = nil
             if !deferredHidePIDs.isEmpty {
                 deferredHidePIDs.removeAll()
                 scheduleCommit()

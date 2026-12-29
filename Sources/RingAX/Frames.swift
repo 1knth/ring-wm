@@ -42,6 +42,10 @@ extension AXApplication {
             scheduleHousekeepingIfPending()
             return
         }
+        enhancedUIRestoreWork?.cancel()
+        enhancedUIRestoreWork = nil
+        let isGlide: Bool
+        if case .glide = entry.target { isGlide = true } else { isGlide = false }
         let result = attempt(requestedAt: entry.requestedAt) { try write(entry.target, to: window) }
         if let completion = entry.completion {
             deliver { completion(result) }
@@ -53,6 +57,9 @@ extension AXApplication {
         }
         if more {
             queue.async { [self] in drainOne() }
+        } else if isGlide, lock.withLock({ phase == .running }) {
+            scheduleDeferredEnhancedUIRestore()
+            scheduleHousekeepingIfPending()
         } else {
             enhancedUICheckedInBurst = false
             restoreEnhancedUI()
@@ -83,6 +90,10 @@ extension AXApplication {
                 try calls.set(element, kAXPositionAttribute, AXCalls.value(origin))
                 let actual = try readFrame(element)
                 return AXFrameResult(windowID: window, requested: CGRect(origin: origin, size: actual.size), actual: actual)
+            case .glide(let origin):
+                try calls.set(element, kAXPositionAttribute, AXCalls.value(origin))
+                let unread = CGRect(origin: origin, size: .zero)
+                return AXFrameResult(windowID: window, requested: unread, actual: unread)
             }
         }
     }
@@ -158,9 +169,22 @@ extension AXApplication {
         lock.withLock { counters.enhancedUISuspensions += 1 }
     }
 
-    /// Turns Enhanced User Interface back on once no write is waiting, or, after `stop`, at once. Tried again a
-    /// few times when the app does not answer, so a busy app is not left without it.
+    private func scheduleDeferredEnhancedUIRestore() {
+        enhancedUIRestoreWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.enhancedUIRestoreWork = nil
+            guard self.lock.withLock({ self.phase == .running && self.writes.isEmpty }) else { return }
+            self.enhancedUICheckedInBurst = false
+            self.restoreEnhancedUI()
+        }
+        enhancedUIRestoreWork = work
+        queue.asyncAfter(deadline: .now() + 0.25, execute: work)
+    }
+
     func restoreEnhancedUI(evenIfStopped: Bool = false, retriesLeft: Int = 5) {
+        enhancedUIRestoreWork?.cancel()
+        enhancedUIRestoreWork = nil
         guard owesEnhancedUI else { return }
         let due = lock.withLock { evenIfStopped ? phase != .terminated : phase == .running && writes.isEmpty }
         guard due else { return }

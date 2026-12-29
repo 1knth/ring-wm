@@ -1,4 +1,6 @@
+import AppKit
 import CoreGraphics
+import QuartzCore
 import RingLang
 import RingPolicy
 import Foundation
@@ -22,6 +24,7 @@ enum ServerEvent: Equatable {
     /// A window came up on a Space: opened, shown again, or moved there.
     case windowAppeared(UInt32, pid: Int32)
     case frameChanged(UInt32)
+    case windowReordered(UInt32)
     /// A display shows another Space, or a Space was added or removed.
     case spacesChanged
     case frontAppChanged
@@ -190,7 +193,8 @@ protocol Accessibility: AnyObject {
     func setFrame(_ window: UInt32, pid: Int32, to frame: CGRect, completion: @escaping (CGRect?) -> Void)
     func setFrame(_ window: UInt32, pid: Int32, to frame: CGRect, current: CGRect?,
                   completion: @escaping (CGRect?) -> Void)
-    func raise(_ window: UInt32, pid: Int32)
+    func glide(_ window: UInt32, pid: Int32, to origin: CGPoint)
+    func raise(_ window: UInt32, pid: Int32, completion: (() -> Void)?)
     /// Presses the window's close button. False when it has none.
     func close(_ window: UInt32, pid: Int32, completion: @escaping (Bool) -> Void)
     func setMinimized(_ window: UInt32, pid: Int32, _ minimized: Bool)
@@ -219,6 +223,10 @@ extension Accessibility {
                   completion: @escaping (CGRect?) -> Void) {
         setFrame(window, pid: pid, to: frame, completion: completion)
     }
+
+    func raise(_ window: UInt32, pid: Int32) {
+        raise(window, pid: pid, completion: nil)
+    }
 }
 
 // MARK: Overlays
@@ -234,6 +242,7 @@ struct BorderDrawing: Equatable {
     var colors: [RGBA]
     var radius: CGFloat
     var isOnScreen = true
+    var isGliding = false
 }
 
 struct OverlayWindow: Equatable {
@@ -311,7 +320,19 @@ protocol Input: AnyObject {
 /// A piece of delayed work that can be called off.
 final class ScheduledWork {
     private(set) var isCancelled = false
-    func cancel() { isCancelled = true }
+    private var onCancel: (() -> Void)?
+
+    init(onCancel: (() -> Void)? = nil) {
+        self.onCancel = onCancel
+    }
+
+    func cancel() {
+        guard !isCancelled else { return }
+        isCancelled = true
+        let action = onCancel
+        onCancel = nil
+        action?()
+    }
 }
 
 /// The main run loop as the window manager uses it. The tests drive a virtual one.
@@ -321,10 +342,136 @@ protocol Scheduler: AnyObject {
     /// Runs `work` on the next turn of the main loop.
     func soon(_ work: @escaping () -> Void)
     @discardableResult func after(_ delay: TimeInterval, _ work: @escaping () -> Void) -> ScheduledWork
+    func displayLink(_ tick: @escaping (TimeInterval) -> Void) -> ScheduledWork
     func pump(until done: () -> Bool, timeout: TimeInterval)
 }
 
+extension Scheduler {
+    func displayLink(_ tick: @escaping (TimeInterval) -> Void) -> ScheduledWork {
+        var current: ScheduledWork?
+        let handle = ScheduledWork { current?.cancel() }
+        let interval: TimeInterval = 1.0 / 60
+        func scheduleNext() {
+            current = after(interval) {
+                guard !handle.isCancelled else { return }
+                tick(interval)
+                if !handle.isCancelled { scheduleNext() }
+            }
+        }
+        scheduleNext()
+        return handle
+    }
+}
+
+private final class DisplayLinkProxy: NSObject {
+    weak var owner: DisplayLinkDriver?
+
+    init(owner: DisplayLinkDriver) {
+        self.owner = owner
+    }
+
+    @objc func step(_ link: CADisplayLink) {
+        owner?.step(link)
+    }
+}
+
+private final class DisplayLinkDriver {
+    private var link: CADisplayLink?
+    private var screenObserver: NSObjectProtocol?
+    private var watchdog: Timer?
+    private var lastTimestamp: CFTimeInterval?
+    private var lastWallTick = CACurrentMediaTime()
+    private var activeTick: ((TimeInterval) -> Void)?
+    private var activeToken: UInt64 = 0
+
+    init() {
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.rebuildLink()
+        }
+        rebuildLink()
+    }
+
+    deinit {
+        link?.invalidate()
+        watchdog?.invalidate()
+        if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
+    }
+
+    func start(_ tick: @escaping (TimeInterval) -> Void) -> UInt64 {
+        activeToken &+= 1
+        activeTick = tick
+        lastTimestamp = nil
+        lastWallTick = CACurrentMediaTime()
+        if link == nil { rebuildLink() }
+        link?.isPaused = false
+        if watchdog == nil {
+            let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+                self?.checkStalled()
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            watchdog = timer
+        }
+        return activeToken
+    }
+
+    func stop(token: UInt64) {
+        guard token == activeToken else { return }
+        activeTick = nil
+        lastTimestamp = nil
+        link?.isPaused = true
+        watchdog?.invalidate()
+        watchdog = nil
+    }
+
+    private var preferredScreen: NSScreen? {
+        NSScreen.screens.max(by: { $0.maximumFramesPerSecond < $1.maximumFramesPerSecond })
+            ?? NSScreen.main
+            ?? NSScreen.screens.first
+    }
+
+    private func rebuildLink() {
+        let running = activeTick != nil
+        link?.invalidate()
+        let proxy = DisplayLinkProxy(owner: self)
+        link = preferredScreen?.displayLink(target: proxy, selector: #selector(DisplayLinkProxy.step(_:)))
+        link?.isPaused = !running
+        link?.add(to: .main, forMode: .common)
+        lastTimestamp = nil
+        lastWallTick = CACurrentMediaTime()
+    }
+
+    private func checkStalled() {
+        guard let tick = activeTick else { return }
+        let now = CACurrentMediaTime()
+        guard now - lastWallTick > 0.15 else { return }
+        lastWallTick = now
+        rebuildLink()
+        tick(1.0 / 30)
+    }
+
+    func step(_ link: CADisplayLink) {
+        guard let tick = activeTick else {
+            link.isPaused = true
+            return
+        }
+        lastWallTick = CACurrentMediaTime()
+        let dt: TimeInterval
+        if let previous = lastTimestamp {
+            dt = min(max(link.timestamp - previous, 0), 1.0 / 30)
+        } else {
+            dt = min(max(link.duration, 1.0 / 240), 1.0 / 30)
+        }
+        lastTimestamp = max(lastTimestamp ?? link.timestamp, link.timestamp)
+        tick(dt)
+    }
+}
+
 final class MainScheduler: Scheduler {
+    private lazy var linkDriver = DisplayLinkDriver()
     var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
     func soon(_ work: @escaping () -> Void) {
@@ -337,6 +484,11 @@ final class MainScheduler: Scheduler {
             if !scheduled.isCancelled { work() }
         }
         return scheduled
+    }
+
+    func displayLink(_ tick: @escaping (TimeInterval) -> Void) -> ScheduledWork {
+        let token = linkDriver.start(tick)
+        return ScheduledWork { [weak self] in self?.linkDriver.stop(token: token) }
     }
 
     func pump(until done: () -> Bool, timeout: TimeInterval) {

@@ -227,6 +227,7 @@ private func alpha(in bitmap: NSBitmapImageRep, at point: NSPoint) -> CGFloat {
     ])
     #expect(runningAppearance.items.filter { !$0.isSeparatorItem }.map(\.title) == [
         "Borders (Experimental)…",
+        "Window Animations (Experimental)",
         "Menu Bar",
         "Open Config",
         "Reload Config",
@@ -271,6 +272,7 @@ private func alpha(in bitmap: NSBitmapImageRep, at point: NSPoint) -> CGFloat {
     let stoppingAppearance = try #require(menu.items.first { $0.title == "Appearance" }?.submenu)
     #expect(stoppingAppearance.items.filter { !$0.isSeparatorItem }.map(\.title) == [
         "Borders (Experimental)…",
+        "Window Animations (Experimental)",
         "Menu Bar",
         "Open Config",
     ])
@@ -300,6 +302,7 @@ private func alpha(in bitmap: NSBitmapImageRep, at point: NSPoint) -> CGFloat {
     let stoppedAppearance = try #require(menu.items.first { $0.title == "Appearance" }?.submenu)
     #expect(stoppedAppearance.items.filter { !$0.isSeparatorItem }.map(\.title) == [
         "Borders (Experimental)…",
+        "Window Animations (Experimental)",
         "Menu Bar",
         "Open Config",
     ])
@@ -630,4 +633,49 @@ private func alpha(in bitmap: NSBitmapImageRep, at point: NSPoint) -> CGFloat {
 
     let focusedActive = StatusItem.presentation(for: state, viewMode: .activeWorkspace)
     #expect(focusedActive.attributedTitle.string == "agent-alpha")
+}
+
+
+@MainActor
+@Test func appearanceMenuExposesExperimentalWindowAnimationsToggle() throws {
+    let suite = "ring.tests.status-animations.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+
+    var state = StatusSnapshot(runState: .running, version: "0.5.1", animationsEnabled: false)
+    var toggled = 0
+    let statusItem = StatusItem(
+        snapshot: { state },
+        run: { _ in },
+        openBorders: { _ in },
+        toggleAnimations: {
+            toggled += 1
+            state.animationsEnabled.toggle()
+        },
+        toggleRunning: {},
+        quit: {},
+        defaults: defaults,
+        attachToStatusBar: false
+    )
+
+    let menu = NSMenu()
+    statusItem.menuNeedsUpdate(menu)
+    let appearance = try #require(menu.items.first { $0.title == "Appearance" }?.submenu)
+    let item = try #require(appearance.items.first { $0.title == "Window Animations (Experimental)" })
+    #expect(item.state == .off)
+
+    _ = item.target?.perform(item.action, with: item)
+    #expect(toggled == 1)
+    #expect(state.animationsEnabled)
+
+    statusItem.menuNeedsUpdate(menu)
+    let refreshedAppearance = try #require(menu.items.first { $0.title == "Appearance" }?.submenu)
+    let refreshedItem = try #require(refreshedAppearance.items.first { $0.title == "Window Animations (Experimental)" })
+    #expect(refreshedItem.state == .on)
+
+    state.runState = .stopped
+    statusItem.menuNeedsUpdate(menu)
+    let stoppedAppearance = try #require(menu.items.first { $0.title == "Appearance" }?.submenu)
+    let stoppedItem = try #require(stoppedAppearance.items.first { $0.title == "Window Animations (Experimental)" })
+    #expect(stoppedItem.state == .on)
 }

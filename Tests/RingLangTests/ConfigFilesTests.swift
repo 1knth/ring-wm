@@ -255,7 +255,7 @@ import Testing
     #expect(config.defaultFloatingBorder == BorderSetting(style: .none, width: 0))
     #expect(!config.focusFollowsMouse)
     #expect(config.workspaceScope == .output)
-    #expect(config.modes.map(\.name) == ["default", "resize", "monitor"])
+    #expect(config.modes.map(\.name) == ["default", "resize", "monitor", "service"])
     #expect(config.mode(named: "resize")?.bindings.count == 11)
     #expect(config.mode(named: "monitor")?.bindings.count == 29)
     #expect(config.treeSettings.bindingWorkspaceNames == (1...10).map(String.init))

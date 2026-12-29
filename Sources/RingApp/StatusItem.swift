@@ -35,6 +35,7 @@ struct StatusSnapshot: Equatable {
     var needsAccessibility = false
     var version = ""
     var updateState: UpdateState = .idle
+    var animationsEnabled = false
 }
 
 final class StatusItem: NSObject, NSMenuDelegate {
@@ -67,6 +68,7 @@ final class StatusItem: NSObject, NSMenuDelegate {
     private let snapshot: () -> StatusSnapshot
     private let run: (String) -> Void
     private let openBorders: (NSStatusBarButton?) -> Void
+    private let toggleAnimations: () -> Void
     private let toggleRunning: () -> Void
     private let grantAccess: () -> Void
     private let showShortcuts: () -> Void
@@ -81,6 +83,7 @@ final class StatusItem: NSObject, NSMenuDelegate {
         snapshot: @escaping () -> StatusSnapshot,
         run: @escaping (String) -> Void,
         openBorders: @escaping (NSStatusBarButton?) -> Void,
+        toggleAnimations: @escaping () -> Void = {},
         toggleRunning: @escaping () -> Void,
         grantAccess: @escaping () -> Void = {},
         showShortcuts: @escaping () -> Void = {},
@@ -92,6 +95,7 @@ final class StatusItem: NSObject, NSMenuDelegate {
         self.snapshot = snapshot
         self.run = run
         self.openBorders = openBorders
+        self.toggleAnimations = toggleAnimations
         self.toggleRunning = toggleRunning
         self.grantAccess = grantAccess
         self.showShortcuts = showShortcuts
@@ -297,7 +301,7 @@ final class StatusItem: NSObject, NSMenuDelegate {
             menu.addItem(state.runState == .stopped ? action("Start ring", #selector(toggleRing)) : note("Stopping ring…"))
             menu.addItem(.separator())
             menu.addItem(action("Keyboard Shortcuts…", #selector(openShortcuts)))
-            menu.addItem(appearanceMenu(isRunning: false))
+            menu.addItem(appearanceMenu(isRunning: false, animationsEnabled: state.animationsEnabled))
             menu.addItem(miscMenu(for: state))
             if let updateItem = activeUpdateMenuItem(for: state.updateState) {
                 menu.addItem(updateItem)
@@ -365,7 +369,7 @@ final class StatusItem: NSObject, NSMenuDelegate {
         menu.addItem(.separator())
 
         menu.addItem(action("Keyboard Shortcuts…", #selector(openShortcuts)))
-        menu.addItem(appearanceMenu(isRunning: true))
+        menu.addItem(appearanceMenu(isRunning: true, animationsEnabled: state.animationsEnabled))
         menu.addItem(miscMenu(for: state))
         if let updateItem = activeUpdateMenuItem(for: state.updateState) {
             menu.addItem(updateItem)
@@ -376,9 +380,12 @@ final class StatusItem: NSObject, NSMenuDelegate {
         menu.addItem(action("Quit ring", #selector(quitRing)))
     }
 
-    private func appearanceMenu(isRunning: Bool) -> NSMenuItem {
+    private func appearanceMenu(isRunning: Bool, animationsEnabled: Bool) -> NSMenuItem {
         let menu = NSMenu()
         menu.addItem(action("Borders (Experimental)…", #selector(customizeBorders)))
+        let animations = action("Window Animations (Experimental)", #selector(toggleWindowAnimations))
+        animations.state = animationsEnabled ? .on : .off
+        menu.addItem(animations)
         menu.addItem(viewModeMenu())
         menu.addItem(.separator())
         menu.addItem(action("Open Config", #selector(openConfig)))
@@ -505,6 +512,10 @@ final class StatusItem: NSObject, NSMenuDelegate {
 
     @objc private func customizeBorders() {
         openBorders(item?.button)
+    }
+
+    @objc private func toggleWindowAnimations() {
+        toggleAnimations()
     }
 
     @objc private func selectViewMode(_ sender: NSMenuItem) {

@@ -44,6 +44,7 @@ Common commands:
 $M 'workspace 3'
 $M 'focus left'
 $M 'move right'
+$M 'join left'
 $M 'layout tabbed'
 $M 'layout accordion'
 $M 'layout toggle accordion tabbed'
@@ -85,6 +86,8 @@ Key `ring.toml` options and sections:
 - `start_at_login = true`: launch Ring automatically at macOS login
 - `workspace_scope = "output"` (`"output"` for per-monitor workspaces, `"global"` for shared i3-style workspaces)
 - `accordion_padding = 30`: peeking strip width in points for `layout accordion` (`0` disables peeking)
+- `animation_duration = 0`: experimental smooth glide duration in ms (`0`–`1000`; `0` jumps; also toggleable via **Appearance ▸ Window Animations (Experimental)**)
+- `inherit_default_keys = true`: union Ring's built-in `[keys]` and `[mode.*]` defaults into `ring.toml` (override any key, unbind a key with `= false`, or disable a default mode with `mode.<name> = false`)
 - `hide_method = "auto"` (`auto` uses `space` on macOS 15–27.2 and falls back to `corner` + app hiding on macOS 27.3+; `stage`, `space`, and `corner` can also be set explicitly)
 - `[gaps]`: `inner`, `outer`, `top`, `right`, `bottom`, `left`
 - `[borders]`: experimental, off by default (`style = "none"`, `floating_style = "none"`; enable with `style = "pixel"` and `width = 2`)
@@ -92,7 +95,7 @@ Key `ring.toml` options and sections:
 - `[workspace_output]`: pin workspaces to displays (e.g. `"1" = "primary"`)
 - `[[rule]]`: match windows by `app_id`, `class`, `title`, `window_role`, or `window_type` to set `floating`, `workspace`, `output`, `border`, or `command`
 - `[keys]`: default mode keybindings (e.g. `"$mod+h" = "focus left"`)
-- `[mode.<name>]`: modal bindings (e.g. `[mode.resize]`, `[mode.monitor]`)
+- `[mode.<name>]`: modal bindings (e.g. `[mode.resize]`, `[mode.monitor]`, `[mode.service]` on `$mod+Shift+semicolon` with `join`)
 
 ## Hidden `agent` workspace (computer use)
 
@@ -157,6 +160,6 @@ $M 'agent all done'
 - **No hover:** `agent move` exists, but apps ignore synthetic hover (no tooltips or hover menus); click instead.
 - **No input to unapproved user apps:** Ring refuses input to any app not started via `agent launch`, unless the target window was explicitly borrowed with `[id=<w>] agent [@<slot>] borrow`.
 - **Hidden browser painting:** with "Displays have separate Spaces" enabled (macOS default), Ring's off-screen virtual display keeps hidden agent and borrowed browsers repainting at 60 FPS off-screen. Only if separate Spaces are disabled and Ring falls back to hidden Spaces or corner parking may a browser pause painting while hidden.
-- **macOS 27.3+:** Ring still hosts hidden agent and borrowed windows on the off-screen virtual display when separate Spaces are enabled (falling back to corner parking if disabled), and separate menu or popup windows can appear on screen.
+- **macOS 27.3+:** Ring hosts hidden agent, borrowed, and stray unmanaged agent popup windows on the off-screen virtual display when separate Spaces are enabled (falling back to corner parking if disabled), verifies app hiding with corner-park fallback, and validates `agent launch` app bundle targets.
 - **`"success": true` only means the event was sent**, not that the UI responded. Wait briefly and verify every important step with a screenshot or app state check (e.g. `agent windows` title or CDP).
 - **Report synthetic input honestly:** describe actions as synthetic input sent to a hidden window (never as physical user input), and state any behavior that hidden-window automation could not verify.

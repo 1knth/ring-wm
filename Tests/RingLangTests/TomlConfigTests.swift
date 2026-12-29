@@ -158,11 +158,12 @@ import Testing
         TreeSettings.WorkspaceAssignment(workspace: "2", outputs: ["DELL C2422HE", "primary"]),
     ])
 
-    #expect(config.bindings.count == 2)
     #expect(config.bindings[0].keyDescription == "Mod4+h")
     #expect(config.bindings[0].commands.description == "focus left")
     #expect(config.bindings[1].keyDescription == "Mod1+Shift+1")
     #expect(config.bindings[1].commands.description == "move container to workspace number 1; workspace number 1")
+    #expect(config.bindings.contains { $0.keyDescription == "Mod4+Shift+semicolon" && $0.commands.description == "mode service" })
+    #expect(config.mode(named: "service") != nil)
 
     let launch = try #require(config.mode(named: "launch"))
     #expect(launch.bindings.count == 2)
@@ -278,7 +279,7 @@ import Testing
     let result = TomlConfigParser.parse(source, path: "/tmp/direct.toml")
     #expect(result.errors.isEmpty)
     #expect(result.config.exec.map(\.command) == ["echo \"hello\\nworld\"", #"literal \path\ stays raw"#])
-    #expect(result.config.bindings.map(\.keyDescription) == ["Mod1+h", "Return"])
+    #expect(Array(result.config.bindings.prefix(2)).map(\.keyDescription) == ["Mod1+h", "Return"])
 }
 
 @Test func tomlConfigNormalizesWhitespaceAndMultiWordModValues() {
@@ -292,7 +293,7 @@ import Testing
     let paddedResult = TomlConfigParser.parse(padded, path: "/tmp/padded.toml")
     #expect(paddedResult.errors.isEmpty)
     #expect(paddedResult.config.floatingModifier == .option)
-    #expect(paddedResult.config.bindings.map(\.keyDescription) == ["Mod1+h"])
+    #expect(paddedResult.config.bindings.first?.keyDescription == "Mod1+h")
 
     let multi = """
     mod = "Alt Ctrl"
@@ -302,7 +303,8 @@ import Testing
     """
     let multiResult = TomlConfigParser.parse(multi, path: "/tmp/multi.toml")
     #expect(multiResult.errors.isEmpty)
-    #expect(multiResult.config.bindings.map(\.keyDescription) == ["Mod1+Control+h"])
+    #expect(multiResult.config.bindings.first?.keyDescription == "Mod1+Control+h")
+    #expect(multiResult.config.bindings.contains { $0.keyDescription == "Mod1+Control+Shift+semicolon" })
 }
 
 @Test func tomlParserHandlesTrailingBackslashUnicodeAndArrayRecoveryEdgeCases() {
@@ -371,4 +373,70 @@ import Testing
     #expect(wrongType.errors.count == 1)
     #expect(wrongType.errors[0].message.contains("integer"))
     #expect(wrongType.config.accordionPadding == 30)
+}
+
+@Test func tomlConfigReadsTheAnimationDuration() {
+    #expect(TomlConfigParser.parse("").config.animationDuration == 0)
+    #expect(TomlConfigParser.parse("animation_duration = 150").config.animationDuration == 150)
+    #expect(TomlConfigParser.parse("animation_duration = 1000").config.animationDuration == 1000)
+    #expect(TomlConfigParser.parse("animation_duration = 1001").errors.count == 1)
+    #expect(TomlConfigParser.parse("animation_duration = -1").errors.count == 1)
+    #expect(TomlConfigParser.parse("animation_duration = \"150\"").errors.count == 1)
+}
+
+
+@Test func defaultTomlConfigIncludesServiceModeJoinBindings() throws {
+    let result = TomlConfigParser.parse(defaultTomlConfig, path: "/tmp/default.toml")
+    #expect(result.errors.isEmpty)
+    #expect(result.config.bindings.contains { $0.keyDescription == "Mod1+Shift+semicolon" && $0.commands.description == "mode service" })
+    let service = try #require(result.config.mode(named: "service"))
+    #expect(service.bindings.contains { $0.keyDescription == "h" && $0.commands.description == "join left; mode default" })
+    #expect(service.bindings.contains { $0.keyDescription == "j" && $0.commands.description == "join down; mode default" })
+    #expect(service.bindings.contains { $0.keyDescription == "k" && $0.commands.description == "join up; mode default" })
+    #expect(service.bindings.contains { $0.keyDescription == "l" && $0.commands.description == "join right; mode default" })
+    #expect(service.bindings.contains { $0.keyDescription == "Mod1+Shift+h" && $0.commands.description == "join left; mode default" })
+    #expect(service.bindings.contains { $0.keyDescription == "Escape" && $0.commands.description == "reload; mode default" })
+}
+
+@Test func tomlConfigUnionsDefaultBindingsAndRespectsOverridesUnbindsAndOptOut() throws {
+    let custom = #"""
+    mod = "Cmd"
+
+    [keys]
+    "$mod+h" = "focus prev"
+    "$mod+Shift+q" = false
+
+    [mode.service]
+    "h" = "nop"
+    "Escape" = false
+
+    [mode]
+    monitor = false
+    """#
+    let result = TomlConfigParser.parse(custom, path: "/tmp/union.toml")
+    #expect(result.errors.isEmpty)
+    let keys = Dictionary(uniqueKeysWithValues: result.config.bindings.map { ($0.keyDescription, $0.commands.description) })
+    #expect(keys["Mod4+h"] == "focus prev")
+    #expect(keys["Mod4+Shift+q"] == nil)
+    #expect(keys["Mod4+l"] == "focus right")
+    #expect(keys["Mod4+Shift+semicolon"] == "mode service")
+    #expect(result.config.mode(named: "monitor") == nil)
+    #expect(result.config.mode(named: "resize") != nil)
+
+    let service = try #require(result.config.mode(named: "service"))
+    let serviceKeys = Dictionary(uniqueKeysWithValues: service.bindings.map { ($0.keyDescription, $0.commands.description) })
+    #expect(serviceKeys["h"] == "nop")
+    #expect(serviceKeys["Escape"] == nil)
+    #expect(serviceKeys["l"] == "join right; mode default")
+    #expect(serviceKeys["Mod4+Shift+l"] == "join right; mode default")
+
+    let optOut = TomlConfigParser.parse("""
+    inherit_default_keys = false
+
+    [keys]
+    "Alt+h" = "focus left"
+    """, path: "/tmp/optout.toml")
+    #expect(optOut.errors.isEmpty)
+    #expect(optOut.config.bindings.map(\.keyDescription) == ["Mod1+h"])
+    #expect(optOut.config.modes.count == 1)
 }

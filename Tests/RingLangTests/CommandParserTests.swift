@@ -342,7 +342,7 @@ let acceptedCommands: [(String, Command)] = [
 @Test func unknownCommandListsEveryToken() throws {
     let error = try #require(failure("foo"))
     #expect(error.message.hasPrefix("Expected one of these tokens: <end>, '[', 'move', 'exec', 'exit'"))
-    #expect(error.message.hasSuffix("'title_window_icon', 'mode', 'bar', 'gaps', 'agent'"))
+    #expect(error.message.hasSuffix("'title_window_icon', 'mode', 'bar', 'gaps', 'agent', 'join'"))
     #expect(error.position == 0)
     #expect(error.length == 3)
     #expect(error.pointer == "^^^")
@@ -475,4 +475,14 @@ let acceptedCommands: [(String, Command)] = [
     let unicode = try #require(failure("workspace number ünï"))
     #expect(unicode.position == 17)
     #expect(unicode.length == 3)
+}
+
+
+@Test func commandParserParsesJoinDirections() throws {
+    #expect(try CommandParser.parse("join left").description == "join left")
+    #expect(try CommandParser.parse("join right").description == "join right")
+    #expect(try CommandParser.parse("join up").description == "join up")
+    #expect(try CommandParser.parse("join down").description == "join down")
+    #expect(failure("join") != nil)
+    #expect(failure("join diagonal") != nil)
 }

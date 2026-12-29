@@ -176,6 +176,7 @@ final class FakeDesktop {
     var ignoresAssignments = false
     var announcesNewWindows = true
     var refuseHidePIDs: Set<Int32> = []
+    var ignoreHidePIDs: Set<Int32> = []
     var hideDelay: TimeInterval = 0
     var unhideDelay: TimeInterval = 0
     var focusDelay: TimeInterval = 0
@@ -523,10 +524,26 @@ final class FakeDesktop {
         focusChanged(pid)
     }
 
+    func activateWhileUnhiding(_ pid: Int32, unhideAfter delay: TimeInterval) {
+        let savedKey = apps[pid]?.keyWindow
+        apps[pid]?.keyWindow = nil
+        activate(pid)
+        focusChanged(pid)
+        scheduler.after(delay) { [weak self] in
+            guard let self, self.apps[pid] != nil else { return }
+            self.apps[pid]?.hidden = false
+            self.apps[pid]?.keyWindow = savedKey
+            self.emit(.windowsChanged)
+            self.emit(.appUnhidden(pid: pid))
+            if self.frontPID == pid { self.focusChanged(pid) }
+        }
+    }
+
     fileprivate func setAppHidden(_ hidden: Bool, pid: Int32) -> Bool {
         guard apps[pid] != nil else { return false }
         record(hidden ? "hide app \(pid)" : "unhide app \(pid)")
         if hidden, refuseHidePIDs.contains(pid) { return false }
+        if hidden, ignoreHidePIDs.contains(pid) { return true }
         let apply = { [weak self] in
             guard let self, self.apps[pid] != nil else { return }
             self.apps[pid]?.hidden = hidden
@@ -1237,6 +1254,7 @@ final class FakeAccessibility: Accessibility {
     var frameCallbackDelay: TimeInterval = 0
     var setFrameOverride: ((UInt32, CGRect) -> CGRect?)?
     var dropFocusedWindowForPIDs: Set<Int32> = []
+    private var pendingWrites: [UInt32: ScheduledWork] = [:]
 
     /// Answers a turn of the run loop later, or with nothing after the timeout when the app is hung.
     private func ask<T>(_ pid: Int32, _ completion: @escaping (T?) -> Void, _ answer: @escaping () -> T?) {
@@ -1273,6 +1291,36 @@ final class FakeAccessibility: Accessibility {
         ask(pid, completion) { [desktop] in desktop.apps[pid]?.keyWindow }
     }
 
+    private func enqueueWrite(_ window: UInt32, pid: Int32, perform: @escaping () -> CGRect?,
+                              completion: @escaping (CGRect?) -> Void) {
+        pendingWrites[window]?.cancel()
+        let work = ScheduledWork()
+        pendingWrites[window] = work
+        let deliver: (CGRect?) -> Void = { [desktop] actual in
+            if self.frameCallbackDelay > 0, desktop.apps[pid]?.hung != true {
+                desktop.scheduler.after(self.frameCallbackDelay) { completion(actual) }
+            } else {
+                completion(actual)
+            }
+        }
+        let finish: () -> Void = {
+            guard !work.isCancelled else { return }
+            if self.pendingWrites[window] === work { self.pendingWrites[window] = nil }
+            deliver(perform())
+        }
+        if desktop.apps[pid]?.hung == true {
+            desktop.scheduler.after(Self.timeout) {
+                guard !work.isCancelled else { return }
+                if self.pendingWrites[window] === work { self.pendingWrites[window] = nil }
+                completion(nil)
+            }
+        } else if answerDelay > 0 {
+            desktop.scheduler.after(answerDelay, finish)
+        } else {
+            desktop.scheduler.soon(finish)
+        }
+    }
+
     func setFrame(_ window: UInt32, pid: Int32, to frame: CGRect, completion: @escaping (CGRect?) -> Void) {
         let perform: () -> CGRect? = { [desktop] in
             if let override = self.setFrameOverride {
@@ -1280,16 +1328,20 @@ final class FakeAccessibility: Accessibility {
             }
             return desktop.write(frame: frame, to: window)
         }
-        if frameCallbackDelay > 0, desktop.apps[pid]?.hung != true {
-            ask(pid, { [desktop] actual in
-                desktop.scheduler.after(self.frameCallbackDelay) { completion(actual) }
-            }, perform)
-        } else {
-            ask(pid, completion, perform)
-        }
+        enqueueWrite(window, pid: pid, perform: perform, completion: completion)
     }
 
-    func raise(_ window: UInt32, pid: Int32) { desktop.raise(window) }
+    func glide(_ window: UInt32, pid: Int32, to origin: CGPoint) {
+        enqueueWrite(window, pid: pid, perform: { [desktop] in
+            guard let size = desktop.windows[window]?.frame.size else { return nil }
+            return desktop.write(frame: CGRect(origin: origin, size: size), to: window)
+        }, completion: { _ in })
+    }
+
+    func raise(_ window: UInt32, pid: Int32, completion: (() -> Void)?) {
+        desktop.raise(window)
+        if let completion { desktop.scheduler.soon(completion) }
+    }
 
     func close(_ window: UInt32, pid: Int32, completion: @escaping (Bool) -> Void) {
         ask(pid, { completion($0 ?? false) }) { [desktop] in desktop.pressCloseButton(window) }
@@ -1341,7 +1393,8 @@ final class FakeOverlays: Overlays {
     }
 
     func follow(_ window: UInt32, to frame: CGRect) { followed[window] = frame }
-    func restack(_ window: UInt32) {}
+    private(set) var restackedWindows: [UInt32] = []
+    func restack(_ window: UInt32) { restackedWindows.append(window) }
     func setHidden(_ hidden: Bool) { isHidden = hidden }
 }
 

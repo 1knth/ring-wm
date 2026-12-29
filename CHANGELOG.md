@@ -4,6 +4,21 @@ All notable changes to `ring` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.6] - 2026-12-29
+
+### Added
+
+- Experimental smooth window move animations: turn on **Appearance ▸ Window Animations (Experimental)** in the menu bar or set `animation_duration` (`0`–`1000` ms, default `0`) in `ring.toml` or legacy `config`. Moved and dropped tiled windows glide on a persistent paused `CADisplayLink` using a critically damped spring that preserves momentum across mid-flight reversals, with WindowServer border tracking (`SLSMoveWindow`) so borders stay locked to moving windows without flicker. Plain resizes, workspace switches, cross-monitor moves, and macOS Reduce Motion stay instant.
+- Native `join left|right|up|down` command to merge the focused window into its neighbor's split or branch.
+- Default `service` mode on `$mod+Shift+semicolon` (`⌥ ⇧ ;`): press `h/j/k/l`, arrow keys, or `$mod+Shift+h/j/k/l` to join with a neighbor, `r` to flatten the workspace, and `Escape` to reload config.
+- Automatic default-bind unioning for `ring.toml`: existing `ring.toml` configs automatically inherit Ring's default keys and modes (using your configured `mod`) unless you override a chord, explicitly unbind it with `= false`, disable a mode with `mode.<name> = false`, or set `inherit_default_keys = false`.
+
+### Fixed
+
+- Hardened macOS 27.3+ workspace switching and app hiding: verify that hidden apps actually hid after a short grace window and fall back to corner parking when an app ignores `hide()`, keep focus tracking across slow `Cmd+Tab` / Dock unhides without re-hiding the app, immediately host new and stray unmanaged agent windows on the virtual agent display (or corner-park them when unavailable), and validate `agent launch` targets so non-`.app` paths fail cleanly instead of opening Terminal.
+- Restacked borders after async window raises and window reorder events so focusing overlapping windows in the same workspace keeps the focused border on top.
+- Unregistered temporary DMG `mount/ring.app` and zip `unpack/ring.app` paths and resolved `/var` symlinks before calling `lsregister -u` in the self-updater so updates leave no stale LaunchServices records.
+
 ## [0.5.1] - 2026-12-28
 
 ### Fixed
@@ -88,6 +103,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Initial universal (Apple silicon and Intel) macOS 15+ release of `ring`, an i3-compatible tiling window manager working with System Integrity Protection enabled.
 
+[0.6]: https://github.com/1knth/ring-wm/compare/v0.5.1...v0.6
 [0.5.1]: https://github.com/1knth/ring-wm/compare/v0.5...v0.5.1
 [0.5]: https://github.com/1knth/ring-wm/compare/v0.4...v0.5
 [0.4]: https://github.com/1knth/ring-wm/compare/v0.3...v0.4

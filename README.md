@@ -18,7 +18,8 @@ A fast, i3-compatible tiling window manager for macOS 15+ that works with System
 - **Built-in self-updater & diagnostics**: check and install GitHub Releases from **Misc ▸ Check for Updates…** or `ring update [--check]`, and verify live permissions, active `hide_method`, displays, and conflicting tilers with `ring doctor`.
 - **Horizontal Accordion & symmetric layouts**: toggle peeking Accordion and full-width Tabbed with `⌥ ,`, or horizontal and vertical splits with `⌥ /`, with configurable `accordion_padding`.
 - **Isolated `agent` workspaces, 60 FPS recording & bundled skill**: run multiple agents in parallel via `agent @<slot>` (`agent-<slot>`) with `agent borrow`, `agent done`, and `agent sessions`, host hidden agent and borrowed windows on a lazy off-screen virtual display so browsers and apps keep repainting at 60 FPS without moving your cursor, record at up to 60 FPS (real-time paced) with a synchronized smooth cursor (`agent record`), and install the bundled skill with `ring skill install`.
-- **Experimental Window Borders panel**: off by default in starter configs; open **Appearance ▸ Borders (Experimental)…** to live-edit widths, accent presets, edge rules, and colors with lossless config patching.
+- **Experimental Window Borders & Window Animations**: both off by default; open **Appearance ▸ Borders (Experimental)…** to live-edit border styles and colors, or toggle **Appearance ▸ Window Animations (Experimental)** (or set `animation_duration` in `ring.toml`) for smooth display-rate spring glides with flicker-free WindowServer border tracking.
+- **Built-in `join` command, `service` mode & automatic default binds**: merge windows into a neighbor's split with `⌥ ⇧ ;` then `H/J/K/L` (or `join left|right|up|down`), and automatically inherit new Ring default keybindings in `ring.toml` unless overridden or unbound with `= false`.
 - **Fast C `ring-msg` client**: standalone C binary with no Swift or AppKit startup overhead (~2 ms end-to-end CLI round-trip for status bars and scripts).
 - **Session persistence**: restarting `ring` (`ring restart` or `ring --replace`) restores your tiling tree, workspaces, and parked windows in place.
 
@@ -68,6 +69,7 @@ Your windows now tile themselves. The default modifier is Option (`⌥`):
 | `⌥ Tab` | Switch to the previous workspace |
 | `⌥ ,` / `⌥ /` | Accordion / tabbed toggle, or tiled / toggle split layout |
 | `` ⌥ ` `` | Enter monitor leader mode (`1`–`4`, `Tab`, `H/J/K/L`, plus `⇧` to move) |
+| `⌥ ⇧ ;` | Enter service mode (`H/J/K/L` or `⌥ ⇧ H/J/K/L` to join with a neighbor, `R` to flatten, `Esc` to reload) |
 | `⌥ F` | Toggle fullscreen |
 | `⌥ ⇧ F` | Float or tile the window |
 | `⌥ ⇧ Q` | Close the window |

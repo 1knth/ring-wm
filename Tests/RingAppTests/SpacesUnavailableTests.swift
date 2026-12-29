@@ -1051,3 +1051,162 @@ func workspacesHideAppsOrParkFallbackWindowsWhereMacOSRefusesSpaceCalls(hideMeth
     #expect(h.desktop.frame(of: termWin).width == 720)
     h.expectSound()
 }
+
+@Test func silentlyIgnoredHideFallsBackToCornerParkingAfterVerificationWindow() {
+    let h = Harness(config: "default_border none\n")
+    h.desktop.capabilities = refusesSpaceCalls
+    let stubborn = h.desktop.launch("Stubborn")
+    let s = h.desktop.open(stubborn, "Stubborn")
+    h.start()
+    let shown = h.desktop.frame(of: s)
+
+    h.desktop.ignoreHidePIDs.insert(stubborn)
+    h.show("2")
+    h.wait(0.2)
+    #expect(h.wm.ringHiddenPIDs.contains(stubborn))
+    #expect(h.desktop.apps[stubborn]?.hidden == false)
+
+    h.wait(0.6)
+    #expect(!h.wm.ringHiddenPIDs.contains(stubborn))
+    #expect(h.wm.hideRefusedPIDs.contains(stubborn))
+    #expect(h.wm.cornerParked == [s])
+    #expect(h.desktop.frame(of: s).origin == CGPoint(x: 1439, y: 899))
+
+    h.desktop.clearLog()
+    h.wm.scheduleCommit()
+    h.wait(0.2)
+    #expect(!h.desktop.log.contains("hide app \(stubborn)"))
+
+    h.desktop.ignoreHidePIDs.remove(stubborn)
+    h.show("1")
+    h.wait(0.5)
+    #expect(!h.wm.hideRefusedPIDs.contains(stubborn))
+    #expect(h.desktop.frame(of: s) == shown)
+
+    h.show("2")
+    h.wait(0.5)
+    #expect(h.wm.ringHiddenPIDs.contains(stubborn))
+    #expect(h.desktop.apps[stubborn]?.hidden == true)
+    #expect(h.wm.cornerParked.isEmpty)
+    h.expectSound()
+}
+
+@Test func cmdTabToRingHiddenAppWithSlowUnhideAndNilKeyWindowFollowsSwitch() {
+    let h = Harness(config: "default_border none\n")
+    h.desktop.capabilities = refusesSpaceCalls
+    let spotify = h.desktop.launch("Spotify")
+    let terminal = h.desktop.launch("Ghostty")
+    let s = h.desktop.open(spotify, "Spotify")
+    h.start()
+
+    h.show("2")
+    _ = h.desktop.open(terminal, "term")
+    h.wait(1)
+    #expect(h.wm.ringHiddenPIDs.contains(spotify))
+    #expect(h.desktop.apps[spotify]?.hidden == true)
+
+    h.input.userActedRecently = true
+    h.desktop.unhideDelay = 0.8
+    h.desktop.activateWhileUnhiding(spotify, unhideAfter: 0.8)
+    h.wait(0.1)
+    h.input.userActedRecently = false
+    h.wait(0.4)
+    #expect(!h.wm.ringHiddenPIDs.contains(spotify))
+    #expect(h.desktop.frontPID == spotify)
+
+    h.wait(0.6)
+    #expect(h.wm.tree.focusedWorkspace?.name == "1")
+    #expect(h.wm.tree.focused.window?.id == s)
+    #expect(h.desktop.apps[spotify]?.hidden == false)
+    #expect(h.desktop.keyWindow == s)
+    #expect(h.desktop.apps[terminal]?.hidden == true)
+    h.expectSound()
+}
+
+@Test func backgroundSelfActivationOfRingHiddenAppWithSlowUnhideMarksUrgentInsteadOfSwitching() {
+    let h = Harness(config: "default_border none\n")
+    h.desktop.capabilities = refusesSpaceCalls
+    let spotify = h.desktop.launch("Spotify")
+    let terminal = h.desktop.launch("Ghostty")
+    let s = h.desktop.open(spotify, "Spotify")
+    h.start()
+
+    h.show("2")
+    let t = h.desktop.open(terminal, "term")
+    h.wait(1)
+    #expect(h.wm.ringHiddenPIDs.contains(spotify))
+
+    h.input.userActedRecently = false
+    h.desktop.unhideDelay = 0.4
+    h.desktop.activateWhileUnhiding(spotify, unhideAfter: 0.4)
+    h.wait(1.0)
+
+    #expect(h.wm.tree.focusedWorkspace?.name == "2")
+    #expect(h.wm.tree.focused.window?.id == t)
+    #expect(h.con(s).urgent)
+    #expect(h.desktop.keyWindow == t)
+    #expect(h.desktop.apps[spotify]?.hidden == true)
+    h.expectSound()
+}
+
+@Test func unpluggedExternalDisplayInCornerModeKeepsWorkspacesReachableAndReparksSplitWindows() {
+    let laptop = FakeDesktop.Display(key: "Built-in", frame: CGRect(x: 0, y: 0, width: 1470, height: 956),
+                                     spaces: [SpaceEntry(id: 1)], shown: 1)
+    let external = FakeDesktop.Display(key: "DELL", frame: CGRect(x: 1470, y: 0, width: 2560, height: 1440),
+                                       spaces: [SpaceEntry(id: 2)], shown: 2)
+    let h = Harness(config: """
+        default_border none
+        workspace_scope output
+        bindsym Mod1+1 workspace number 1
+        bindsym Mod1+2 workspace number 2
+        bindsym Mod1+Shift+2 move container to workspace number 2
+        """, displays: [laptop, external])
+    h.desktop.capabilities = refusesSpaceCalls
+
+    let ghostty = h.desktop.launch("Ghostty")
+    let g1 = h.desktop.open(ghostty, "g1", display: 0)
+    let g2 = h.desktop.open(ghostty, "g2", display: 1)
+    let zen = h.desktop.open(h.desktop.launch("Zen"), "zen", display: 1)
+    let notesApp = h.desktop.launch("Notes")
+    let notes = h.desktop.open(notesApp, "notes", display: 1)
+    h.start()
+
+    h.run("[title=\"g2\"] move container to workspace number 2")
+    h.run("[title=\"zen\"] move container to workspace number 2")
+    h.run("[title=\"notes\"] move container to workspace number 2")
+    h.desktop.hide(notesApp)
+    h.wait(1)
+    #expect(h.wm.cornerParked.contains(g2))
+    #expect(h.desktop.frame(of: g2).minX >= 1470)
+
+    var laptopAlone = laptop
+    laptopAlone.spaces = laptop.spaces + external.spaces
+    h.desktop.setDisplays([laptopAlone])
+    h.wm.displaysChanged()
+    h.wait(2)
+    h.desktop.unhide(notesApp)
+    h.wait(2)
+
+    #expect(h.tree.workspaces.map(\.name) == ["1", "2"])
+    #expect(h.wm.hasWindowsOnOtherDesktops)
+    #expect(h.wm.cornerParked.contains(g2))
+    #expect(h.desktop.frame(of: g2).origin == CGPoint(x: 1469, y: 955))
+
+    h.desktop.removeSpace(2)
+    h.wait(1)
+    #expect(!h.wm.hasWindowsOnOtherDesktops)
+
+    h.press("Mod1+1")
+    h.wait(1)
+    #expect(h.wm.cornerParked.contains(g2))
+    #expect(h.desktop.frame(of: g2).origin == CGPoint(x: 1469, y: 955))
+    #expect(laptop.frame.contains(h.desktop.frame(of: g1)))
+
+    h.press("Mod1+2")
+    h.wait(1)
+    #expect(!h.wm.cornerParked.contains(g2))
+    #expect(laptop.frame.contains(h.desktop.frame(of: g2)))
+    #expect(laptop.frame.contains(h.desktop.frame(of: zen)))
+    #expect(laptop.frame.contains(h.desktop.frame(of: notes)))
+    h.expectSound()
+}

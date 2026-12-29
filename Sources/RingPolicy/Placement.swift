@@ -19,7 +19,7 @@ public struct ScreenArea: Equatable, Sendable {
         self.visibleFrame = visibleFrame ?? frame
     }
 
-    var area: CGRect {
+    public var area: CGRect {
         let clipped = visibleFrame.intersection(frame)
         return clipped.isNull || clipped.isEmpty ? frame : clipped
     }

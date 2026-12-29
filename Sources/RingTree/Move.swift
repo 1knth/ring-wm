@@ -105,6 +105,42 @@ public extension Tree {
         keepFocus(initiallyFocused)
     }
 
+    func join(_ con: Con, _ direction: Direction) throws(TreeError) {
+        switch con.kind {
+        case .root, .output, .floatingCon: return
+        case .workspace: throw TreeError("Cannot join workspaces in a direction")
+        case .con: break
+        }
+        guard !con.isFloating, let workspace = con.workspace, !workspace.isInternal,
+              con.fullscreenMode == .none else { return }
+
+        let orientation = direction.orientation
+        let step = direction.isForward ? 1 : -1
+        var candidate = con
+        var match: (parent: Con, neighbour: Con)?
+        while let parent = candidate.parent,
+              parent.kind != .floatingCon, parent.kind != .output, parent.kind != .root {
+            if parent.orientation == orientation,
+               let index = parent.nodes.firstIndex(of: candidate),
+               parent.nodes.indices.contains(index + step) {
+                match = (parent, parent.nodes[index + step])
+                break
+            }
+            candidate = parent
+        }
+        guard let (same, neighbour) = match, fullscreenPermitsFocusing(same) else { return }
+
+        let initiallyFocused = focused
+        if !neighbour.nodes.isEmpty {
+            insertNear(con, into: neighbour, direction)
+        } else {
+            split(neighbour, orientation == .horizontal ? .vertical : .horizontal)
+            insert(con, into: neighbour, direction.isForward ? .before : .after)
+        }
+        finishMove(con)
+        keepFocus(initiallyFocused)
+    }
+
     // MARK: Swapping
 
     /// `swap container with ...`: the two containers change places, each taking the other's share of its

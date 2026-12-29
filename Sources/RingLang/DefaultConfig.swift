@@ -77,6 +77,7 @@ floating_style = "none"
 # Modes & ring lifecycle
 "$mod+r" = 'mode "resize"'
 "$mod+grave" = 'mode "monitor"'
+"$mod+Shift+semicolon" = 'mode "service"'
 "$mod+Shift+c" = "reload"
 "$mod+Shift+r" = "restart"
 "$mod+Shift+e" = "exit"
@@ -130,6 +131,24 @@ floating_style = "none"
 "Return" = 'mode "default"'
 "Escape" = 'mode "default"'
 "$mod+grave" = 'mode "default"'
+
+[mode.service]
+"h" = ["join left", 'mode "default"']
+"j" = ["join down", 'mode "default"']
+"k" = ["join up", 'mode "default"']
+"l" = ["join right", 'mode "default"']
+"Left" = ["join left", 'mode "default"']
+"Down" = ["join down", 'mode "default"']
+"Up" = ["join up", 'mode "default"']
+"Right" = ["join right", 'mode "default"']
+"$mod+Shift+h" = ["join left", 'mode "default"']
+"$mod+Shift+j" = ["join down", 'mode "default"']
+"$mod+Shift+k" = ["join up", 'mode "default"']
+"$mod+Shift+l" = ["join right", 'mode "default"']
+"r" = ["[workspace=__focused__ tiling] move container to workspace flatten", '[workspace="^flatten$"] move container to workspace current', 'mode "default"']
+"Escape" = ["reload", 'mode "default"']
+"Return" = 'mode "default"'
+"$mod+Shift+semicolon" = 'mode "default"'
 
 # Float utility apps that do not resize well, by bundle identifier.
 [[rule]]
@@ -323,6 +342,27 @@ mode "monitor" {
 }
 
 bindsym $mod+grave mode "monitor"
+
+mode "service" {
+        bindsym h join left, mode "default"
+        bindsym j join down, mode "default"
+        bindsym k join up, mode "default"
+        bindsym l join right, mode "default"
+        bindsym Left join left, mode "default"
+        bindsym Down join down, mode "default"
+        bindsym Up join up, mode "default"
+        bindsym Right join right, mode "default"
+        bindsym $mod+Shift+h join left, mode "default"
+        bindsym $mod+Shift+j join down, mode "default"
+        bindsym $mod+Shift+k join up, mode "default"
+        bindsym $mod+Shift+l join right, mode "default"
+        bindsym r [workspace=__focused__ tiling] move container to workspace flatten; [workspace="^flatten$"] move container to workspace current; mode "default"
+        bindsym Escape reload, mode "default"
+        bindsym Return mode "default"
+        bindsym $mod+Shift+semicolon mode "default"
+}
+
+bindsym $mod+Shift+semicolon mode "service"
 
 # Float utility apps that do not resize well, by bundle identifier.
 for_window [app_id="^com\.apple\.systempreferences$"] floating enable

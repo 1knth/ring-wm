@@ -293,3 +293,45 @@ private func makeOverlay(levels: [CGWindowID: Int] = [1: 0, 2: 0, 3: 0, 4: 0]) -
     #expect(overlay.statistics.redrawn == 2)
     #expect(overlay.geometry(for: 2)?.layout.widths == EdgeWidths(all: 2))
 }
+
+
+@MainActor
+@Test func reusedHiddenAndSyncedPanelsReapplyWindowServerOriginAndNotify() throws {
+    let (overlay, server) = makeOverlay()
+    defer { overlay.removeAll() }
+    var notifications = 0
+    overlay.onPanelsChanged = { notifications += 1 }
+
+    overlay.update([ring(1, frameA)])
+    let panel1 = try #require(overlay.panel(for: 1))
+    let origin1 = try #require(overlay.geometry(for: 1)).panelFrame.origin
+    #expect(server.placements.last == FakeWindowServer.Placement(panel: ObjectIdentifier(panel1), origin: origin1))
+    #expect(notifications == 1)
+
+    server.clearOrders()
+    overlay.syncOrigins(for: [1])
+    #expect(server.placements == [FakeWindowServer.Placement(panel: ObjectIdentifier(panel1), origin: origin1)])
+
+    server.clearOrders()
+    overlay.hideAll()
+    overlay.showAll()
+    #expect(server.placements.last == FakeWindowServer.Placement(panel: ObjectIdentifier(panel1), origin: origin1))
+    #expect(notifications == 3)
+
+    server.clearOrders()
+    overlay.update([])
+    overlay.update([ring(2, frameA)])
+    let panel2 = try #require(overlay.panel(for: 2))
+    #expect(panel2 === panel1)
+    #expect(server.placements.last == FakeWindowServer.Placement(panel: ObjectIdentifier(panel2), origin: origin1))
+
+    let beforeMove = notifications
+    overlay.move(2, to: frameB)
+    server.clearOrders()
+    overlay.restack(2)
+    #expect(server.placements.isEmpty)
+    server.changeDisplays(server.displays)
+    #expect(notifications == beforeMove + 3)
+    overlay.move(2, to: .zero)
+    #expect(notifications == beforeMove + 4)
+}
