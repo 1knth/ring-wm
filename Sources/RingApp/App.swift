@@ -171,6 +171,7 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
     private var relay: EventRelay!
     private var statusItem: StatusItem!
     private var borderCustomizer: BorderCustomizer?
+    private var lastAnimationDuration = BorderConfigPatcher.defaultAnimationDuration
     private var displayMonitor: DisplayMonitor?
     private var watchdog: WatchdogClient?
     private var observers: [NSObjectProtocol] = []
@@ -289,6 +290,7 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
                 snapshot: { [unowned self] in self.snapshot() },
                 run: { [unowned self] in self.engine.run($0) { _ in } },
                 openBorders: { [unowned self] anchor in self.openBorderCustomizer(from: anchor) },
+                toggleAnimations: { [unowned self] in self.toggleAnimations() },
                 toggleRunning: { [unowned self] in self.toggleRunning() },
                 grantAccess: { [unowned self] in self.onboarding.showPermissionGuide() },
                 showShortcuts: { [unowned self] in self.onboarding.showKeybindsGuide() },
@@ -859,12 +861,46 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         )
     }
 
+    private func toggleAnimations() {
+        let current = loaded.config.animationDuration
+        let nextDuration: Int
+        if current > 0 {
+            lastAnimationDuration = current
+            nextDuration = 0
+        } else {
+            nextDuration = lastAnimationDuration > 0 ? lastAnimationDuration : BorderConfigPatcher.defaultAnimationDuration
+        }
+        let sourceText: String
+        if !loaded.path.isEmpty, let diskText = try? String(contentsOfFile: loaded.path, encoding: .utf8) {
+            sourceText = diskText
+        } else {
+            sourceText = loaded.text
+        }
+        let patched = BorderConfigPatcher.patchAnimationDuration(sourceText, path: loaded.path, duration: nextDuration)
+        if !loaded.path.isEmpty {
+            do {
+                try patched.write(toFile: loaded.path, atomically: true, encoding: .utf8)
+            } catch {
+                Log.error("could not write config \(loaded.path): \(error.localizedDescription)")
+                return
+            }
+        }
+        loaded.text = patched
+        loaded.config.animationDuration = nextDuration
+        wm?.loaded = loaded
+        if nextDuration == 0 {
+            wm?.cancelAllGlides()
+        }
+        statusItem?.refresh()
+    }
+
     private func snapshot() -> StatusSnapshot {
         var snapshot = StatusSnapshot()
         snapshot.runState = runState
         snapshot.configPath = loaded.path
         snapshot.version = Self.version
         snapshot.updateState = updater.state
+        snapshot.animationsEnabled = loaded.config.animationDuration > 0
         if let startError { snapshot.warnings = [startError] }
         guard runState == .running, let wm else { return snapshot }
         let tree = wm.tree

@@ -790,3 +790,43 @@ private func assertNoClippedControls(in root: NSView) {
     #expect(reparsed.config.smartBorders == .on)
     #expect(reparsed.config.colors.focused.childBorder == Color(hex: "#89b4fa"))
 }
+
+
+@Test func animationDurationPatcherUpdatesTomlAndLegacyConfigsCleanly() {
+    let toml = """
+    mod = "Alt"
+    workspace_scope = "output"
+
+    [borders]
+    style = "pixel"
+    """
+    let enabled = BorderConfigPatcher.patchAnimationDuration(toml, path: "/tmp/ring.toml", duration: 160)
+    let parsedEnabled = TomlConfigParser.parse(enabled, path: "/tmp/ring.toml")
+    #expect(parsedEnabled.errors.isEmpty)
+    #expect(parsedEnabled.config.animationDuration == 160)
+    #expect(enabled.contains("workspace_scope = \"output\"\nanimation_duration = 160"))
+
+    let disabled = BorderConfigPatcher.patchAnimationDuration(enabled, path: "/tmp/ring.toml", duration: 0)
+    let parsedDisabled = TomlConfigParser.parse(disabled, path: "/tmp/ring.toml")
+    #expect(parsedDisabled.errors.isEmpty)
+    #expect(parsedDisabled.config.animationDuration == 0)
+    #expect(disabled.components(separatedBy: "animation_duration").count == 2)
+
+    let legacy = """
+    # header
+    set $mod Mod1
+    mode "service" {
+        bindsym Escape reload
+    }
+    """
+    let legacyOn = BorderConfigPatcher.patchAnimationDuration(legacy, path: "/tmp/config", duration: 160)
+    let parsedLegacyOn = ConfigParser.parse(legacyOn)
+    #expect(parsedLegacyOn.errors.isEmpty)
+    #expect(parsedLegacyOn.config.animationDuration == 160)
+
+    let legacyOff = BorderConfigPatcher.patchAnimationDuration(legacyOn, path: "/tmp/config", duration: 0)
+    let parsedLegacyOff = ConfigParser.parse(legacyOff)
+    #expect(parsedLegacyOff.errors.isEmpty)
+    #expect(parsedLegacyOff.config.animationDuration == 0)
+    #expect(legacyOff.components(separatedBy: "animation_duration").count == 2)
+}

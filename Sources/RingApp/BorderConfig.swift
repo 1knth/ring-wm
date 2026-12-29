@@ -124,6 +124,8 @@ enum BorderConfigPatcher {
         var indent: String
     }
 
+    static let defaultAnimationDuration = 160
+
     static func patch(
         _ text: String,
         path: String = "",
@@ -134,6 +136,109 @@ enum BorderConfigPatcher {
             return patchToml(text, from: original, to: updated)
         }
         return patchI3(text, from: original, to: updated)
+    }
+
+    static func patchAnimationDuration(_ text: String, path: String = "", duration: Int) -> String {
+        let clamped = min(max(duration, 0), 1000)
+        if ConfigLoader.isTomlPath(path) {
+            return patchTomlAnimationDuration(text, duration: clamped)
+        }
+        return patchI3AnimationDuration(text, duration: clamped)
+    }
+
+    private static func patchTomlAnimationDuration(_ text: String, duration: Int) -> String {
+        var document = LineDocument(text)
+        var arrayDepth = 0
+        var firstSectionIndex: Int?
+        var existing: (index: Int, indent: String)?
+        var lastTopLevelContent: Int?
+
+        for (index, line) in document.lines.enumerated() {
+            let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
+            if arrayDepth == 0 {
+                if trimmed.hasPrefix("[") {
+                    firstSectionIndex = index
+                    break
+                }
+                if !trimmed.isEmpty, !trimmed.hasPrefix("#") {
+                    lastTopLevelContent = index
+                    if let (path, _) = parseTomlAssignment(trimmed), path == ["animation_duration"] {
+                        let indent = String(line.prefix(while: { $0 == " " || $0 == "\t" }))
+                        existing = (index, indent)
+                    }
+                }
+            }
+            arrayDepth = max(0, arrayDepth + bracketDelta(in: line))
+        }
+
+        if let existing {
+            document.lines[existing.index] = "\(existing.indent)animation_duration = \(duration)"
+            return document.rendered()
+        }
+
+        let formatted = "animation_duration = \(duration)"
+        if let lastTopLevelContent {
+            document.lines.insert(formatted, at: lastTopLevelContent + 1)
+        } else if let firstSectionIndex {
+            var insertAt = firstSectionIndex
+            while insertAt > 0, document.lines[insertAt - 1].trimmingCharacters(in: .whitespaces).isEmpty {
+                insertAt -= 1
+            }
+            document.lines.insert(formatted, at: insertAt)
+        } else {
+            document.lines.insert(formatted, at: fallbackInsertIndex(in: document.lines))
+        }
+        return document.rendered()
+    }
+
+    private static func patchI3AnimationDuration(_ text: String, duration: Int) -> String {
+        var document = LineDocument(text)
+        let spans = logicalSpans(document.lines)
+        var matches: [LineSpan] = []
+        var blockDepth = 0
+        var waitingBrace = false
+
+        for span in spans {
+            let trimmed = span.text.drop(while: { $0 == " " || $0 == "\t" })
+            guard !trimmed.isEmpty, !trimmed.hasPrefix("#") else { continue }
+            let word = String(trimmed.prefix(while: { $0 != " " && $0 != "\t" }))
+            let rest = trimmed.dropFirst(word.count)
+            let lowered = word.lowercased()
+
+            if waitingBrace {
+                if trimmed.hasPrefix("{") {
+                    waitingBrace = false
+                    advanceBlock(trimmed, depth: &blockDepth, waitingBrace: &waitingBrace)
+                }
+                continue
+            }
+            if blockDepth > 0 {
+                if lowered == "}" || trimmed.hasPrefix("}") {
+                    blockDepth = max(0, blockDepth - 1)
+                } else if lowered == "colors" {
+                    advanceBlock(rest, depth: &blockDepth, waitingBrace: &waitingBrace)
+                }
+                continue
+            }
+            if lowered == "mode" || lowered == "bar" {
+                advanceBlock(rest, depth: &blockDepth, waitingBrace: &waitingBrace)
+                continue
+            }
+            if lowered == "animation_duration" {
+                matches.append(span)
+            }
+        }
+
+        if let last = matches.last {
+            document.lines.replaceSubrange(last.range, with: ["\(last.indent)animation_duration \(duration)"])
+            for duplicate in matches.dropLast().reversed() {
+                document.lines.removeSubrange(duplicate.range)
+            }
+            return document.rendered()
+        }
+
+        document.lines.insert("animation_duration \(duration)", at: fallbackInsertIndex(in: document.lines))
+        return document.rendered()
     }
 
     private static func patchI3(_ text: String, from original: BorderCustomization, to updated: BorderCustomization) -> String {
