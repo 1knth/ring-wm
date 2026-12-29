@@ -1,23 +1,24 @@
 ---
 name: ring
-description: Control and configure Ring (macOS tiling window manager) via ring-msg, ring.toml / i3 config, ring doctor, and Ring's hidden agent workspace (launch, screenshot, click, type, key, scroll, drag, record) without moving the user's pointer, focus, or visible workspace.
+description: Control and configure Ring (macOS tiling window manager) via ring, ring-msg, ring.toml / i3 config, ring doctor, and Ring's hidden agent workspace (launch, screenshot, click, type, key, scroll, drag, record) without moving the user's pointer, focus, or visible workspace.
 ---
 
 # Ring (macOS tiling window manager)
 
-Ring is an i3-compatible tiling window manager for macOS 15+. It exposes an i3-compatible IPC socket via `ring-msg` and includes a hidden `agent` workspace so agents can launch, inspect, and drive macOS apps without moving the user's pointer, focus, or visible workspace.
+Ring is an i3-compatible tiling window manager for macOS 15+. It exposes an i3-compatible IPC socket via `ring` / `ring-msg` and includes hidden `agent` workspaces so agents can launch, inspect, and drive macOS apps without moving the user's pointer, focus, or visible workspace.
 
 ## CLI paths & safety
 
-`ring` and `ring-msg` live inside the app bundle (they may not be on `PATH`):
+`ring` and `ring-msg` live inside the app bundle (add symlinks to `~/.local/bin` or invoke the bundle path if not on `PATH`):
 
 ```sh
-M=/Applications/ring.app/Contents/MacOS/ring-msg
-R=/Applications/ring.app/Contents/MacOS/ring
+ring        # /Applications/ring.app/Contents/MacOS/ring
+ring-msg    # /Applications/ring.app/Contents/MacOS/ring-msg (~2 ms C client for scripts/bars)
 ```
 
-- Prefer `$M` (`ring-msg`, a standalone C binary, ~2 ms round-trip) for IPC queries and commands. `$R <command>` (e.g. `$R workspace 3` or `$R agent launch Calculator`) also forwards commands directly to the running Ring instance, and `$R` handles CLI subcommands (`doctor`, `-C`, `list-*`, `update`, `skill`).
-- If `$M` reports `ring is not running`, stop and tell the user. Do not start, restart, or quit Ring unless the user asked.
+- Use plain `ring agent @<slot> ...` commands in the shell so sessions clearly show each launched workspace.
+- Quote everything after `ring` when a command includes ` -- `, `[id=…]`, quotes, `,`, or `;` (unquoted `ring` consumes ` -- ` and the launch fails).
+- If `ring` reports `ring is not running`, stop and tell the user. Do not start, restart, or quit Ring unless the user asked.
 - Never run `tccutil` while Ring is running: modifying Ring's Accessibility or event-tap grants mid-run can freeze input.
 
 ## Inspecting & controlling windows, workspaces, and monitors
@@ -25,49 +26,49 @@ R=/Applications/ring.app/Contents/MacOS/ring
 Inspect state, diagnostics, updates, and skill management:
 
 ```sh
-$M -t get_version
-$M -t get_outputs
-$M -t get_workspaces
-$M -t get_tree
-$R list-windows --all
-$R doctor
-$R update --check
-$R update
-$R skill show
-$R skill install
-$R skill uninstall
+ring msg -t get_version
+ring msg -t get_outputs
+ring msg -t get_workspaces
+ring msg -t get_tree
+ring list-windows --all
+ring doctor
+ring update --check
+ring update
+ring skill show
+ring skill install
+ring skill uninstall
 ```
 
 Common commands:
 
 ```sh
-$M 'workspace 3'
-$M 'focus left'
-$M 'move right'
-$M 'join left'
-$M 'layout tabbed'
-$M 'layout accordion'
-$M 'layout toggle accordion tabbed'
-$M 'layout toggle split'
-$M 'floating toggle'
-$M 'fullscreen toggle'
-$M 'reload'
-$M 'restart'
+ring workspace 3
+ring focus left
+ring move right
+ring join left
+ring layout tabbed
+ring layout accordion
+ring layout toggle accordion tabbed
+ring layout toggle split
+ring floating toggle
+ring fullscreen toggle
+ring reload
+ring restart
 ```
 
 Target specific windows with criteria (`id`, `app_id`, `class`, `title`, `pid`, `workspace`, `con_mark`):
 
 ```sh
-$M '[app_id="com.apple.Terminal"] focus'
-$M '[id=1234] move container to workspace 2'
+ring '[app_id="com.apple.Terminal"] focus'
+ring '[id=1234] move container to workspace 2'
 ```
 
 Per-monitor workspaces (`workspace_scope = "output"`): Monitor 1 uses `1`..`10`, Monitor 2 uses `2:1`..`2:10`, Monitor 3 uses `3:1`..`3:10`, and so on. Monitors are indexed 1-based (primary first, then left-to-right, top-to-bottom). When a monitor is unplugged, its windows join the same-numbered workspace on Monitor 1 (`2:3` joins `3`) and stay there when it is plugged back in:
 
 ```sh
-$M 'focus output 2'
-$M 'move container to output 2'
-$M 'move workspace to output next'
+ring focus output 2
+ring move container to output 2
+ring move workspace to output next
 ```
 
 ## Configuration
@@ -77,7 +78,7 @@ $M 'move workspace to output next'
 - Always validate before reloading:
 
 ```sh
-$R -C && $M 'reload'
+ring -C && ring reload
 ```
 
 Key `ring.toml` options and sections:
@@ -99,60 +100,54 @@ Key `ring.toml` options and sections:
 
 ## Hidden `agent` workspace (computer use)
 
-Ring holds Accessibility and Screen Recording permissions, so use `ring-msg` `agent` commands instead of AppleScript, System Events, `cliclick`, `CGEvent` scripts, or `screencapture`. Apps started with `agent launch` open on the hidden `agent` workspace while the user's pointer, front app, and visible workspace stay unchanged. Ring lazily hosts hidden agent and borrowed windows on a dedicated off-screen virtual display so all browsers and apps (including Firefox/Zen and Chromium/Electron) stay active and repaint at 60 FPS off-screen without moving your cursor, and tears down that virtual display automatically after a 30-second idle grace window once the last session finishes and its windows clear the display.
+Ring holds Accessibility and Screen Recording permissions, so use Ring `agent` commands instead of AppleScript, System Events, `cliclick`, `CGEvent` scripts, or `screencapture`. Apps started with `agent launch` open on a hidden `agent` workspace while the user's pointer, front app, and visible workspace stay unchanged. Ring lazily hosts hidden agent and borrowed windows on a dedicated off-screen virtual display so all browsers and apps (including Firefox/Zen and Chromium/Electron) stay active and repaint at 60 FPS off-screen without moving your cursor, and tears down that virtual display automatically after a 30-second idle grace window once the last session finishes and its windows clear the display.
 
 ### Core loop
 
 ```sh
-$M 'agent launch Calculator'
-$M 'agent launch Chromium -- --user-data-dir=/tmp/ring-agent/profile --no-first-run https://example.com'
-$M 'agent windows'
-$M 'agent @<slot> launch Calculator'
-$M '[id=1234] agent borrow'
-$M '[id=1234] agent @<slot> borrow'
-$M 'agent @<slot> windows'
-$M 'agent sessions'
-$M '[id=1234] agent shot /tmp/agent-1.png'
-$M '[id=1234] agent click 200 150'
-$M '[id=1234] agent click 200 150 right'
-$M '[id=1234] agent click 200 150 double'
-$M '[id=1234] agent type "hello, world"'
-$M '[id=1234] agent key Return'
-$M '[id=1234] agent key cmd+shift+p'
-$M '[id=1234] agent scroll 300 400 down 5'
-$M '[id=1234] agent drag 30 96 200 96'
-$M '[id=1234] agent shot native /tmp/agent-final.png'
-$M '[id=1234] agent record /tmp/agent.mov'
-$M '[id=1234] agent record raw /tmp/agent-raw.mov'
-$M '[id=1234] agent record stop'
-$M 'agent @<slot> release'
-$M 'agent release'
-$M 'agent release all'
-$M 'agent @<slot> done'
-$M 'agent done'
-$M 'agent all done'
+ring agent @<slot> launch Calculator
+ring "agent @<slot> launch Chromium -- --user-data-dir=/tmp/ring-agent/profile --no-first-run https://example.com"
+ring agent @<slot> windows
+ring agent sessions
+ring '[id=1234] agent @<slot> borrow'
+ring '[id=1234] agent shot /tmp/agent-1.png'
+ring '[id=1234] agent click 200 150'
+ring '[id=1234] agent click 200 150 right'
+ring '[id=1234] agent click 200 150 double'
+ring '[id=1234] agent type "hello, world"'
+ring '[id=1234] agent key Return'
+ring '[id=1234] agent key cmd+shift+p'
+ring '[id=1234] agent scroll 300 400 down 5'
+ring '[id=1234] agent drag 30 96 200 96'
+ring '[id=1234] agent shot native /tmp/agent-final.png'
+ring '[id=1234] agent record /tmp/agent.mov'
+ring '[id=1234] agent record raw /tmp/agent-raw.mov'
+ring '[id=1234] agent record stop'
+ring agent @<slot> release
+ring agent @<slot> done
+ring agent all done
 ```
 
 ### Practical rules
 
-- **Use `@<slot>` when running alongside other agents:** pass a unique slot tied to your thread or task ID (for example `@<short-thread-id>`, 1 to 48 characters of `A-Z`, `a-z`, `0-9`, `_`, or `-`) to `agent @<slot> launch`, `agent @<slot> borrow`, `agent @<slot> windows`, `agent @<slot> release`, and `agent @<slot> done`. Each slot isolates its apps on its own `agent-<slot>` workspace so concurrent agents never collide or split screen space, and a coordinator can inspect all active sessions (`slot`, `workspace`, `pids`, `borrowed_pids`, `window_ids`, `borrowed_window_ids`, `recording`, `visible`) with `$M 'agent sessions'`.
+- **Name a short descriptive `@<slot>`:** pass a slot tied to your task (such as `@web`, `@qa`, or `@demo`; 1 to 48 characters of `A-Z`, `a-z`, `0-9`, `_`, or `-`) to `agent @<slot> launch`, `agent @<slot> borrow`, `agent @<slot> windows`, `agent @<slot> release`, and `agent @<slot> done`. Each slot isolates its apps on its own `agent-<slot>` workspace so concurrent agents never collide or split screen space, and a coordinator can inspect all active sessions (`slot`, `workspace`, `pids`, `borrowed_pids`, `window_ids`, `borrowed_window_ids`, `recording`, `visible`) with `ring agent sessions`.
 - **Always launch via `agent [@<slot>] launch <app> [-- <args>]`**, passing an app name, bundle ID, or `.app` path (never `open` or a bare executable). Ring isolates only apps it launched; reuse one instance instead of relaunching in a loop.
 - **Borrowing a user-opened window:** if an app is already running (such as a single-instance browser), `agent launch` reports the handover and tells you to borrow a specific window with `[id=<w>] agent [@<slot>] borrow` instead. Only borrow a window the user agreed to share. One slot owns a borrowed window at a time, input is refused while the user works in another window of that app, and `agent [@<slot>] release` releases it when done (never terminate the user's app).
 - **Check `agent @<slot> windows` or `agent windows [pid]`** after launch to confirm every window reports `"visible": false`. Dialogs, sheets, dropdowns, and menus are separate windows (`level > 0`) with their own window IDs and local coordinates. Always target a single window with `[id=<w>]`.
 - **Browsers and Electron apps:** Ring's off-screen virtual display keeps all browsers and apps (including Firefox/Zen and Chromium/Electron) active and repainting at 60 FPS off-screen without moving your cursor. For launched Chromium or Electron browsers, always pass a throwaway `--user-data-dir=/tmp/...` profile so you never touch the user's live profile, and keep `--disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling --disable-features=CalculateNativeWinOcclusion` as recommended defense-in-depth (especially if "Displays have separate Spaces" is off and Ring falls back to hidden Spaces or corner parking).
-- **Resize hidden windows** if needed with `$M '[id=<w>] floating enable'` then `$M '[id=<w>] resize set <width> <height>'`.
-- **Key syntax:** modifiers first, joined with `+`, key last (`cmd+shift+p`, `alt+Tab`, `ctrl+alt+k`). Modifiers: `cmd` (`command`, `super`, `Mod4`), `ctrl`, `alt` (`option`), `shift`. Key names match `bindsym` (`Return`, `Escape`, `Tab`, `space`, `BackSpace`, `Delete`, `Left`, `Right`, `Up`, `Down`, `slash`, `comma`, `period`, `minus`, `equal`, or the character itself). Because `,` and `;` terminate a Ring command, use named keys (`cmd+comma`) or quote the argument (`agent key "cmd+,"`, `agent launch "MyApp -- --disable-features=A,B"`).
+- **Resize hidden windows** if needed with `ring '[id=<w>] floating enable'` then `ring '[id=<w>] resize set <width> <height>'`.
+- **Key syntax:** modifiers first, joined with `+`, key last (`cmd+shift+p`, `alt+Tab`, `ctrl+alt+k`). Modifiers: `cmd` (`command`, `super`, `Mod4`), `ctrl`, `alt` (`option`), `shift`. Key names match `bindsym` (`Return`, `Escape`, `Tab`, `space`, `BackSpace`, `Delete`, `Left`, `Right`, `Up`, `Down`, `slash`, `comma`, `period`, `minus`, `equal`, or the character itself). Because `,` and `;` terminate a Ring command, use named keys (`cmd+comma`) or quote the argument (`ring 'agent key "cmd+,"'`, `ring 'agent launch "MyApp -- --disable-features=A,B"'`).
 - **Click before `type`:** `agent type` sends characters to whichever control has keyboard focus inside the window; use `agent key` for keybindings or when the app listens for key-up events.
 - **AppKit menus:** clicking an item directly in an AppKit menu closes it without selecting; right-click, then immediately send `agent key Down` and `agent key Return` to the main window in the same shell call.
 - **Two screenshot modes:**
   - `agent shot /tmp/out.png` renders at 1 pixel per point; use these exact pixel coordinates for `click`, `scroll`, and `drag` without rescaling.
   - `agent shot native /tmp/out@2x.png` captures full display resolution; use it for visual inspection and evidence, never for click coordinates.
-  - `shot` and `record` also work on windows you did not launch (`$M "agent windows <pid>"` then `[id=<w>] agent shot native /tmp/out.png`). If `shot` fails with a Screen Recording error, ask the user to grant Screen Recording to Ring in System Settings.
+  - `shot` and `record` also work on windows you did not launch (`ring "agent windows <pid>"` then `ring '[id=<w>] agent shot native /tmp/out.png'`). If `shot` fails with a Screen Recording error, ask the user to grant Screen Recording to Ring in System Settings.
 - **Two recording modes:**
   - `agent record /tmp/out.mov` records at up to 60 FPS (real-time paced) with a smooth virtual cursor synchronized to `click`, `move`, `drag`, and `scroll` (clicks wait for the cursor to arrive and land before firing).
   - `agent record raw /tmp/out.mov` records at up to 60 FPS (real-time paced) with no virtual cursor and instant pointer actions.
 - **Save files under `/tmp`** with absolute paths so macOS does not prompt for Desktop/Documents/Downloads access on Ring's behalf.
-- **Clean up when done:** run `$M 'agent @<slot> done'` (or `$M 'agent done'` for the default slot, or `$M 'agent all done'` to finish every session) to cancel pending pointer work, stop active recordings, release borrowed windows, and terminate only the PIDs launched in that slot (leaving borrowed user apps running). Use `$M 'agent [@<slot>] release'` (or `$M 'agent release all'`) if you want to un-borrow windows and drop synthetic focus without terminating launched apps. Ring automatically tears down the virtual display after a 30-second idle grace window once the last session finishes (or its launched apps exit) and no windows remain on it. Delete temporary profiles, screenshots, and recordings in `/tmp`.
+- **Clean up when done:** run `ring agent @<slot> done` (or `ring agent done` for the default slot, or `ring agent all done` to finish every session) to cancel pending pointer work, stop active recordings, release borrowed windows, and terminate only the PIDs launched in that slot (leaving borrowed user apps running). Use `ring agent @<slot> release` (or `ring agent release all`) if you want to un-borrow windows and drop synthetic focus without terminating launched apps. Ring automatically tears down the virtual display after a 30-second idle grace window once the last session finishes (or its launched apps exit) and no windows remain on it. Delete temporary profiles, screenshots, and recordings in `/tmp`.
 
 ### Explicit limits & reporting
 
