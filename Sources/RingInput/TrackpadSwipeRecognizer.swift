@@ -36,7 +36,7 @@ public struct TrackpadSwipeRecognizer {
     private var sumX: CGFloat = 0
     private var sumY: CGFloat = 0
     private var latched = false
-    private var lastTouchTime: TimeInterval?
+    private var lastMatchingTouchTime: TimeInterval?
     private var lastFireTime: TimeInterval?
 
     public init(fingers: Int = 3, natural: Bool = true, threshold: CGFloat = defaultThreshold) {
@@ -48,7 +48,7 @@ public struct TrackpadSwipeRecognizer {
     public mutating func reset() {
         clearTracking()
         latched = false
-        lastTouchTime = nil
+        lastMatchingTouchTime = nil
         lastFireTime = nil
     }
 
@@ -65,19 +65,18 @@ public struct TrackpadSwipeRecognizer {
     ) -> TrackpadSwipeDirection? {
         guard fingers > 0 else { return nil }
 
-        if let lastTouchTime, now - lastTouchTime > Self.staleGap {
+        if let lastMatchingTouchTime, now - lastMatchingTouchTime > Self.staleGap {
             clearTracking()
             latched = false
+            self.lastMatchingTouchTime = nil
         }
 
         if touches.isEmpty {
             clearTracking()
             latched = false
-            lastTouchTime = nil
+            lastMatchingTouchTime = nil
             return nil
         }
-
-        lastTouchTime = now
 
         if buttonsPressed || touches.count != fingers {
             clearTracking()
@@ -93,6 +92,8 @@ public struct TrackpadSwipeRecognizer {
             clearTracking()
             return nil
         }
+
+        lastMatchingTouchTime = now
 
         if latched || (lastFireTime.map { now - $0 < Self.cooldown } ?? false) {
             previousPositions = currentPositions

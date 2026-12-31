@@ -640,7 +640,8 @@ final class WindowManager {
     }
 
     private func handleTrackpadSwipe(_ direction: TrackpadSwipeDirection) {
-        guard isRunning, !isPausedForPermission, !isMissionControlActive, modifierDrag == nil else { return }
+        guard isRunning, !isPausedForPermission, !isStartingUp, !isMissionControlActive,
+              modifierDrag == nil, held == nil else { return }
         guard tree.fullscreenCon(in: tree.root, mode: .global) == nil else { return }
         guard let target = tree.swipeWorkspace(next: direction == .next, wrap: config.trackpadSwipeWrap) else { return }
         tree.show(workspace: target)

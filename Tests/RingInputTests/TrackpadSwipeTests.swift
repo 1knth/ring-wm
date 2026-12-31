@@ -149,6 +149,26 @@ private func gestureEvent() -> CGEvent {
         #expect(recognizer.process(touches: touches(3, x: 0.44), now: 1.82) == .next)
     }
 
+    @Test func sustainedOneOrTwoFingerActivityAfterSwipeUnlatchesForNextSwipe() {
+        var recognizer = TrackpadSwipeRecognizer(fingers: 3, natural: true)
+
+        #expect(recognizer.process(touches: touches(3, x: 0.60), now: 1.00) == nil)
+        #expect(recognizer.process(touches: touches(3, x: 0.44), now: 1.02) == .next)
+
+        #expect(recognizer.process(touches: touches(2, x: 0.44), now: 1.10) == nil)
+        #expect(recognizer.process(touches: touches(3, x: 0.60), now: 1.20) == nil)
+        #expect(recognizer.process(touches: touches(3, x: 0.44), now: 1.22) == nil)
+
+        for step in 1...9 {
+            let t = 1.22 + Double(step) * 0.05
+            let fingerCount = step.isMultiple(of: 2) ? 2 : 1
+            #expect(recognizer.process(touches: touches(fingerCount, x: 0.30 + CGFloat(step) * 0.02), now: t) == nil)
+        }
+
+        #expect(recognizer.process(touches: touches(3, x: 0.60), now: 1.70) == nil)
+        #expect(recognizer.process(touches: touches(3, x: 0.44), now: 1.72) == .next)
+    }
+
     @Test func cooldownBlocksBouncyLiftOffWithoutPreAccumulating() {
         var recognizer = TrackpadSwipeRecognizer(fingers: 3, natural: true)
 
@@ -258,6 +278,32 @@ private func gestureEvent() -> CGEvent {
         #expect(!recorder.take().contains {
             if case .trackpadSwipe = $0 { true } else { false }
         })
+        #expect(tap.feed(Synth.mouse(.leftMouseUp, at: CGPoint(x: 10, y: 10))))
+        manual.runQueue()
+        _ = recorder.take()
+
+        tap.shouldSwallowMouseDown = { button, _, _ in button == 8 }
+        #expect(tap.feed(Synth.mouse(.otherMouseDown, at: CGPoint(x: 10, y: 10), quartzButton: 3)))
+        #expect(tap.activeDrag == nil)
+        #expect(tap.swallowedButtons == [8])
+        currentTouches = touches(3, x: 0.60)
+        #expect(!tap.handle(InputTap.gestureEventType, gestureEvent()))
+        manual.time += 0.02
+        currentTouches = touches(3, x: 0.40)
+        #expect(!tap.handle(InputTap.gestureEventType, gestureEvent()))
+        manual.runQueue()
+        #expect(!recorder.take().contains {
+            if case .trackpadSwipe = $0 { true } else { false }
+        })
+        #expect(tap.feed(Synth.mouse(.otherMouseUp, at: CGPoint(x: 10, y: 10), quartzButton: 3)))
+        manual.time += 0.40
+        currentTouches = touches(3, x: 0.60)
+        #expect(!tap.handle(InputTap.gestureEventType, gestureEvent()))
+        manual.time += 0.02
+        currentTouches = touches(3, x: 0.40)
+        #expect(!tap.handle(InputTap.gestureEventType, gestureEvent()))
+        manual.runQueue()
+        #expect(recorder.take() == [.trackpadSwipe(.next)])
     }
 
     @Test func resetsOnDisableSuspendStopAndConfigChange() {

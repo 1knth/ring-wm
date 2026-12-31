@@ -30,6 +30,7 @@ private func baseSnapshot(
                                         visibleFrame: CGRect(x: 0, y: 25, width: 1440, height: 875), isPrimary: true, scale: 2)],
     autoSwooshEnabled: Bool = false,
     macOSThreeFingerSpaceSwipeEnabled: Bool = false,
+    macOSFourFingerSpaceSwipeEnabled: Bool = false,
     screensHaveSeparateSpaces: Bool = true,
     otherTilersWarning: String? = nil
 ) -> Doctor.Snapshot {
@@ -56,6 +57,7 @@ private func baseSnapshot(
         outputs: outputs,
         autoSwooshEnabled: autoSwooshEnabled,
         macOSThreeFingerSpaceSwipeEnabled: macOSThreeFingerSpaceSwipeEnabled,
+        macOSFourFingerSpaceSwipeEnabled: macOSFourFingerSpaceSwipeEnabled,
         screensHaveSeparateSpaces: screensHaveSeparateSpaces,
         otherTilersWarning: otherTilersWarning
     )
@@ -254,29 +256,95 @@ private func runDoctor(_ snapshot: Doctor.Snapshot) -> (code: Int32, lines: [Str
         #expect(result.lines.contains("      not found in SkyLight: SLSWindowIteratorGetCornerRadii"))
     }
 
-    @Test func trackpadSwipeConflictNoteAppearsOnlyWhenThreeFingerCompetesWithSpaces() {
-        let competing = runDoctor(baseSnapshot(
+    @Test func trackpadSwipeConflictNoteCoversThreeAndFourFingerAndMultipleDesktops() {
+        let competingThree = runDoctor(baseSnapshot(
             configuredHideMethod: .auto,
             configuredTrackpadSwipe: .threeFinger,
             macOSThreeFingerSpaceSwipeEnabled: true
         ))
-        #expect(competing.code == 0)
-        #expect(competing.lines.contains { $0.hasPrefix("note  trackpad_swipe is 3-finger") })
+        #expect(competingThree.code == 0)
+        #expect(competingThree.lines.contains { $0.hasPrefix("note  trackpad_swipe is 3-finger") && !$0.contains("trackpad_swipe = \"4-finger\"") })
 
-        let fourFinger = runDoctor(baseSnapshot(
+        let competingFour = runDoctor(baseSnapshot(
             configuredHideMethod: .auto,
             configuredTrackpadSwipe: .fourFinger,
-            macOSThreeFingerSpaceSwipeEnabled: true
+            macOSFourFingerSpaceSwipeEnabled: true
         ))
-        #expect(fourFinger.code == 0)
-        #expect(!fourFinger.lines.contains { $0.contains("trackpad_swipe") })
+        #expect(competingFour.code == 0)
+        #expect(competingFour.lines.contains { $0.hasPrefix("note  trackpad_swipe is 4-finger") })
 
-        let corner = runDoctor(baseSnapshot(
+        let fourWithoutConflict = runDoctor(baseSnapshot(
+            configuredHideMethod: .auto,
+            configuredTrackpadSwipe: .fourFinger,
+            macOSThreeFingerSpaceSwipeEnabled: true,
+            macOSFourFingerSpaceSwipeEnabled: false
+        ))
+        #expect(fourWithoutConflict.code == 0)
+        #expect(!fourWithoutConflict.lines.contains { $0.contains("trackpad_swipe") })
+
+        let cornerSingle = runDoctor(baseSnapshot(
             configuredHideMethod: .corner,
             configuredTrackpadSwipe: .threeFinger,
             macOSThreeFingerSpaceSwipeEnabled: true
         ))
-        #expect(corner.code == 0)
-        #expect(!corner.lines.contains { $0.contains("trackpad_swipe") })
+        #expect(cornerSingle.code == 0)
+        #expect(!cornerSingle.lines.contains { $0.contains("trackpad_swipe") })
+
+        let multipleDesktops = [DisplaySpaces(display: "A", uuid: "A", shown: 1, spaces: [
+            SpaceEntry(id: 1, kind: .user),
+            SpaceEntry(id: 2, kind: .user),
+        ])]
+        let cornerMultiple = runDoctor(baseSnapshot(
+            configuredHideMethod: .corner,
+            configuredTrackpadSwipe: .threeFinger,
+            displays: multipleDesktops,
+            macOSThreeFingerSpaceSwipeEnabled: true
+        ))
+        #expect(cornerMultiple.code == 0)
+        #expect(cornerMultiple.lines.contains { $0.hasPrefix("note  trackpad_swipe is 3-finger") })
+
+        let offMode = runDoctor(baseSnapshot(
+            configuredHideMethod: .auto,
+            configuredTrackpadSwipe: .off,
+            macOSThreeFingerSpaceSwipeEnabled: true,
+            macOSFourFingerSpaceSwipeEnabled: true
+        ))
+        #expect(offMode.code == 0)
+        #expect(!offMode.lines.contains { $0.contains("trackpad_swipe") })
+    }
+
+    @Test func macOSSpaceSwipeChecksBuiltInAndBluetoothAndRespectsThreeFingerDrag() {
+        let builtIn = "com.apple.AppleMultitouchTrackpad"
+        let bluetooth = "com.apple.driver.AppleBluetoothMultitouch.trackpad"
+
+        #expect(Doctor.macOSSpaceSwipeEnabled(fingers: 3) { suite, key in
+            suite == builtIn && key == "TrackpadThreeFingerHorizSwipeGesture" ? 2 : nil
+        })
+
+        #expect(!Doctor.macOSSpaceSwipeEnabled(fingers: 3) { suite, key in
+            guard suite == builtIn else { return nil }
+            if key == "TrackpadThreeFingerDrag" { return 1 }
+            if key == "TrackpadThreeFingerHorizSwipeGesture" { return 2 }
+            return nil
+        })
+
+        #expect(Doctor.macOSSpaceSwipeEnabled(fingers: 3) { suite, key in
+            if suite == builtIn, key == "TrackpadThreeFingerDrag" { return 1 }
+            if suite == builtIn, key == "TrackpadThreeFingerHorizSwipeGesture" { return 2 }
+            if suite == bluetooth, key == "TrackpadThreeFingerHorizSwipeGesture" { return 2 }
+            return nil
+        })
+
+        #expect(Doctor.macOSSpaceSwipeEnabled(fingers: 4) { suite, key in
+            if suite == builtIn, key == "TrackpadThreeFingerDrag" { return 1 }
+            if suite == builtIn, key == "TrackpadFourFingerHorizSwipeGesture" { return 2 }
+            return nil
+        })
+
+        #expect(Doctor.macOSSpaceSwipeEnabled(fingers: 4) { suite, key in
+            suite == bluetooth && key == "TrackpadFourFingerHorizSwipeGesture" ? 2 : nil
+        })
+
+        #expect(!Doctor.macOSSpaceSwipeEnabled(fingers: 0) { _, _ in 2 })
     }
 }

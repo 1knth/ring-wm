@@ -54,6 +54,7 @@ enum Doctor {
         var outputs: [OutputInfo]
         var autoSwooshEnabled: Bool
         var macOSThreeFingerSpaceSwipeEnabled: Bool = false
+        var macOSFourFingerSpaceSwipeEnabled: Bool = false
         var screensHaveSeparateSpaces: Bool
         var otherTilersWarning: String?
     }
@@ -101,7 +102,8 @@ enum Doctor {
             displays: displays,
             outputs: Displays.current(),
             autoSwooshEnabled: Onboarding.autoSwooshEnabled,
-            macOSThreeFingerSpaceSwipeEnabled: macOSThreeFingerSpaceSwipeEnabled,
+            macOSThreeFingerSpaceSwipeEnabled: macOSSpaceSwipeEnabled(fingers: 3),
+            macOSFourFingerSpaceSwipeEnabled: macOSSpaceSwipeEnabled(fingers: 4),
             screensHaveSeparateSpaces: NSScreen.screensHaveSeparateSpaces,
             otherTilersWarning: OtherTilers.warning()
         )
@@ -230,8 +232,16 @@ enum Doctor {
         } else if !parksHiddenWindows {
             line(.ok, "macOS does not switch Spaces when an app is activated")
         }
-        if !parksHiddenWindows, snapshot.configuredTrackpadSwipe == .threeFinger, snapshot.macOSThreeFingerSpaceSwipeEnabled {
-            line(.note, "trackpad_swipe is 3-finger while macOS 3-finger Space swipe is enabled: set System Settings, Trackpad, More Gestures, \"Swipe between full-screen applications\" to Off or 4 fingers (or set trackpad_swipe = \"4-finger\" / \"off\")")
+        let spaceSwipeCanCompete = !parksHiddenWindows || snapshot.displays.contains(where: \.hasSeveralDesktops)
+        if spaceSwipeCanCompete {
+            switch snapshot.configuredTrackpadSwipe {
+            case .threeFinger where snapshot.macOSThreeFingerSpaceSwipeEnabled:
+                line(.note, "trackpad_swipe is 3-finger while macOS 3-finger Space swipe is enabled: set System Settings, Trackpad, More Gestures, \"Swipe between full-screen applications\" to Off or 4 fingers (or set trackpad_swipe = \"off\")")
+            case .fourFinger where snapshot.macOSFourFingerSpaceSwipeEnabled:
+                line(.note, "trackpad_swipe is 4-finger while macOS 4-finger Space swipe is enabled: set System Settings, Trackpad, More Gestures, \"Swipe between full-screen applications\" to Off (or set trackpad_swipe = \"off\")")
+            default:
+                break
+            }
         }
         if snapshot.screensHaveSeparateSpaces {
             line(.ok, "displays have separate Spaces")
@@ -297,9 +307,27 @@ enum Doctor {
         )
     }
 
-    static var macOSThreeFingerSpaceSwipeEnabled: Bool {
-        let value = UserDefaults(suiteName: "com.apple.AppleMultitouchTrackpad")?.object(forKey: "TrackpadThreeFingerHorizSwipeGesture") as? Int
-        return value == 2
+    private static let trackpadSuites = [
+        "com.apple.AppleMultitouchTrackpad",
+        "com.apple.driver.AppleBluetoothMultitouch.trackpad",
+    ]
+
+    static func macOSSpaceSwipeEnabled(
+        fingers: Int,
+        read: (String, String) -> Int? = { suite, key in
+            UserDefaults(suiteName: suite)?.object(forKey: key) as? Int
+        }
+    ) -> Bool {
+        let gestureKey: String
+        switch fingers {
+        case 3: gestureKey = "TrackpadThreeFingerHorizSwipeGesture"
+        case 4: gestureKey = "TrackpadFourFingerHorizSwipeGesture"
+        default: return false
+        }
+        return trackpadSuites.contains { suite in
+            if fingers == 3, read(suite, "TrackpadThreeFingerDrag") == 1 { return false }
+            return read(suite, gestureKey) == 2
+        }
     }
 
     private static func systemVersion() -> (version: String, build: String?, major: Int) {

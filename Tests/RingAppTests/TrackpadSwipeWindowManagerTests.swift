@@ -124,12 +124,25 @@ private let plainConfig = "default_border none\ndefault_floating_border none\n"
     h.wm.isPausedForPermission = false
     h.settle()
 
+    h.wm.isStartingUp = true
+    h.input.onAction?(.trackpadSwipe(.next))
+    h.settle()
+    #expect(h.tree.focusedWorkspace?.name == "1")
+    h.wm.isStartingUp = false
+
     h.wm.isMissionControlActive = true
     h.input.onAction?(.trackpadSwipe(.next))
     h.settle()
     #expect(h.tree.focusedWorkspace?.name == "1")
     h.wm.isMissionControlActive = false
     h.settle()
+
+    h.pressMouse(at: CGPoint(x: 200, y: 200))
+    #expect(h.wm.held != nil)
+    h.input.onAction?(.trackpadSwipe(.next))
+    h.settle()
+    #expect(h.tree.focusedWorkspace?.name == "1")
+    h.releaseMouse()
 
     h.input.onAction?(.dragBegan(.move, at: CGPoint(x: 200, y: 200)))
     #expect(h.wm.modifierDrag != nil)

@@ -114,7 +114,7 @@ public final class InputTap {
             autoreleasepool {
                 guard let nsEvent = NSEvent(cgEvent: event), nsEvent.type == .gesture else { return nil }
                 return nsEvent.touches(matching: .touching, in: nil).compactMap { touch in
-                    guard touch.type == .indirect, let id = touch.identity as? AnyHashable else { return nil }
+                    guard touch.type == .indirect, !touch.isResting, let id = touch.identity as? AnyHashable else { return nil }
                     let position = touch.normalizedPosition
                     return TrackpadTouchSample(id: id, x: position.x, y: position.y)
                 }
@@ -456,7 +456,7 @@ public final class InputTap {
     private func handleGesture(_ event: CGEvent, at now: TimeInterval) {
         guard trackpadSwipe.fingers > 0, !isSuspended else { return }
         guard let touches = environment.gestureTouches(event) else { return }
-        let buttonsPressed = environment.hasPressedMouseButtons() || activeDrag != nil
+        let buttonsPressed = environment.hasPressedMouseButtons() || activeDrag != nil || !swallowedButtons.isEmpty
         if let direction = trackpadSwipe.process(touches: touches, now: now, buttonsPressed: buttonsPressed) {
             post(.trackpadSwipe(direction))
         }
