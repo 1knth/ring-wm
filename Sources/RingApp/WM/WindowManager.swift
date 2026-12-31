@@ -1,4 +1,5 @@
 import CoreGraphics
+import RingInput
 import RingLang
 import RingModel
 import RingPolicy
@@ -633,7 +634,17 @@ final class WindowManager {
             modifierDragEnded(at: point)
         case .pointerMoved(let point):
             pointerMoved(to: point)
+        case .trackpadSwipe(let direction):
+            handleTrackpadSwipe(direction)
         }
+    }
+
+    private func handleTrackpadSwipe(_ direction: TrackpadSwipeDirection) {
+        guard isRunning, !isPausedForPermission, !isMissionControlActive, modifierDrag == nil else { return }
+        guard tree.fullscreenCon(in: tree.root, mode: .global) == nil else { return }
+        guard let target = tree.swipeWorkspace(next: direction == .next, wrap: config.trackpadSwipeWrap) else { return }
+        tree.show(workspace: target)
+        scheduleCommit()
     }
 
     // MARK: Config

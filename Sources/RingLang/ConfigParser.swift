@@ -356,7 +356,8 @@ struct ConfigReader {
         "ipc_socket", "ipc-socket", "ipc_kill_timeout", "restart_state", "popup_during_fullscreen", "tiling_drag",
         "exec_always", "exec", "client.background", "client.focused_inactive", "client.focused_tab_title",
         "client.focused", "client.unfocused", "client.urgent", "client.placeholder", "gaps", "smart_borders",
-        "smart_gaps", "output", "on", "start_at_login", "hide_method", "tab_bars", "accordion_padding", "animation_duration")
+        "smart_gaps", "output", "on", "start_at_login", "hide_method", "tab_bars", "accordion_padding", "animation_duration",
+        "trackpad_swipe_natural", "trackpad_swipe_wrap", "trackpad_swipe")
 
     /// One top-level directive. Returns whether the line is done (an end token was read).
     private mutating func initial(_ s: inout Scanner, _ line: LineContext,
@@ -548,6 +549,30 @@ struct ConfigReader {
             } else {
                 report(line, column: column(s, start), "animation_duration must be between 0 and 1000 milliseconds")
             }
+            return true
+        case "trackpad_swipe_natural", "trackpad_swipe_wrap":
+            let value = try word(&s)
+            let start = s.tokenStart
+            _ = try s.next(.end)
+            if isTrueWord(value) {
+                if keyword == "trackpad_swipe_natural" { config.trackpadSwipeNatural = true }
+                else { config.trackpadSwipeWrap = true }
+            } else if isFalseWord(value) {
+                if keyword == "trackpad_swipe_natural" { config.trackpadSwipeNatural = false }
+                else { config.trackpadSwipeWrap = false }
+            } else {
+                report(line, column: column(s, start), "Invalid \(keyword) \"\(value)\" (expected yes/no or true/false)")
+            }
+            return true
+        case "trackpad_swipe":
+            let value = try word(&s)
+            let start = s.tokenStart
+            _ = try s.next(.end)
+            guard let mode = TrackpadSwipe(rawValue: value.lowercased()) else {
+                report(line, column: column(s, start), "Invalid trackpad_swipe \"\(value)\" (expected \"off\", \"3-finger\", or \"4-finger\")")
+                return true
+            }
+            config.trackpadSwipe = mode
             return true
         default: // hide_method
             config.hideMethod = HideMethod(rawValue: try literal(&s, "auto", "stage", "space", "corner")) ?? .auto

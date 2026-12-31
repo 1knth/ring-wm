@@ -54,6 +54,9 @@ mod = "Alt"
 floating_modifier = "$mod"
 focus_follows_mouse = false
 workspace_scope = "output"
+trackpad_swipe = "3-finger"       # "3-finger", "4-finger", or "off"
+trackpad_swipe_natural = true     # true: swipe left for next workspace, right for previous
+trackpad_swipe_wrap = false       # true: wrap from last workspace to first and vice versa
 accordion_padding = 30
 animation_duration = 0   # try 150: milliseconds a moved window takes to glide; 0 jumps
 start_at_login = true
@@ -134,6 +137,8 @@ The default config sets `mod = "Alt"` (or `set $mod Alt` in i3 `config`).
 
 Mouse dragging: hold `floating_modifier` (default `$mod`) and drag floating windows, or drag tiled windows to swap/drop them when `tiling_drag` includes `modifier` or `titlebar`.
 
+Trackpad swipe: swipe horizontally with 3 fingers (default `trackpad_swipe = "3-finger"`; also supports `"4-finger"` or `"off"`) to switch to the next or previous user workspace on the focused monitor, skipping internal and `agent` workspaces. Swipe direction defaults to natural (`trackpad_swipe_natural = true`: fingers left → next, right → previous) and stops at the first and last workspace (`trackpad_swipe_wrap = false`). On macOS 15–27.2 (or whenever macOS's built-in 3-finger Space swipe is enabled), set **System Settings → Trackpad → More Gestures → Swipe between full-screen applications** to **Off** or **4 fingers** so macOS does not compete with `ring` (or set `trackpad_swipe = "4-finger"` / `"off"`).
+
 ### Ring-specific config directives
 
 In addition to standard i3 directives (`bindsym`, `bindcode`, `mode`, `gaps`, `default_border`, `default_floating_border`, `smart_borders`, `smart_gaps`, `hide_edge_borders`, `client.*`, `for_window`, `assign`, `no_focus`, `exec`, `exec_always`, `include`, `bar`, `workspace ... output`, `focus_follows_mouse`, `mouse_warping`, `workspace_auto_back_and_forth`), `ring` adds macOS-specific directives:
@@ -146,6 +151,14 @@ In addition to standard i3 directives (`bindsym`, `bindcode`, `mode`, `gaps`, `d
 # Output commands (`focus output`, `move container to output`, `move workspace to output`) also accept
 # 1-based monitor indices ordered primary first, then left-to-right, then top-to-bottom.
 workspace_scope output
+
+# Horizontal trackpad swipe workspace switching on the focused monitor:
+#   3-finger (default), 4-finger, or off
+trackpad_swipe 3-finger
+# Match macOS natural direction (fingers left -> next, fingers right -> previous).
+trackpad_swipe_natural yes
+# Stop at the first/last user workspace on the monitor (`no`, default) or wrap around (`yes`).
+trackpad_swipe_wrap no
 
 # Horizontal peeking strip width (in points) for `layout accordion` (and `workspace_layout accordion`).
 # Default is 30; set to 0 to hide peeking neighbors.

@@ -1,3 +1,4 @@
+import AppKit
 import Carbon.HIToolbox
 import CoreGraphics
 import RingTrace
@@ -27,6 +28,7 @@ public enum InputEvent: Equatable, Sendable {
     /// The pointer moved (`focus_follows_mouse`), throttled to `mouseMoveInterval`. Only while
     /// `reportsMouseMoves` is on.
     case mouseMoved(location: CGPoint)
+    case trackpadSwipe(TrackpadSwipeDirection)
 }
 
 public struct MouseDown: Equatable, Sendable {
@@ -89,17 +91,34 @@ public final class InputTap {
         public var isKeyDown: (CGKeyCode) -> Bool
         /// The same for a mouse button, by X11 number.
         public var isButtonDown: (Int) -> Bool
+        public var gestureTouches: (CGEvent) -> [TrackpadTouchSample]?
+        public var hasPressedMouseButtons: () -> Bool
 
         public init(now: @escaping () -> TimeInterval,
                     async: @escaping (@escaping () -> Void) -> Void,
                     asyncAfter: @escaping (TimeInterval, @escaping () -> Void) -> Void,
                     isKeyDown: @escaping (CGKeyCode) -> Bool,
-                    isButtonDown: @escaping (Int) -> Bool) {
+                    isButtonDown: @escaping (Int) -> Bool,
+                    gestureTouches: @escaping (CGEvent) -> [TrackpadTouchSample]? = Environment.extractGestureTouches,
+                    hasPressedMouseButtons: @escaping () -> Bool = { NSEvent.pressedMouseButtons != 0 }) {
             self.now = now
             self.async = async
             self.asyncAfter = asyncAfter
             self.isKeyDown = isKeyDown
             self.isButtonDown = isButtonDown
+            self.gestureTouches = gestureTouches
+            self.hasPressedMouseButtons = hasPressedMouseButtons
+        }
+
+        public static func extractGestureTouches(_ event: CGEvent) -> [TrackpadTouchSample]? {
+            autoreleasepool {
+                guard let nsEvent = NSEvent(cgEvent: event), nsEvent.type == .gesture else { return nil }
+                return nsEvent.touches(matching: .touching, in: nil).compactMap { touch in
+                    guard touch.type == .indirect, let id = touch.identity as? AnyHashable else { return nil }
+                    let position = touch.normalizedPosition
+                    return TrackpadTouchSample(id: id, x: position.x, y: position.y)
+                }
+            }
         }
 
         public static var live: Environment {
@@ -122,12 +141,15 @@ public final class InputTap {
         }
     }
 
+    public static let gestureEventType = CGEventType(rawValue: 29)!
+
     /// The events the tap asks for. Modifier changes are not among them: every event carries the flags.
     public static let tappedEvents: [CGEventType] = [
         .keyDown, .keyUp,
         .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp,
         .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
         .mouseMoved, .scrollWheel,
+        gestureEventType,
     ]
 
     // MARK: Owner hooks
@@ -162,6 +184,23 @@ public final class InputTap {
         set {
             keys.isSuspended = newValue
             pointer.isSuspended = newValue
+            if newValue { trackpadSwipe.reset() }
+        }
+    }
+
+    public var trackpadSwipeFingers: Int {
+        get { trackpadSwipe.fingers }
+        set {
+            trackpadSwipe.fingers = newValue
+            trackpadSwipe.reset()
+        }
+    }
+
+    public var trackpadSwipeNatural: Bool {
+        get { trackpadSwipe.natural }
+        set {
+            trackpadSwipe.natural = newValue
+            trackpadSwipe.reset()
         }
     }
 
@@ -208,6 +247,7 @@ public final class InputTap {
     private let environment: Environment
     private var keys = KeyMatcher()
     private var pointer = PointerMatcher()
+    private var trackpadSwipe = TrackpadSwipeRecognizer(fingers: 0)
     private var throttle = MoveThrottle(interval: 0.05)
     private var moveFlushToken = 0
     private var lastLocation = CGPoint.zero
@@ -261,6 +301,7 @@ public final class InputTap {
         if let drag = pointer.drag { post(.dragEnded(drag, location: lastLocation)) }
         keys.reset()
         pointer.reset()
+        trackpadSwipe.reset()
         throttle.reset()
         moveFlushToken &+= 1
     }
@@ -305,6 +346,10 @@ public final class InputTap {
         let isTapNotice = type == .tapDisabledByTimeout || type == .tapDisabledByUserInput
         if !isTapNotice, event.getIntegerValueField(.eventSourceUnixProcessID) == ownProcessID { return false }
         let now = environment.now()
+        if type == Self.gestureEventType {
+            handleGesture(event, at: now)
+            return false
+        }
         switch DecodedEvent(type: type, event: event, timestamp: now) {
         case .key(let keyCode, let isDown, let isRepeat, let modifiers):
             let swallow = key(keyCode, isDown: isDown, isRepeat: isRepeat, modifiers: modifiers, at: now)
@@ -408,9 +453,19 @@ public final class InputTap {
                                shouldSwallowMouseDown: shouldSwallowMouseDown)
     }
 
+    private func handleGesture(_ event: CGEvent, at now: TimeInterval) {
+        guard trackpadSwipe.fingers > 0, !isSuspended else { return }
+        guard let touches = environment.gestureTouches(event) else { return }
+        let buttonsPressed = environment.hasPressedMouseButtons() || activeDrag != nil
+        if let direction = trackpadSwipe.process(touches: touches, now: now, buttonsPressed: buttonsPressed) {
+            post(.trackpadSwipe(direction))
+        }
+    }
+
     /// macOS disabled the tap for a moment, so ups and releases may have gone by unseen: drop whatever
     /// is no longer physically held, so it does not stay swallowed or keep a drag open.
     private func recoverLostEvents() {
+        trackpadSwipe.reset()
         for keyCode in keys.swallowedKeys where !environment.isKeyDown(keyCode) {
             keys.forgetKey(keyCode)
         }

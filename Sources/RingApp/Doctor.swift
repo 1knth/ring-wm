@@ -44,6 +44,7 @@ enum Doctor {
         var configErrorCount: Int
         var configWarnings: [(message: String, line: Int)]
         var configuredHideMethod: HideMethod
+        var configuredTrackpadSwipe: TrackpadSwipe = .threeFinger
         var socketPath: String
         var running: RunningRing?
         var runningPIDWithoutIPC: pid_t?
@@ -52,6 +53,7 @@ enum Doctor {
         var displays: [DisplaySpaces]
         var outputs: [OutputInfo]
         var autoSwooshEnabled: Bool
+        var macOSThreeFingerSpaceSwipeEnabled: Bool = false
         var screensHaveSeparateSpaces: Bool
         var otherTilersWarning: String?
     }
@@ -90,6 +92,7 @@ enum Doctor {
             configErrorCount: loaded.errors.count,
             configWarnings: loaded.warnings.map { ($0.message, $0.line) },
             configuredHideMethod: loaded.config.hideMethod,
+            configuredTrackpadSwipe: loaded.config.trackpadSwipe,
             socketPath: socket,
             running: running,
             runningPIDWithoutIPC: pidWithoutIPC,
@@ -98,6 +101,7 @@ enum Doctor {
             displays: displays,
             outputs: Displays.current(),
             autoSwooshEnabled: Onboarding.autoSwooshEnabled,
+            macOSThreeFingerSpaceSwipeEnabled: macOSThreeFingerSpaceSwipeEnabled,
             screensHaveSeparateSpaces: NSScreen.screensHaveSeparateSpaces,
             otherTilersWarning: OtherTilers.warning()
         )
@@ -226,6 +230,9 @@ enum Doctor {
         } else if !parksHiddenWindows {
             line(.ok, "macOS does not switch Spaces when an app is activated")
         }
+        if !parksHiddenWindows, snapshot.configuredTrackpadSwipe == .threeFinger, snapshot.macOSThreeFingerSpaceSwipeEnabled {
+            line(.note, "trackpad_swipe is 3-finger while macOS 3-finger Space swipe is enabled: set System Settings, Trackpad, More Gestures, \"Swipe between full-screen applications\" to Off or 4 fingers (or set trackpad_swipe = \"4-finger\" / \"off\")")
+        }
         if snapshot.screensHaveSeparateSpaces {
             line(.ok, "displays have separate Spaces")
         } else {
@@ -288,6 +295,11 @@ enum Doctor {
             hideMethod: json["hide_method"] as? String,
             pausedForPermission: json["paused_for_permission"] as? Bool
         )
+    }
+
+    static var macOSThreeFingerSpaceSwipeEnabled: Bool {
+        let value = UserDefaults(suiteName: "com.apple.AppleMultitouchTrackpad")?.object(forKey: "TrackpadThreeFingerHorizSwipeGesture") as? Int
+        return value == 2
     }
 
     private static func systemVersion() -> (version: String, build: String?, major: Int) {

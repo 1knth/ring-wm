@@ -599,3 +599,41 @@ func parseConfig(_ text: String, files: [String: String] = [:],
     #expect(ConfigParser.parse("animation_duration 1001\n").errors.count == 1)
     #expect(ConfigParser.parse("animation_duration -1\n").errors.count == 1)
 }
+
+@Test func legacyConfigReadsAndValidatesTrackpadSwipeSettings() {
+    let defaults = ConfigParser.parse("")
+    #expect(defaults.errors.isEmpty)
+    #expect(defaults.config.trackpadSwipe == .threeFinger)
+    #expect(defaults.config.trackpadSwipeNatural == true)
+    #expect(defaults.config.trackpadSwipeWrap == false)
+
+    let custom = ConfigParser.parse("""
+        trackpad_swipe 4-finger
+        trackpad_swipe_natural no
+        trackpad_swipe_wrap yes
+        """)
+    #expect(custom.errors.isEmpty)
+    #expect(custom.config.trackpadSwipe == .fourFinger)
+    #expect(custom.config.trackpadSwipeNatural == false)
+    #expect(custom.config.trackpadSwipeWrap == true)
+
+    let off = ConfigParser.parse("trackpad_swipe off\ntrackpad_swipe_natural true\ntrackpad_swipe_wrap false\n")
+    #expect(off.errors.isEmpty)
+    #expect(off.config.trackpadSwipe == .off)
+    #expect(off.config.trackpadSwipeNatural == true)
+    #expect(off.config.trackpadSwipeWrap == false)
+
+    let invalid = ConfigParser.parse("""
+        trackpad_swipe 2-finger
+        trackpad_swipe_natural maybe
+        trackpad_swipe_wrap bogus
+        trackpad_swipe 3-finger extra
+        """)
+    #expect(invalid.errors.count == 4)
+    #expect(invalid.errors[0].message.contains("trackpad_swipe"))
+    #expect(invalid.errors[1].message.contains("trackpad_swipe_natural"))
+    #expect(invalid.errors[2].message.contains("trackpad_swipe_wrap"))
+    #expect(invalid.config.trackpadSwipe == .threeFinger)
+    #expect(invalid.config.trackpadSwipeNatural == true)
+    #expect(invalid.config.trackpadSwipeWrap == false)
+}

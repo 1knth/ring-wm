@@ -777,3 +777,50 @@ func windowsTakeAFreeNumberWhenTheirsIsAssignedToAnotherMonitor(focusUnplugged: 
     #expect(monitorTwoAssigned.parent === m2)
     expectSound(tree)
 }
+
+@Test func swipeWorkspaceFollowsCanonicalOrderSkipsAgentsAndRespectsWrap() {
+    let tree = twoOutputs()
+    populate(tree, ["1", "3", "web", "agent", "agent-qa", "mail"])
+    go(tree, "2")
+    populate(tree, ["2", "notes"])
+
+    go(tree, "1")
+    #expect(tree.swipeWorkspace(next: false, wrap: false) == nil)
+    #expect(tree.swipeWorkspace(next: false, wrap: true)?.name == "mail")
+
+    var forward: [String] = []
+    while let target = tree.swipeWorkspace(next: true, wrap: false) {
+        forward.append(target.name)
+        tree.show(workspace: target)
+    }
+    #expect(forward == ["3", "web", "mail"])
+    #expect(tree.swipeWorkspace(next: true, wrap: false) == nil)
+    #expect(tree.swipeWorkspace(next: true, wrap: true)?.name == "1")
+
+    var backward: [String] = []
+    while let target = tree.swipeWorkspace(next: false, wrap: false) {
+        backward.append(target.name)
+        tree.show(workspace: target)
+    }
+    #expect(backward == ["web", "3", "1"])
+
+    go(tree, "agent")
+    #expect(tree.swipeWorkspace(next: true, wrap: false)?.name == "mail")
+    #expect(tree.swipeWorkspace(next: false, wrap: false)?.name == "web")
+
+    go(tree, "2")
+    #expect(tree.swipeWorkspace(next: true, wrap: false)?.name == "notes")
+    #expect(tree.swipeWorkspace(next: false, wrap: false) == nil)
+    expectSound(tree)
+}
+
+@Test func swipeWorkspaceIsNoOpWithSingleUserWorkspaceEvenWithAgentsAndWrap() {
+    let tree = oneOutput()
+    populate(tree, ["1", "agent", "agent-web"])
+    go(tree, "1")
+    #expect(tree.swipeWorkspace(next: true, wrap: false) == nil)
+    #expect(tree.swipeWorkspace(next: false, wrap: false) == nil)
+    #expect(tree.swipeWorkspace(next: true, wrap: true) == nil)
+    #expect(tree.swipeWorkspace(next: false, wrap: true) == nil)
+    expectSound(tree)
+}

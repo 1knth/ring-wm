@@ -60,6 +60,10 @@ public extension Tree {
     /// i3 keeps names starting with two underscores for itself (`strncasecmp(name, "__", 2)`).
     internal static func isInternalWorkspaceName(_ name: String) -> Bool { name.hasPrefix("__") }
 
+    static func isAgentWorkspaceName(_ name: String) -> Bool {
+        name == "agent" || name.hasPrefix("agent-")
+    }
+
     func existingWorkspace(named name: String) -> Con? {
         workspaces.first { $0.name == name }
     }

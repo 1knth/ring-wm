@@ -12,6 +12,7 @@ private func baseSnapshot(
     osMajor: Int = 15,
     grantsPerApp: Bool = false,
     configuredHideMethod: HideMethod = .auto,
+    configuredTrackpadSwipe: TrackpadSwipe = .threeFinger,
     running: Doctor.RunningRing? = Doctor.RunningRing(
         humanReadable: "ring 0.4 (speaks i3 4.23)",
         accessibilityGranted: true,
@@ -28,6 +29,7 @@ private func baseSnapshot(
     outputs: [OutputInfo] = [OutputInfo(name: "Built-in", uuid: "A", frame: CGRect(x: 0, y: 0, width: 1440, height: 900),
                                         visibleFrame: CGRect(x: 0, y: 25, width: 1440, height: 875), isPrimary: true, scale: 2)],
     autoSwooshEnabled: Bool = false,
+    macOSThreeFingerSpaceSwipeEnabled: Bool = false,
     screensHaveSeparateSpaces: Bool = true,
     otherTilersWarning: String? = nil
 ) -> Doctor.Snapshot {
@@ -44,6 +46,7 @@ private func baseSnapshot(
         configErrorCount: 0,
         configWarnings: [],
         configuredHideMethod: configuredHideMethod,
+        configuredTrackpadSwipe: configuredTrackpadSwipe,
         socketPath: "/tmp/ring.sock",
         running: running,
         runningPIDWithoutIPC: runningPIDWithoutIPC,
@@ -52,6 +55,7 @@ private func baseSnapshot(
         displays: displays,
         outputs: outputs,
         autoSwooshEnabled: autoSwooshEnabled,
+        macOSThreeFingerSpaceSwipeEnabled: macOSThreeFingerSpaceSwipeEnabled,
         screensHaveSeparateSpaces: screensHaveSeparateSpaces,
         otherTilersWarning: otherTilersWarning
     )
@@ -248,5 +252,31 @@ private func runDoctor(_ snapshot: Doctor.Snapshot) -> (code: Int32, lines: [Str
         #expect(result.lines.contains("ok    Device Control and Data Access is granted to ring"))
         #expect(result.lines.contains("note  corner radii: SkyLight query missing; using 12 pt fallback"))
         #expect(result.lines.contains("      not found in SkyLight: SLSWindowIteratorGetCornerRadii"))
+    }
+
+    @Test func trackpadSwipeConflictNoteAppearsOnlyWhenThreeFingerCompetesWithSpaces() {
+        let competing = runDoctor(baseSnapshot(
+            configuredHideMethod: .auto,
+            configuredTrackpadSwipe: .threeFinger,
+            macOSThreeFingerSpaceSwipeEnabled: true
+        ))
+        #expect(competing.code == 0)
+        #expect(competing.lines.contains { $0.hasPrefix("note  trackpad_swipe is 3-finger") })
+
+        let fourFinger = runDoctor(baseSnapshot(
+            configuredHideMethod: .auto,
+            configuredTrackpadSwipe: .fourFinger,
+            macOSThreeFingerSpaceSwipeEnabled: true
+        ))
+        #expect(fourFinger.code == 0)
+        #expect(!fourFinger.lines.contains { $0.contains("trackpad_swipe") })
+
+        let corner = runDoctor(baseSnapshot(
+            configuredHideMethod: .corner,
+            configuredTrackpadSwipe: .threeFinger,
+            macOSThreeFingerSpaceSwipeEnabled: true
+        ))
+        #expect(corner.code == 0)
+        #expect(!corner.lines.contains { $0.contains("trackpad_swipe") })
     }
 }

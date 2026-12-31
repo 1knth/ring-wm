@@ -100,6 +100,8 @@ final class InputBridge: Input {
     func load(_ config: Config) -> [String] {
         self.config = config
         tap.dragModifier = modifiers(config.floatingModifier)
+        tap.trackpadSwipeFingers = config.trackpadSwipe.fingers
+        tap.trackpadSwipeNatural = config.trackpadSwipeNatural
         return resolve()
     }
 
@@ -197,6 +199,8 @@ final class InputBridge: Input {
             if press.button == MouseButton.left { onAction?(.leftMouseDown(at: press.location)) }
         case .scroll:
             break
+        case .trackpadSwipe(let direction):
+            onAction?(.trackpadSwipe(direction))
         }
     }
 }

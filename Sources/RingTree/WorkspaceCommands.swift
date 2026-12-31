@@ -45,6 +45,22 @@ public extension Tree {
             return target
         }
     }
+
+    func swipeWorkspace(next: Bool, wrap: Bool = false) -> Con? {
+        guard let current = focusedWorkspace, !current.isInternal, let output = current.parent else { return nil }
+        let all = output.nodes.filter { $0.kind == .workspace && !$0.isInternal }
+        guard let index = all.firstIndex(where: { $0 === current }) else { return nil }
+        let isUser: (Con) -> Bool = { !Self.isAgentWorkspaceName($0.name) }
+        if next {
+            if let after = all[(index + 1)...].first(where: isUser) { return after }
+            guard wrap, let first = all[..<index].first(where: isUser) else { return nil }
+            return first
+        } else {
+            if let before = all[..<index].last(where: isUser) { return before }
+            guard wrap, let last = all[(index + 1)...].last(where: isUser) else { return nil }
+            return last
+        }
+    }
 }
 
 private extension Tree {
