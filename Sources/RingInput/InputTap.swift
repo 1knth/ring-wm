@@ -1,6 +1,7 @@
 import AppKit
 import Carbon.HIToolbox
 import CoreGraphics
+import RingPrivate
 import RingTrace
 import Foundation
 
@@ -111,14 +112,10 @@ public final class InputTap {
         }
 
         public static func extractGestureTouches(_ event: CGEvent) -> [TrackpadTouchSample]? {
-            autoreleasepool {
-                guard let nsEvent = NSEvent(cgEvent: event), nsEvent.type == .gesture else { return nil }
-                return nsEvent.touches(matching: .touching, in: nil).compactMap { touch in
-                    guard touch.type == .indirect, !touch.isResting, let id = touch.identity as? AnyHashable else { return nil }
-                    let position = touch.normalizedPosition
-                    return TrackpadTouchSample(id: id, x: position.x, y: position.y)
-                }
-            }
+            var touches = [RNTouch](repeating: RNTouch(), count: 16)
+            let count = rn_gesture_touches(event, &touches, touches.count)
+            guard count != RNTouchesNotReported else { return nil }
+            return touches.prefix(count).map { TrackpadTouchSample(id: Int($0.finger), x: $0.x, y: $0.y) }
         }
 
         public static var live: Environment {
@@ -149,7 +146,6 @@ public final class InputTap {
         .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp,
         .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
         .mouseMoved, .scrollWheel,
-        gestureEventType,
     ]
 
     // MARK: Owner hooks
@@ -165,9 +161,13 @@ public final class InputTap {
     /// Whether the owner takes this press for itself, or this scroll (buttons 4 to 7, only asked with
     /// modifiers held). Asked inside the callback, after mouse bindings and the drag passed on it.
     public var shouldSwallowMouseDown: (Int, CGPoint, Modifiers) -> Bool = { _, _, _ in false }
+    public var onGestureTapFailed: (() -> Void)?
     public var shouldReenable: (() -> Bool)? {
         get { tap.shouldReenable }
-        set { tap.shouldReenable = newValue }
+        set {
+            tap.shouldReenable = newValue
+            gestureTap.shouldReenable = newValue
+        }
     }
 
     public var allowedPointerRects: [CGRect] {
@@ -185,6 +185,7 @@ public final class InputTap {
             keys.isSuspended = newValue
             pointer.isSuspended = newValue
             if newValue { trackpadSwipe.reset() }
+            syncGestureTap()
         }
     }
 
@@ -193,6 +194,8 @@ public final class InputTap {
         set {
             trackpadSwipe.fingers = newValue
             trackpadSwipe.reset()
+            reportedGestureTapFailure = false
+            syncGestureTap()
         }
     }
 
@@ -247,7 +250,9 @@ public final class InputTap {
     private let environment: Environment
     private var keys = KeyMatcher()
     private var pointer = PointerMatcher()
+    private var pressedButtons: Set<Int> = []
     private var trackpadSwipe = TrackpadSwipeRecognizer(fingers: 0)
+    private var reportedGestureTapFailure = false
     private var throttle = MoveThrottle(interval: 0.05)
     private var moveFlushToken = 0
     private var lastLocation = CGPoint.zero
@@ -257,6 +262,7 @@ public final class InputTap {
     private var drainScheduled = false
     private let ownProcessID = Int64(getpid())
     let tap: EventTap
+    let gestureTap: EventTap
 
     /// Lets the tap's handler reach the `InputTap` without keeping it alive.
     private final class Relay {
@@ -272,35 +278,85 @@ public final class InputTap {
         tap = EventTap(mode: mode, events: Self.tappedEvents) { type, event in
             relay.target?.handle(type, event) ?? false
         }
+        gestureTap = EventTap(mode: .listenOnly, events: [Self.gestureEventType]) { type, event in
+            relay.target?.handleGestureTap(type, event)
+            return false
+        }
         tap.onStopped = {
             relay.target?.stop()
+        }
+        gestureTap.onStopped = {
+            relay.target?.trackpadSwipe.reset()
         }
         relay.target = self
     }
 
     deinit {
         tap.stop()
+        gestureTap.stop()
     }
 
     // MARK: Lifecycle
 
     public var isRunning: Bool { tap.isRunning }
     public var isEnabled: Bool { tap.isEnabled }
+    public var isGestureTapRunning: Bool { gestureTap.isEnabled }
+
+    private var wantsGestureTap: Bool {
+        tap.isRunning && trackpadSwipe.fingers > 0 && !isSuspended
+    }
+
+    private func syncGestureTap(retryFailed: Bool = true) {
+        guard wantsGestureTap else {
+            gestureTap.stop()
+            reportedGestureTapFailure = false
+            return
+        }
+        if gestureTap.isRunning, !gestureTap.isEnabled {
+            gestureTap.stop()
+            trackpadSwipe.reset()
+        }
+        guard !gestureTap.isRunning, retryFailed || !reportedGestureTapFailure else { return }
+        if gestureTap.start() {
+            reportedGestureTapFailure = false
+        } else if !reportedGestureTapFailure {
+            reportedGestureTapFailure = true
+            onGestureTapFailed?()
+        }
+    }
+
+    public func checkGestureTap() {
+        syncGestureTap(retryFailed: false)
+    }
+
+    public func resetTrackpadSwipe() {
+        trackpadSwipe.reset()
+        reportedGestureTapFailure = false
+        if gestureTap.isRunning {
+            gestureTap.stop()
+        }
+        syncGestureTap()
+    }
 
     /// Installs the tap on the main run loop. False when macOS refused (no Accessibility permission
     /// yet); call again later. True when it is already running.
     @discardableResult
     public func start() -> Bool {
-        tap.start()
+        guard tap.start() else { return false }
+        syncGestureTap()
+        return true
     }
 
     /// Removes the tap. Held keys and buttons are forgotten, since their releases will not be seen, and a
     /// drag in progress is reported ended where the pointer was last seen.
     public func stop() {
         tap.stop()
+        gestureTap.stop()
+        reportedGestureTapFailure = false
         if let drag = pointer.drag { post(.dragEnded(drag, location: lastLocation)) }
         keys.reset()
         pointer.reset()
+        pressedButtons.removeAll()
         trackpadSwipe.reset()
         throttle.reset()
         moveFlushToken &+= 1
@@ -346,10 +402,6 @@ public final class InputTap {
         let isTapNotice = type == .tapDisabledByTimeout || type == .tapDisabledByUserInput
         if !isTapNotice, event.getIntegerValueField(.eventSourceUnixProcessID) == ownProcessID { return false }
         let now = environment.now()
-        if type == Self.gestureEventType {
-            handleGesture(event, at: now)
-            return false
-        }
         switch DecodedEvent(type: type, event: event, timestamp: now) {
         case .key(let keyCode, let isDown, let isRepeat, let modifiers):
             let swallow = key(keyCode, isDown: isDown, isRepeat: isRepeat, modifiers: modifiers, at: now)
@@ -364,6 +416,8 @@ public final class InputTap {
             return buttonUp(button, at: location, modifiers: modifiers)
         case .dragged(let button, let location, _):
             lastLocation = location
+            pressedButtons.insert(button)
+            trackpadSwipe.cancelActiveGesture()
             switch pointer.dragged(button) {
             case .passed:
                 return false
@@ -375,6 +429,9 @@ public final class InputTap {
             }
         case .moved(let location, _):
             lastLocation = location
+            if !pressedButtons.isEmpty, !environment.hasPressedMouseButtons() {
+                pressedButtons.removeAll()
+            }
             if reportsMouseMoves { recordMove(location, at: now) }
             return false
         case .scroll(let sample):
@@ -404,6 +461,8 @@ public final class InputTap {
                             time: TimeInterval) -> Bool {
         activity.lastMouseDown = time
         lastLocation = location
+        pressedButtons.insert(button)
+        trackpadSwipe.cancelActiveGesture()
         // A press of a button ring still thinks is held means its release was lost.
         if let stale = pointer.forgetButton(button) { post(.dragEnded(stale, location: location)) }
         let press = pointer.buttonDown(button, at: location, modifiers: modifiers, queries: queries)
@@ -422,6 +481,7 @@ public final class InputTap {
 
     private func buttonUp(_ button: Int, at location: CGPoint, modifiers: Modifiers) -> Bool {
         lastLocation = location
+        pressedButtons.remove(button)
         let release = pointer.buttonUp(button, modifiers: modifiers)
         if let drag = release.endedDrag { post(.dragEnded(drag, location: location)) }
         if let fired = release.fired, let region = release.region {
@@ -453,11 +513,20 @@ public final class InputTap {
                                shouldSwallowMouseDown: shouldSwallowMouseDown)
     }
 
-    private func handleGesture(_ event: CGEvent, at now: TimeInterval) {
-        guard trackpadSwipe.fingers > 0, !isSuspended else { return }
-        guard let touches = environment.gestureTouches(event) else { return }
-        let buttonsPressed = environment.hasPressedMouseButtons() || activeDrag != nil || !swallowedButtons.isEmpty
-        if let direction = trackpadSwipe.process(touches: touches, now: now, buttonsPressed: buttonsPressed) {
+    func handleGestureTap(_ type: CGEventType, _ event: CGEvent) {
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            trackpadSwipe.reset()
+            return
+        }
+        guard type == Self.gestureEventType,
+              event.getIntegerValueField(.eventSourceUnixProcessID) != ownProcessID,
+              trackpadSwipe.fingers > 0, !isSuspended,
+              let touches = environment.gestureTouches(event) else { return }
+        let buttonsPressed = environment.hasPressedMouseButtons()
+            || !pressedButtons.isEmpty
+            || activeDrag != nil
+            || !swallowedButtons.isEmpty
+        if let direction = trackpadSwipe.process(touches: touches, now: environment.now(), buttonsPressed: buttonsPressed) {
             post(.trackpadSwipe(direction))
         }
     }
@@ -466,6 +535,7 @@ public final class InputTap {
     /// is no longer physically held, so it does not stay swallowed or keep a drag open.
     private func recoverLostEvents() {
         trackpadSwipe.reset()
+        pressedButtons = pressedButtons.filter { environment.isButtonDown($0) }
         for keyCode in keys.swallowedKeys where !environment.isKeyDown(keyCode) {
             keys.forgetKey(keyCode)
         }

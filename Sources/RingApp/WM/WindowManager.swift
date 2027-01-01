@@ -100,6 +100,7 @@ final class WindowManager {
     var cornerParked: Set<UInt32> = []
     var ringHiddenPIDs: Set<Int32> = []
     var hideVerifyDeadlines: [Int32: TimeInterval] = [:]
+    var inFlightHides: [Int32: [TimeInterval]] = [:]
     var hideVerifyTimer: ScheduledWork?
     var hideRefusedPIDs: Set<Int32> = []
     var unhidingPIDs: [Int32: UnhideGrace] = [:]
@@ -342,6 +343,7 @@ final class WindowManager {
         focusRecheck?.cancel()
         focusRecheck = nil
         clearHideVerification()
+        inFlightHides.removeAll()
         pendingUserActivation = nil
         for work in trailingReasserts.values { work.cancel() }
         trailingReasserts.removeAll()
@@ -519,14 +521,15 @@ final class WindowManager {
         }
     }
 
-    func beginUnhide(_ pid: Int32, at now: TimeInterval) {
+    func beginUnhide(_ pid: Int32, at now: TimeInterval, requestUnhide: Bool = true) {
         hideVerifyDeadlines[pid] = nil
         hideRefusedPIDs.remove(pid)
+        let pendingDeadline = inFlightHides[pid]?.filter { $0 > now }.max() ?? now
         unhidingPIDs[pid] = UnhideGrace(
             earliestClear: now + Self.unhideGraceMin,
-            deadline: now + Self.unhideGraceMax
+            deadline: max(now + Self.unhideGraceMax, pendingDeadline)
         )
-        apps.setHidden(false, for: pid)
+        if requestUnhide { apps.setHidden(false, for: pid) }
     }
 
     func isUnhiding(_ pid: Int32, at now: TimeInterval) -> Bool {
@@ -562,10 +565,16 @@ final class WindowManager {
         scheduleFocusCheck()
     }
 
+    func isVisibleInLastRender(_ pid: Int32) -> Bool {
+        lastRender?.windows.contains {
+            $0.isVisible && records[$0.window]?.pid == pid && records[$0.window]?.stage == .managed
+        } ?? false
+    }
+
     func appUnhidden(_ pid: Int32) {
         let isFront = server.frontPID() == pid
         if ringHiddenPIDs.remove(pid) != nil {
-            beginUnhide(pid, at: scheduler.now)
+            beginUnhide(pid, at: scheduler.now, requestUnhide: isFront || isVisibleInLastRender(pid))
             if isFront {
                 scheduleFocusCheck()
             } else {
@@ -639,11 +648,29 @@ final class WindowManager {
         }
     }
 
+    var focusedOutputShowsFullscreen: Bool {
+        guard let focusedKey = tree.focusedOutput?.output.flatMap({ spaceKeys[$0.uuid] }) else { return false }
+        return displaySpaces.first(where: { $0.display == focusedKey })?.showsFullscreen == true
+    }
+
     private func handleTrackpadSwipe(_ direction: TrackpadSwipeDirection) {
-        guard isRunning, !isPausedForPermission, !isStartingUp, !isMissionControlActive,
+        guard isRunning, !isPausedForPermission, !isStartingUp,
+              !isMissionControlActive, !server.isMissionControlShowing,
               modifierDrag == nil, held == nil else { return }
         guard tree.fullscreenCon(in: tree.root, mode: .global) == nil else { return }
+        let swipedOutputs = [tree.focusedOutput, tree.output(containing: server.cursor)].compactMap { $0 }
+        let swipedDisplayKeys = swipedOutputs.compactMap { $0.output.flatMap { spaceKeys[$0.uuid] } }
+        guard !displaySpaces.contains(where: { $0.showsFullscreen && swipedDisplayKeys.contains($0.display) }) else { return }
+        for output in swipedOutputs {
+            if let workspace = tree.visibleWorkspace(of: output),
+               workspace.windowLeaves.contains(where: { con in
+                   con.window.flatMap { records[$0.id]?.facts.isChangingFullscreen } == true
+               }) {
+                return
+            }
+        }
         guard let target = tree.swipeWorkspace(next: direction == .next, wrap: config.trackpadSwipeWrap) else { return }
+        pendingUserActivation = nil
         tree.show(workspace: target)
         scheduleCommit()
     }

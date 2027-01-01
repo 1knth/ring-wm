@@ -6,12 +6,12 @@ public enum TrackpadSwipeDirection: Equatable, Sendable {
     case previous
 }
 
-public struct TrackpadTouchSample: Equatable {
-    public var id: AnyHashable
+public struct TrackpadTouchSample: Equatable, Sendable {
+    public var id: Int
     public var x: CGFloat
     public var y: CGFloat
 
-    public init(id: AnyHashable, x: CGFloat, y: CGFloat) {
+    public init(id: Int, x: CGFloat, y: CGFloat) {
         self.id = id
         self.x = x
         self.y = y
@@ -21,7 +21,7 @@ public struct TrackpadTouchSample: Equatable {
 public struct TrackpadSwipeRecognizer {
     public static let defaultThreshold: CGFloat = 0.14
     public static let staleGap: TimeInterval = 0.35
-    public static let cooldown: TimeInterval = 0.25
+    public static let cooldown: TimeInterval = 0.12
     public static let horizontalDominance: CGFloat = 1.5
 
     public var fingers: Int {
@@ -32,11 +32,12 @@ public struct TrackpadSwipeRecognizer {
     public var natural: Bool
     public var threshold: CGFloat
 
-    private var previousPositions: [AnyHashable: CGPoint] = [:]
-    private var sumX: CGFloat = 0
-    private var sumY: CGFloat = 0
-    private var latched = false
-    private var lastMatchingTouchTime: TimeInterval?
+    private var origins: [Int: CGPoint] = [:]
+    private var lastPositions: [Int: CGPoint] = [:]
+    private var touching: Set<Int> = []
+    private var spent: Set<Int> = []
+    private var maxAbsY: CGFloat = 0
+    private var lastFrameTime: TimeInterval?
     private var lastFireTime: TimeInterval?
 
     public init(fingers: Int = 3, natural: Bool = true, threshold: CGFloat = defaultThreshold) {
@@ -46,16 +47,17 @@ public struct TrackpadSwipeRecognizer {
     }
 
     public mutating func reset() {
-        clearTracking()
-        latched = false
-        lastMatchingTouchTime = nil
+        origins.removeAll()
+        lastPositions.removeAll()
+        touching.removeAll()
+        spent.removeAll()
+        maxAbsY = 0
+        lastFrameTime = nil
         lastFireTime = nil
     }
 
-    private mutating func clearTracking() {
-        previousPositions.removeAll()
-        sumX = 0
-        sumY = 0
+    public mutating func cancelActiveGesture() {
+        spent.formUnion(touching)
     }
 
     public mutating func process(
@@ -65,74 +67,92 @@ public struct TrackpadSwipeRecognizer {
     ) -> TrackpadSwipeDirection? {
         guard fingers > 0 else { return nil }
 
-        if let lastMatchingTouchTime, now - lastMatchingTouchTime > Self.staleGap {
-            clearTracking()
-            latched = false
-            self.lastMatchingTouchTime = nil
+        if let lastFireTime, now < lastFireTime {
+            self.lastFireTime = nil
         }
 
-        if touches.isEmpty {
-            clearTracking()
-            latched = false
-            lastMatchingTouchTime = nil
-            return nil
-        }
-
-        if buttonsPressed || touches.count != fingers {
-            clearTracking()
-            return nil
-        }
-
-        var currentPositions: [AnyHashable: CGPoint] = [:]
+        var currentPositions: [Int: CGPoint] = [:]
         currentPositions.reserveCapacity(touches.count)
         for touch in touches {
+            guard touch.x.isFinite, touch.y.isFinite else {
+                origins.removeAll()
+                maxAbsY = 0
+                return nil
+            }
             currentPositions[touch.id] = CGPoint(x: touch.x, y: touch.y)
         }
-        guard currentPositions.count == fingers else {
-            clearTracking()
+        guard currentPositions.count == touches.count else {
+            origins.removeAll()
+            maxAbsY = 0
             return nil
         }
 
-        lastMatchingTouchTime = now
+        let current = Set(currentPositions.keys)
+        let isStale = lastFrameTime.map { now < $0 || now - $0 > Self.staleGap } ?? false
+        if isStale {
+            let stayedPut = !current.isEmpty
+                && current.isSubset(of: touching)
+                && currentPositions.allSatisfy { id, point in
+                    lastPositions[id].map { hypot(point.x - $0.x, point.y - $0.y) < threshold / 2 } ?? false
+                }
+            if !stayedPut {
+                spent.removeAll()
+            }
+            origins = currentPositions
+            maxAbsY = 0
+        } else if !current.isSubset(of: touching) {
+            origins = currentPositions
+            maxAbsY = 0
+        }
+        lastFrameTime = now
+        lastPositions = currentPositions
+        touching = current
+        spent.formIntersection(current)
+        if buttonsPressed { spent = current }
 
-        if latched || (lastFireTime.map { now - $0 < Self.cooldown } ?? false) {
-            previousPositions = currentPositions
-            sumX = 0
-            sumY = 0
+        if let lastFireTime, now - lastFireTime < Self.cooldown {
+            origins = currentPositions
+            maxAbsY = 0
             return nil
         }
 
-        var deltaX: CGFloat = 0
-        var deltaY: CGFloat = 0
-        var matched = 0
+        guard !current.isEmpty, spent.isEmpty, currentPositions.count == origins.count else { return nil }
+
+        var moving: [(id: Int, x: CGFloat, y: CGFloat)] = []
+        moving.reserveCapacity(currentPositions.count)
         for (id, point) in currentPositions {
-            if let previous = previousPositions[id] {
-                deltaX += point.x - previous.x
-                deltaY += point.y - previous.y
-                matched += 1
+            guard let origin = origins[id] else { return nil }
+            let dx = point.x - origin.x
+            let dy = point.y - origin.y
+            let distance = hypot(dx, dy)
+            if distance >= threshold / 2 {
+                moving.append((id: id, x: dx, y: dy))
+            } else if distance >= threshold / 4 {
+                return nil
             }
         }
-        previousPositions = currentPositions
+        guard moving.count == fingers else { return nil }
 
-        guard matched > 0 else {
-            sumX = 0
-            sumY = 0
-            return nil
+        var sumX: CGFloat = 0
+        var sumY: CGFloat = 0
+        for finger in moving {
+            sumX += finger.x
+            sumY += finger.y
         }
+        let x = sumX / CGFloat(fingers)
+        let y = sumY / CGFloat(fingers)
+        maxAbsY = max(maxAbsY, abs(y))
 
-        sumX += deltaX / CGFloat(matched)
-        sumY += deltaY / CGFloat(matched)
-
-        guard abs(sumX) >= threshold, abs(sumX) > abs(sumY) * Self.horizontalDominance else {
-            return nil
+        let movesTogether = moving.allSatisfy { ($0.x < 0) == (x < 0) }
+        if movesTogether, abs(x) >= threshold, abs(x) > maxAbsY * Self.horizontalDominance {
+            spent = Set(moving.map(\.id))
+            lastFireTime = now
+            maxAbsY = 0
+            return (x < 0) == natural ? .next : .previous
         }
-
-        let movingLeft = sumX < 0
-        let direction: TrackpadSwipeDirection = (movingLeft == natural) ? .next : .previous
-        latched = true
-        lastFireTime = now
-        sumX = 0
-        sumY = 0
-        return direction
+        if maxAbsY >= threshold {
+            spent = Set(moving.map(\.id))
+        }
+        return nil
     }
 }

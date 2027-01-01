@@ -26,8 +26,7 @@ extension WindowManager {
         if isStartingUp || adoptsNextFocus { return }
         // A display that shows a full-screen app has none of its workspace on screen. The keyboard is that
         // app's until the display comes back.
-        let focusedKey = tree.focusedOutput?.output.flatMap { spaceKeys[$0.uuid] }
-        if let focusedKey, displaySpaces.first(where: { $0.display == focusedKey })?.showsFullscreen == true { return }
+        if focusedOutputShowsFullscreen { return }
         let (overlapSiblings, overlapPeers): ([UInt32], Set<UInt32>)
         if let wanted, let placement = result.placement(of: wanted) {
             (overlapSiblings, overlapPeers) = overlapGroup(for: wanted, placement: placement, in: result)

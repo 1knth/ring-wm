@@ -70,7 +70,12 @@ typedef struct RNFunctions {
     X(SLSGetOnScreenWindowList, CGError,                                                                               \
       (int32_t cid, int32_t targetCid, int32_t count, uint32_t *list, int32_t *outCount))                              \
     X(SLSGetWindowLevel, CGError, (int32_t cid, uint32_t wid, int32_t *level))                                         \
-    X(SLSMoveWindow, CGError, (int32_t cid, uint32_t wid, const CGPoint *point))
+    X(SLSMoveWindow, CGError, (int32_t cid, uint32_t wid, const CGPoint *point))                                       \
+    X(CGEventCopyIOHIDEvent, CFTypeRef, (CGEventRef event))                                                            \
+    X(IOHIDEventGetChildren, CFArrayRef, (CFTypeRef event))                                                            \
+    X(IOHIDEventGetType, uint32_t, (CFTypeRef event))                                                                  \
+    X(IOHIDEventGetIntegerValue, CFIndex, (CFTypeRef event, uint32_t field))                                           \
+    X(IOHIDEventGetFloatValue, double, (CFTypeRef event, uint32_t field))
 
 typedef struct RNOptionalFunctions {
 #define DK_FIELD(name, ret, params) ret (*name) params;

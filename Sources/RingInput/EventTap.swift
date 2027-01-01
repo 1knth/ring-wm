@@ -28,6 +28,12 @@ public final class EventTap {
         _ = CGAssociateMouseAndMouseCursorPosition(1)
     }
     var onStopped: (() -> Void)?
+    var createPort: (EventTap) -> CFMachPort? = { tap in
+        CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap,
+                          options: tap.mode == .active ? .defaultTap : .listenOnly,
+                          eventsOfInterest: tap.eventMask, callback: eventTapCallback,
+                          userInfo: Unmanaged.passUnretained(tap).toOpaque())
+    }
 
     private let handler: Handler
     private var port: CFMachPort?
@@ -60,11 +66,7 @@ public final class EventTap {
     @discardableResult
     public func start() -> Bool {
         if port != nil { return true }
-        guard let port = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap,
-                                           options: mode == .active ? .defaultTap : .listenOnly,
-                                           eventsOfInterest: eventMask, callback: eventTapCallback,
-                                           userInfo: Unmanaged.passUnretained(self).toOpaque())
-        else { return false }
+        guard let port = createPort(self) else { return false }
         guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0) else {
             CFMachPortInvalidate(port)
             return false

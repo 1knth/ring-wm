@@ -31,6 +31,7 @@ private func baseSnapshot(
     autoSwooshEnabled: Bool = false,
     macOSThreeFingerSpaceSwipeEnabled: Bool = false,
     macOSFourFingerSpaceSwipeEnabled: Bool = false,
+    macOSThreeFingerDragEnabled: Bool = false,
     screensHaveSeparateSpaces: Bool = true,
     otherTilersWarning: String? = nil
 ) -> Doctor.Snapshot {
@@ -58,6 +59,7 @@ private func baseSnapshot(
         autoSwooshEnabled: autoSwooshEnabled,
         macOSThreeFingerSpaceSwipeEnabled: macOSThreeFingerSpaceSwipeEnabled,
         macOSFourFingerSpaceSwipeEnabled: macOSFourFingerSpaceSwipeEnabled,
+        macOSThreeFingerDragEnabled: macOSThreeFingerDragEnabled,
         screensHaveSeparateSpaces: screensHaveSeparateSpaces,
         otherTilersWarning: otherTilersWarning
     )
@@ -317,34 +319,86 @@ private func runDoctor(_ snapshot: Doctor.Snapshot) -> (code: Int32, lines: [Str
         let builtIn = "com.apple.AppleMultitouchTrackpad"
         let bluetooth = "com.apple.driver.AppleBluetoothMultitouch.trackpad"
 
-        #expect(Doctor.macOSSpaceSwipeEnabled(fingers: 3) { suite, key in
+        #expect(TrackpadSettings.spaceSwipeEnabled(fingers: 3) { suite, key in
             suite == builtIn && key == "TrackpadThreeFingerHorizSwipeGesture" ? 2 : nil
         })
 
-        #expect(!Doctor.macOSSpaceSwipeEnabled(fingers: 3) { suite, key in
+        #expect(!TrackpadSettings.spaceSwipeEnabled(fingers: 3) { suite, key in
             guard suite == builtIn else { return nil }
             if key == "TrackpadThreeFingerDrag" { return 1 }
             if key == "TrackpadThreeFingerHorizSwipeGesture" { return 2 }
             return nil
         })
 
-        #expect(Doctor.macOSSpaceSwipeEnabled(fingers: 3) { suite, key in
+        #expect(TrackpadSettings.spaceSwipeEnabled(fingers: 3) { suite, key in
             if suite == builtIn, key == "TrackpadThreeFingerDrag" { return 1 }
             if suite == builtIn, key == "TrackpadThreeFingerHorizSwipeGesture" { return 2 }
             if suite == bluetooth, key == "TrackpadThreeFingerHorizSwipeGesture" { return 2 }
             return nil
         })
 
-        #expect(Doctor.macOSSpaceSwipeEnabled(fingers: 4) { suite, key in
+        #expect(TrackpadSettings.spaceSwipeEnabled(fingers: 4) { suite, key in
             if suite == builtIn, key == "TrackpadThreeFingerDrag" { return 1 }
             if suite == builtIn, key == "TrackpadFourFingerHorizSwipeGesture" { return 2 }
             return nil
         })
 
-        #expect(Doctor.macOSSpaceSwipeEnabled(fingers: 4) { suite, key in
+        #expect(TrackpadSettings.spaceSwipeEnabled(fingers: 4) { suite, key in
             suite == bluetooth && key == "TrackpadFourFingerHorizSwipeGesture" ? 2 : nil
         })
 
-        #expect(!Doctor.macOSSpaceSwipeEnabled(fingers: 0) { _, _ in 2 })
+        #expect(!TrackpadSettings.spaceSwipeEnabled(fingers: 0) { _, _ in 2 })
+    }
+
+    @Test func fullScreenSpaceMakesMacOSSpaceSwipeCompeteWhileSystemSpaceDoesNot() {
+        let fullscreen = runDoctor(baseSnapshot(
+            osVersion: "27.3", osBuild: nil, osMajor: 27, grantsPerApp: true,
+            capabilities: .init(bridgedMove: false, spaceCreate: false, spaceDestroy: false, stages: false, cornerRadii: true),
+            displays: [DisplaySpaces(display: "A", shown: 1, spaces: [
+                SpaceEntry(id: 1, kind: .user), SpaceEntry(id: 2, kind: .fullscreen),
+            ])],
+            macOSThreeFingerSpaceSwipeEnabled: true
+        ))
+        #expect(fullscreen.code == 0)
+        #expect(fullscreen.lines.contains { $0.hasPrefix("note  trackpad_swipe is 3-finger while macOS 3-finger Space swipe") })
+
+        let systemOnly = runDoctor(baseSnapshot(
+            osVersion: "27.3", osBuild: nil, osMajor: 27, grantsPerApp: true,
+            capabilities: .init(bridgedMove: false, spaceCreate: false, spaceDestroy: false, stages: false, cornerRadii: true),
+            displays: [DisplaySpaces(display: "A", shown: 1, spaces: [
+                SpaceEntry(id: 1, kind: .user), SpaceEntry(id: 2, kind: .system),
+            ])],
+            macOSThreeFingerSpaceSwipeEnabled: true
+        ))
+        #expect(systemOnly.code == 0)
+        #expect(!systemOnly.lines.contains { $0.contains("trackpad_swipe") })
+    }
+
+    @Test(arguments: [(TrackpadSwipe.threeFinger, true), (.fourFinger, false), (.off, false)])
+    func threeFingerDragIsNotedOnlyForThreeFingerSwipes(swipe: TrackpadSwipe, isNoted: Bool) {
+        let result = runDoctor(baseSnapshot(configuredTrackpadSwipe: swipe, macOSThreeFingerDragEnabled: true))
+        #expect(result.code == 0)
+        #expect(result.lines.contains { $0.contains("Three-Finger Drag is enabled") } == isNoted)
+    }
+
+    @Test(arguments: [
+        (false, .threeFinger, true), (false, .off, false), (true, .threeFinger, false), (nil, .threeFinger, false),
+    ] as [(Bool?, TrackpadSwipe, Bool)])
+    func inactiveGestureTapIsNotedWithoutFailingKeyBindings(running: Bool?, swipe: TrackpadSwipe, isNoted: Bool) {
+        let result = runDoctor(baseSnapshot(configuredTrackpadSwipe: swipe, running: Doctor.RunningRing(
+            humanReadable: "ring", accessibilityGranted: true, accessibilityLevel: .allApps,
+            eventTapRunning: true, secureInput: false, gestureTapRunning: running
+        )))
+        #expect(result.code == 0)
+        #expect(result.lines.contains("ok    key bindings: event tap is active"))
+        #expect(result.lines.contains("note  trackpad_swipe: gesture event tap is not active (key bindings are unaffected)") == isNoted)
+    }
+
+    @Test func threeFingerDragIsReadFromEitherTrackpad() {
+        for suite in ["com.apple.AppleMultitouchTrackpad", "com.apple.driver.AppleBluetoothMultitouch.trackpad"] {
+            #expect(TrackpadSettings.threeFingerDragEnabled { $0 == suite && $1 == "TrackpadThreeFingerDrag" ? 1 : nil })
+        }
+        #expect(!TrackpadSettings.threeFingerDragEnabled { _, _ in 0 })
+        #expect(!TrackpadSettings.threeFingerDragEnabled { _, _ in nil })
     }
 }

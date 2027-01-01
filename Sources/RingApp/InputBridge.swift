@@ -12,6 +12,7 @@ final class InputBridge: Input {
     var claimsDrag: ((DragKind, CGPoint) -> Bool)?
     /// Called when a change of keyboard layout moved bindings to other keys, with what could not be bound.
     var onRebind: (([String]) -> Void)?
+    var isThreeFingerDragEnabled = { TrackpadSettings.threeFingerDragEnabled() }
 
     private let tap = InputTap()
     private let keymap = Keymap()
@@ -51,6 +52,16 @@ final class InputBridge: Input {
 
     var isRunning: Bool { tap.isRunning }
     var isEnabled: Bool { tap.isEnabled }
+    var isGestureTapRunning: Bool { tap.isGestureTapRunning }
+
+    var onGestureTapFailed: (() -> Void)? {
+        get { tap.onGestureTapFailed }
+        set { tap.onGestureTapFailed = newValue }
+    }
+
+    func checkGestureTap() { tap.checkGestureTap() }
+
+    func resetTrackpadSwipe() { tap.resetTrackpadSwipe() }
 
     var shouldReenable: (() -> Bool)? {
         get { tap.shouldReenable }
@@ -177,7 +188,7 @@ final class InputBridge: Input {
 
     // MARK: Events
 
-    private func handle(_ event: InputEvent) {
+    func handle(_ event: InputEvent) {
         switch event {
         case .keyBinding(let key):
             // The binding is looked up in the mode it was installed with: ids are unique across modes, so a key
@@ -200,6 +211,7 @@ final class InputBridge: Input {
         case .scroll:
             break
         case .trackpadSwipe(let direction):
+            if config.trackpadSwipe == .threeFinger, isThreeFingerDragEnabled() { return }
             onAction?(.trackpadSwipe(direction))
         }
     }

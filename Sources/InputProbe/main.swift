@@ -42,7 +42,6 @@ func describeKey(_ keyCode: CGKeyCode, _ modifiers: Modifiers) -> String {
 }
 
 func line(_ type: CGEventType, _ event: CGEvent) -> String? {
-    if type == InputTap.gestureEventType, !printsMoves { return nil }
     let decoded = DecodedEvent(type: type, event: event, timestamp: ProcessInfo.processInfo.systemUptime)
     switch decoded {
     case .key(let keyCode, let isDown, let isRepeat, let modifiers):
