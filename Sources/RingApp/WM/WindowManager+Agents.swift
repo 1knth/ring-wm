@@ -1,6 +1,8 @@
 import CoreGraphics
+import RingModel
 import RingPolicy
 import RingRender
+import RingTree
 import Foundation
 
 struct AgentApp: Equatable {
@@ -72,7 +74,7 @@ extension WindowManager {
     }
 
     static func isAgentWorkspace(_ name: String) -> Bool {
-        name == agentWorkspace || name.hasPrefix("\(agentWorkspace)-")
+        Tree.isAgentWorkspaceName(name)
     }
 
     func adoptAgent(_ pid: Int32, slot: String? = nil) -> Bool {

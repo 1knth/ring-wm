@@ -4,6 +4,16 @@ All notable changes to `ring` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.6.2] - 2026-12-31
+
+### Added
+
+- Built-in horizontal trackpad swipe workspace switching on the focused monitor: 3-finger swipe works out of the box (`trackpad_swipe = "3-finger"`, `"4-finger"`, or `"off"`), with configurable direction (`trackpad_swipe_natural = true`) and edge wrapping (`trackpad_swipe_wrap = false`) in both `ring.toml` and legacy i3 `config`. Gesture listening runs on a dedicated listen-only event tap isolated from keyboard and mouse bindings (stopped when `trackpad_swipe = "off"`). Swipes follow Ring's canonical workspace order, skip internal and `agent` workspaces, leave native macOS fullscreen Spaces, vertical Mission Control swipes, and macOS Three-Finger Drag untouched, and never swallow gesture events from apps.
+
+### Fixed
+
+- On macOS 27.3+ and with `hide_method corner`, switching workspaces rapidly before an app finishes hiding or unhiding no longer triggers hide/unhide flicker loops or drops windows from their workspace.
+
 ## [0.6.1] - 2026-12-29
 
 ### Changed
@@ -109,6 +119,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Initial universal (Apple silicon and Intel) macOS 15+ release of `ring`, an i3-compatible tiling window manager working with System Integrity Protection enabled.
 
+[0.6.2]: https://github.com/1knth/ring-wm/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/1knth/ring-wm/compare/v0.6...v0.6.1
 [0.6]: https://github.com/1knth/ring-wm/compare/v0.5.1...v0.6
 [0.5.1]: https://github.com/1knth/ring-wm/compare/v0.5...v0.5.1

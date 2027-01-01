@@ -283,6 +283,20 @@ public enum HideMethod: String, Sendable, Equatable, CaseIterable {
     case corner
 }
 
+public enum TrackpadSwipe: String, Sendable, Equatable, CaseIterable {
+    case off
+    case threeFinger = "3-finger"
+    case fourFinger = "4-finger"
+
+    public var fingers: Int {
+        switch self {
+        case .off: 0
+        case .threeFinger: 3
+        case .fourFinger: 4
+        }
+    }
+}
+
 public struct BarColorClass: Sendable, Equatable {
     public var border: Color
     public var background: Color
@@ -457,6 +471,9 @@ public struct Config: Sendable, Equatable {
     public var tabBars = false
     public var accordionPadding: Int = 30
     public var animationDuration = 0
+    public var trackpadSwipe: TrackpadSwipe = .threeFinger
+    public var trackpadSwipeNatural = true
+    public var trackpadSwipeWrap = false
     /// Every file read, the main one first: what a config watcher should watch.
     public var files: [String] = []
 

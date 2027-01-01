@@ -111,6 +111,18 @@ private struct TomlConfigCompiler {
                         report(entry.value.location, "animation_duration must be between 0 and 1000 milliseconds")
                     }
                 }
+            case "trackpad_swipe":
+                if let raw = expectString(entry.value, key: entry.key) {
+                    if let mode = TrackpadSwipe(rawValue: raw.lowercased()) {
+                        config.trackpadSwipe = mode
+                    } else {
+                        report(entry.value.location, "Invalid trackpad_swipe \"\(raw)\" (expected \"off\", \"3-finger\", or \"4-finger\")")
+                    }
+                }
+            case "trackpad_swipe_natural":
+                if let value = expectBool(entry.value, key: entry.key) { config.trackpadSwipeNatural = value }
+            case "trackpad_swipe_wrap":
+                if let value = expectBool(entry.value, key: entry.key) { config.trackpadSwipeWrap = value }
             case "default_orientation":
                 if let raw = expectString(entry.value, key: entry.key) {
                     if let orientation = TreeSettings.DefaultOrientation(rawValue: raw.lowercased()) {

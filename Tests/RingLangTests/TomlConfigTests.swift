@@ -384,6 +384,43 @@ import Testing
     #expect(TomlConfigParser.parse("animation_duration = \"150\"").errors.count == 1)
 }
 
+@Test func tomlConfigParsesAndValidatesTrackpadSwipeSettings() {
+    let defaults = TomlConfigParser.parse("", path: "/tmp/default.toml")
+    #expect(defaults.errors.isEmpty)
+    #expect(defaults.config.trackpadSwipe == .threeFinger)
+    #expect(defaults.config.trackpadSwipeNatural == true)
+    #expect(defaults.config.trackpadSwipeWrap == false)
+
+    let custom = TomlConfigParser.parse("""
+        trackpad_swipe = "4-finger"
+        trackpad_swipe_natural = false
+        trackpad_swipe_wrap = true
+        """, path: "/tmp/swipe.toml")
+    #expect(custom.errors.isEmpty)
+    #expect(custom.config.trackpadSwipe == .fourFinger)
+    #expect(custom.config.trackpadSwipeNatural == false)
+    #expect(custom.config.trackpadSwipeWrap == true)
+
+    let off = TomlConfigParser.parse("trackpad_swipe = \"OFF\"\n", path: "/tmp/off.toml")
+    #expect(off.errors.isEmpty)
+    #expect(off.config.trackpadSwipe == .off)
+
+    let invalidValue = TomlConfigParser.parse("trackpad_swipe = \"2-finger\"\n", path: "/tmp/bad.toml")
+    #expect(invalidValue.errors.count == 1)
+    #expect(invalidValue.errors[0].message.contains("trackpad_swipe"))
+    #expect(invalidValue.config.trackpadSwipe == .threeFinger)
+
+    let wrongTypes = TomlConfigParser.parse("""
+        trackpad_swipe = 3
+        trackpad_swipe_natural = "yes"
+        trackpad_swipe_wrap = 1
+        """, path: "/tmp/types.toml")
+    #expect(wrongTypes.errors.count == 3)
+    #expect(wrongTypes.config.trackpadSwipe == .threeFinger)
+    #expect(wrongTypes.config.trackpadSwipeNatural == true)
+    #expect(wrongTypes.config.trackpadSwipeWrap == false)
+}
+
 
 @Test func defaultTomlConfigIncludesServiceModeJoinBindings() throws {
     let result = TomlConfigParser.parse(defaultTomlConfig, path: "/tmp/default.toml")

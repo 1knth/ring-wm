@@ -247,6 +247,9 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         overlays = OverlayBridge()
         input = InputBridge()
         input.shouldReenable = { [weak self] in self?.accessibility?.isTrusted ?? false }
+        input.onGestureTapFailed = {
+            Log.warn("trackpad swipe is off: gesture event tap could not start (key bindings remain active)")
+        }
 
         // Before the socket: a ring that can be found there can be asked to go.
         watchSignals()
@@ -457,7 +460,11 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
             let wasPaused = wm.isPausedForPermission
             if wasPaused { accessibility.retryFailedObservers() }
             wm.isPausedForPermission = false
-            if input.isRunning, !input.isEnabled { input.stop() }
+            if input.isRunning, !input.isEnabled {
+                input.stop()
+            } else if input.isRunning {
+                input.checkGestureTap()
+            }
             if !input.isRunning, input.start() {
                 if tapWaits { Log.info("key bindings are on") }
                 tapWaits = false
@@ -508,7 +515,10 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
         watch(NSWorkspace.activeSpaceDidChangeNotification) { [unowned self] _ in
             self.wm.handleSpacesChanged()
         }
-        watch(NSWorkspace.didWakeNotification) { [unowned self] _ in self.wm.displaysChanged(afterWake: true) }
+        watch(NSWorkspace.didWakeNotification) { [unowned self] _ in
+            self.input.resetTrackpadSwipe()
+            self.wm.displaysChanged(afterWake: true)
+        }
     }
 
     private func unwatchTheSystem() {
@@ -989,6 +999,7 @@ final class Ring: NSObject, NSApplicationDelegate, IPCResponder {
             "accessibility_granted": accessLevel == .allApps,
             "accessibility_level": accessLevel.rawValue,
             "event_tap_running": input.isRunning && input.isEnabled,
+            "gesture_tap_running": input.isGestureTapRunning,
             "secure_input": input.isSecureInput,
             "hide_method": wm.activeHideMethod,
             "paused_for_permission": wm.isPausedForPermission,

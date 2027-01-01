@@ -10,6 +10,11 @@ focus_follows_mouse = false
 # Keep workspaces scoped per monitor (Monitor 1: 1..10, Monitor 2: 2:1..2:10, ...).
 workspace_scope = "output"
 
+# Horizontal trackpad swipe switches workspaces on the focused monitor ("3-finger", "4-finger", or "off").
+# trackpad_swipe = "3-finger"
+# trackpad_swipe_natural = true
+# trackpad_swipe_wrap = false
+
 [gaps]
 inner = 8
 
@@ -184,6 +189,11 @@ focus_follows_mouse no
 
 # Keep workspaces scoped per monitor (Monitor 1: 1..10, Monitor 2: 2:1..2:10, ...).
 workspace_scope output
+
+# Horizontal trackpad swipe switches workspaces on the focused monitor (`3-finger`, `4-finger`, or `off`).
+# trackpad_swipe 3-finger
+# trackpad_swipe_natural yes
+# trackpad_swipe_wrap no
 
 # start a terminal
 bindsym $mod+Return exec open -na Terminal

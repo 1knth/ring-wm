@@ -91,6 +91,8 @@ final class ManualEnvironment {
     var time: TimeInterval = 1000
     var keysDown: Set<CGKeyCode> = []
     var buttonsDown: Set<Int> = []
+    var pressedMouseButtons = false
+    var gestureTouches: ((CGEvent) -> [TrackpadTouchSample]?)?
     private var queue: [() -> Void] = []
     private var timers: [(at: TimeInterval, order: Int, work: () -> Void)] = []
     private var timerCount = 0
@@ -104,7 +106,9 @@ final class ManualEnvironment {
                 timers.append((time + max(0, delay), timerCount, work))
             },
             isKeyDown: { [unowned self] in keysDown.contains($0) },
-            isButtonDown: { [unowned self] in buttonsDown.contains($0) })
+            isButtonDown: { [unowned self] in buttonsDown.contains($0) },
+            gestureTouches: { [unowned self] event in gestureTouches?(event) },
+            hasPressedMouseButtons: { [unowned self] in pressedMouseButtons })
     }
 
     var pendingAsync: Int { queue.count }
