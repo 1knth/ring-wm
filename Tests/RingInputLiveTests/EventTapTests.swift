@@ -26,4 +26,33 @@ import Testing
         #expect(!tap.isRunning)
         #expect(!tap.isEnabled)
     }
+
+    @MainActor @Test func dedicatedGestureTapFollowsConfigurationAndSuspension() {
+        let tap = InputTap(mode: .listenOnly)
+        #expect(tap.trackpadSwipeFingers == 0)
+        #expect(tap.start())
+        #expect(tap.isRunning)
+        #expect(!tap.isGestureTapRunning)
+
+        tap.trackpadSwipeFingers = 3
+        #expect(tap.isGestureTapRunning)
+
+        tap.isSuspended = true
+        #expect(tap.isRunning)
+        #expect(!tap.isGestureTapRunning)
+
+        tap.isSuspended = false
+        #expect(tap.isGestureTapRunning)
+
+        tap.trackpadSwipeFingers = 0
+        #expect(tap.isRunning)
+        #expect(!tap.isGestureTapRunning)
+
+        tap.trackpadSwipeFingers = 4
+        #expect(tap.isGestureTapRunning)
+
+        tap.stop()
+        #expect(!tap.isRunning)
+        #expect(!tap.isGestureTapRunning)
+    }
 }

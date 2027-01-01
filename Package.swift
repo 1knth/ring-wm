@@ -35,7 +35,7 @@ let package = Package(
             ]
         ),
         .target(name: "RingAX", dependencies: ["RingPolicy"], swiftSettings: swift),
-        .target(name: "RingInput", dependencies: ["RingTrace"], swiftSettings: swift),
+        .target(name: "RingInput", dependencies: ["RingPrivate", "RingTrace"], swiftSettings: swift),
         .target(name: "RingOverlay", swiftSettings: swift),
 
         // The app.

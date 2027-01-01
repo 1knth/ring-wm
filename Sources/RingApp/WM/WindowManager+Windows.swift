@@ -21,12 +21,28 @@ extension WindowManager {
         }
         read(.windows, answered: true)
         var needsCommit = lastRender == nil
+        if !inFlightHides.isEmpty {
+            let now = scheduler.now
+            for (pid, deadlines) in inFlightHides {
+                let remaining = deadlines.filter { $0 > now }
+                inFlightHides[pid] = remaining.isEmpty ? nil : remaining
+            }
+        }
         if !unhidingPIDs.isEmpty {
             let now = scheduler.now
             unhidingPIDs = unhidingPIDs.filter { $0.value.deadline > now }
-            for (pid, grace) in unhidingPIDs where now >= grace.earliestClear {
+            for (pid, grace) in unhidingPIDs {
                 let managed = records.values.filter { $0.pid == pid && $0.stage == .managed }
                 guard !managed.isEmpty else { continue }
+                if managed.contains(where: { seen[$0.id]?.isAppHidden == true }) {
+                    let newlyHidden = managed.contains { !$0.facts.isAppHidden && seen[$0.id]?.isAppHidden == true }
+                    if newlyHidden, consumeInFlightHide(for: pid), isVisibleInLastRender(pid), !ringHiddenPIDs.contains(pid) {
+                        apps.setHidden(false, for: pid)
+                    }
+                    continue
+                }
+                let clearAt = max(grace.earliestClear, inFlightHides[pid]?.max() ?? 0)
+                guard now >= clearAt else { continue }
                 if managed.allSatisfy({ seen[$0.id].map { !$0.isAppHidden && $0.isVisible } ?? false }) {
                     unhidingPIDs[pid] = nil
                     needsCommit = true
@@ -54,8 +70,10 @@ extension WindowManager {
                 let managed = records.values.filter { $0.pid == pid && $0.stage == .managed }
                 if managed.isEmpty || managed.allSatisfy({ seen[$0.id].map { $0.isAppHidden || !$0.isVisible } ?? true }) {
                     hideVerifyDeadlines[pid] = nil
+                    _ = consumeInFlightHide(for: pid)
                 } else if now >= deadline {
                     hideVerifyDeadlines[pid] = nil
+                    inFlightHides[pid] = nil
                     ringHiddenPIDs.remove(pid)
                     hideRefusedPIDs.insert(pid)
                     needsCommit = true
@@ -139,10 +157,19 @@ extension WindowManager {
         return base
     }
 
+    @discardableResult
+    private func consumeInFlightHide(for pid: Int32) -> Bool {
+        guard var pending = inFlightHides[pid], !pending.isEmpty else { return false }
+        pending.removeFirst()
+        inFlightHides[pid] = pending.isEmpty ? nil : pending
+        return true
+    }
+
     private func pruneRingHiddenPID(_ pid: Int32) {
         let hasManaged = records.values.contains { $0.pid == pid && $0.stage == .managed }
         guard !hasManaged else { return }
         hideVerifyDeadlines[pid] = nil
+        inFlightHides[pid] = nil
         hideRefusedPIDs.remove(pid)
         guard ringHiddenPIDs.remove(pid) != nil else { return }
         unhidingPIDs[pid] = nil

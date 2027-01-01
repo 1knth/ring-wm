@@ -263,6 +263,7 @@ Key `ring.toml` options and sections:
 - `mod = "Alt"`: default modifier (`Alt`/`Option`/`Mod1`, `Cmd`/`Super`/`Mod4`, `Ctrl`, `Shift`) referenced as `$mod` in bindings
 - `start_at_login = true`: launch Ring automatically at macOS login
 - `workspace_scope = "output"` (`"output"` for per-monitor workspaces, `"global"` for shared i3-style workspaces)
+- `trackpad_swipe = "3-finger"` (`"3-finger"`, `"4-finger"`, or `"off"` for horizontal trackpad workspace switching on the focused monitor; also `trackpad_swipe_natural = true` and `trackpad_swipe_wrap = false`; use `"4-finger"` with macOS Three-Finger Drag)
 - `accordion_padding = 30`: peeking strip width in points for `layout accordion` (`0` disables peeking)
 - `animation_duration = 0`: experimental smooth glide duration in ms (`0`–`1000`; `0` jumps; also toggleable via **Appearance ▸ Window Animations (Experimental)**)
 - `inherit_default_keys = true`: union Ring's built-in `[keys]` and `[mode.*]` defaults into `ring.toml` (override any key, unbind a key with `= false`, or disable a default mode with `mode.<name> = false`)

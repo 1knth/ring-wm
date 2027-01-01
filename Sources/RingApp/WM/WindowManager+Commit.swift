@@ -243,7 +243,9 @@ extension WindowManager {
             unhidingPIDs[pid] = nil
             if apps.setHidden(true, for: pid) {
                 ringHiddenPIDs.insert(pid)
-                hideVerifyDeadlines[pid] = now + Self.hideVerifyDelay
+                let deadline = now + Self.hideVerifyDelay
+                hideVerifyDeadlines[pid] = deadline
+                inFlightHides[pid, default: []].append(deadline)
                 addedVerification = true
             } else {
                 hideRefusedPIDs.insert(pid)

@@ -1,6 +1,7 @@
 import AppKit
 import CoreGraphics
 import QuartzCore
+import RingInput
 import RingLang
 import RingPolicy
 import Foundation
@@ -287,6 +288,7 @@ enum InputAction: Equatable {
     /// The left button was released, wherever: the end of a native window drag or resize, if one was going on.
     case leftMouseUp(at: CGPoint)
     case pointerMoved(to: CGPoint)
+    case trackpadSwipe(TrackpadSwipeDirection)
 }
 
 protocol Input: AnyObject {

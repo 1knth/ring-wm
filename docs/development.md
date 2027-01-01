@@ -23,7 +23,7 @@ Pure Swift Core (headless, deterministic)
 macOS Integration (live desktop / WindowServer / AX)
 ├── RingPrivate   Objective-C bridge to SkyLight / CoreGraphics private APIs (probed dynamically)
 ├── RingAX        Accessibility client, per-app queues, frame writes, window observers
-├── RingInput     CGEventTap hotkey/mouse matcher, keymap translation, secure-input detection
+├── RingInput     CGEventTap hotkey/mouse matcher, trackpad swipes, keymap translation, secure-input detection
 └── RingOverlay   Click-through border NSPanels
 
 Application & Binaries

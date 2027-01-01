@@ -14,4 +14,5 @@
 #include "RNEvents.h"
 #include "RNFocus.h"
 #include "RNAccessibility.h"
+#include "RNTouches.h"
 #include "RNVirtualDisplay.h"

@@ -16,6 +16,7 @@ enum Doctor {
         var secureInput: Bool?
         var hideMethod: String?
         var pausedForPermission: Bool?
+        var gestureTapRunning: Bool? = nil
     }
 
     struct Capabilities: Equatable {
@@ -44,6 +45,7 @@ enum Doctor {
         var configErrorCount: Int
         var configWarnings: [(message: String, line: Int)]
         var configuredHideMethod: HideMethod
+        var configuredTrackpadSwipe: TrackpadSwipe = .threeFinger
         var socketPath: String
         var running: RunningRing?
         var runningPIDWithoutIPC: pid_t?
@@ -52,6 +54,9 @@ enum Doctor {
         var displays: [DisplaySpaces]
         var outputs: [OutputInfo]
         var autoSwooshEnabled: Bool
+        var macOSThreeFingerSpaceSwipeEnabled: Bool = false
+        var macOSFourFingerSpaceSwipeEnabled: Bool = false
+        var macOSThreeFingerDragEnabled: Bool = false
         var screensHaveSeparateSpaces: Bool
         var otherTilersWarning: String?
     }
@@ -90,6 +95,7 @@ enum Doctor {
             configErrorCount: loaded.errors.count,
             configWarnings: loaded.warnings.map { ($0.message, $0.line) },
             configuredHideMethod: loaded.config.hideMethod,
+            configuredTrackpadSwipe: loaded.config.trackpadSwipe,
             socketPath: socket,
             running: running,
             runningPIDWithoutIPC: pidWithoutIPC,
@@ -98,6 +104,9 @@ enum Doctor {
             displays: displays,
             outputs: Displays.current(),
             autoSwooshEnabled: Onboarding.autoSwooshEnabled,
+            macOSThreeFingerSpaceSwipeEnabled: TrackpadSettings.spaceSwipeEnabled(fingers: 3),
+            macOSFourFingerSpaceSwipeEnabled: TrackpadSettings.spaceSwipeEnabled(fingers: 4),
+            macOSThreeFingerDragEnabled: TrackpadSettings.threeFingerDragEnabled(),
             screensHaveSeparateSpaces: NSScreen.screensHaveSeparateSpaces,
             otherTilersWarning: OtherTilers.warning()
         )
@@ -153,6 +162,9 @@ enum Doctor {
                     line(.note, "key bindings: Secure Input is active (a password field has the keyboard)")
                 } else if running.eventTapRunning == true {
                     line(.ok, "key bindings: event tap is active")
+                }
+                if snapshot.configuredTrackpadSwipe != .off, running.gestureTapRunning == false {
+                    line(.note, "trackpad_swipe: gesture event tap is not active (key bindings are unaffected)")
                 }
             }
         } else if let pid = snapshot.runningPIDWithoutIPC {
@@ -226,6 +238,23 @@ enum Doctor {
         } else if !parksHiddenWindows {
             line(.ok, "macOS does not switch Spaces when an app is activated")
         }
+        if snapshot.configuredTrackpadSwipe == .threeFinger, snapshot.macOSThreeFingerDragEnabled {
+            line(.note, "trackpad_swipe is 3-finger while macOS Three-Finger Drag is enabled: ring leaves 3 fingers to dragging, so set trackpad_swipe = \"4-finger\" (or \"off\")")
+        }
+        let hasCompetingSpaces = snapshot.displays.contains { display in
+            display.hasSeveralDesktops || display.spaces.contains { $0.kind == .fullscreen }
+        }
+        let spaceSwipeCanCompete = !parksHiddenWindows || hasCompetingSpaces
+        if spaceSwipeCanCompete {
+            switch snapshot.configuredTrackpadSwipe {
+            case .threeFinger where snapshot.macOSThreeFingerSpaceSwipeEnabled:
+                line(.note, "trackpad_swipe is 3-finger while macOS 3-finger Space swipe is enabled: set System Settings, Trackpad, More Gestures, \"Swipe between full-screen applications\" to Off or 4 fingers (or set trackpad_swipe = \"off\")")
+            case .fourFinger where snapshot.macOSFourFingerSpaceSwipeEnabled:
+                line(.note, "trackpad_swipe is 4-finger while macOS 4-finger Space swipe is enabled: set System Settings, Trackpad, More Gestures, \"Swipe between full-screen applications\" to Off (or set trackpad_swipe = \"off\")")
+            default:
+                break
+            }
+        }
         if snapshot.screensHaveSeparateSpaces {
             line(.ok, "displays have separate Spaces")
         } else {
@@ -286,7 +315,8 @@ enum Doctor {
             eventTapRunning: json["event_tap_running"] as? Bool,
             secureInput: json["secure_input"] as? Bool,
             hideMethod: json["hide_method"] as? String,
-            pausedForPermission: json["paused_for_permission"] as? Bool
+            pausedForPermission: json["paused_for_permission"] as? Bool,
+            gestureTapRunning: json["gesture_tap_running"] as? Bool
         )
     }
 
